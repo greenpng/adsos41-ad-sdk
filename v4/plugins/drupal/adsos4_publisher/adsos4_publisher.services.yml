@@ -1,0 +1,4 @@
+services:
+  adsos4_publisher.proxy_controller:
+    class: Drupal\adsos4_publisher\Controller\Adsos4ProxyController
+    arguments: ['@config.factory', '@http_client']

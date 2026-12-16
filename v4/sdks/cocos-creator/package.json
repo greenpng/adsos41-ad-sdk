@@ -1,0 +1,10 @@
+{
+  "name": "@adsos4/cocos-creator-sdk",
+  "version": "4.10.0",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/AdsosClient.ts",
+  "scripts": {
+    "test": "node --experimental-strip-types --test test/client.test.ts"
+  }
+}

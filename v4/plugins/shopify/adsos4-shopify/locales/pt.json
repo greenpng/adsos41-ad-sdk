@@ -1,0 +1,20 @@
+{
+  "plugin_title": "AdsOS 4 Publicidade e Conformidade",
+  "brand_id_label": "ID da Marca",
+  "site_id_label": "ID do Site",
+  "zone_id_label": "ID da Zona",
+  "display_origin_label": "URL de Origem Display",
+  "proxy_enabled_label": "Ativar Proxy Primário com TLS Estrito",
+  "cmp_mode_label": "CMP de Privacidade Integrado",
+  "ads_txt_sync_label": "Sincronizar /ads.txt Automaticamente",
+  "ad_label": "Publicidade",
+  "why_this_ad": "Por que este anúncio",
+  "do_not_sell": "Não vender minhas informações",
+  "ai_disclosure": "Gerado por IA",
+  "save_settings": "Salvar configurações",
+  "report_ad": "Denunciar anúncio",
+  "mute_ad": "Silenciar anúncio",
+  "feedback_submitted": "Obrigado pelo feedback. Anúncio ocultado.",
+  "close_ad": "Fechar anúncio",
+  "skip_ad": "Pular anúncio"
+}

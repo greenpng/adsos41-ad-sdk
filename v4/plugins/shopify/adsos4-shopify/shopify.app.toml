@@ -1,0 +1,17 @@
+name = "adsos4-shopify"
+license = "MIT"
+client_id = "adsos4_shopify_ext"
+application_url = "https://display.example.com/plugins/shopify"
+
+[app_proxy]
+url = "https://display.example.com"
+subpath = "adsos4"
+prefix = "apps"
+tls_verify = true
+
+[webhooks]
+api_version = "2026-01"
+
+  [[webhooks.subscriptions]]
+  topics = [ "orders/paid", "refunds/create", "orders/cancelled" ]
+  uri = "/v1/public/integrations/shopify/orders-webhook"

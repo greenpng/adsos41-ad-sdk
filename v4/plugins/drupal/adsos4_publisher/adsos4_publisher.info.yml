@@ -1,0 +1,8 @@
+name: 'AdsOS 4 Publisher'
+type: module
+description: 'AdsOS 4.0 Publisher Integration for Drupal 10/11 with 10-language CMP, multi-brand, /ads.txt sync, and HMAC-signed strict-TLS first-party proxy.'
+package: Advertising
+core_version_requirement: ^10 || ^11
+license: MIT
+version: '4.14.0'
+configure: adsos4_publisher.settings

@@ -1,0 +1,8 @@
+{
+  "name": "@adsos/cocos-sdk",
+  "version": "4.0.0",
+  "description": "AdsOS 4.0 Cocos Creator / JS game engine adapter for in_game publisher inventory",
+  "license": "MIT",
+  "main": "src/AdsosCocosAdapter.ts",
+  "private": true
+}

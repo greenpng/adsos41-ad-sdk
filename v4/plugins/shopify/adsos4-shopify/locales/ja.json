@@ -1,0 +1,20 @@
+{
+  "plugin_title": "AdsOS 4 パブリッシャー広告・コンプライアンス",
+  "brand_id_label": "ブランドID",
+  "site_id_label": "サイトID",
+  "zone_id_label": "広告枠ID",
+  "display_origin_label": "配信オリジンURL",
+  "proxy_enabled_label": "厳格TLSファーストパーティプロキシを有効化",
+  "cmp_mode_label": "内蔵同意管理 (CMP)",
+  "ads_txt_sync_label": "/ads.txt 自動同期",
+  "ad_label": "広告",
+  "why_this_ad": "この広告が表示される理由",
+  "do_not_sell": "個人情報の販売を拒否",
+  "ai_disclosure": "AI生成",
+  "save_settings": "設定を保存",
+  "report_ad": "広告を報告",
+  "mute_ad": "この広告を非表示",
+  "feedback_submitted": "ご報告ありがとうございます。広告を非表示にしました。",
+  "close_ad": "広告を閉じる",
+  "skip_ad": "広告をスキップ"
+}

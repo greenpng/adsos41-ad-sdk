@@ -1,0 +1,734 @@
+package io.adsos.sdk
+
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+/**
+ * AdsOS 4.0 Android host SDK client.
+ * Targets 4.0 endpoints: /v1/ad/request, /v1/events/batch, /v1/vast, /v1/vast/event,
+ * /v1/reservations/release, /v1/public/ad-feedback, /v1/public/cmp/receipt with
+ * server-signed tracker proofs (rid, exp, sig), strict consent propagation, and
+ * guarded deep-link fallback.
+ */
+class AdsosClient(
+    private val endpoint: String,
+    private val requestIdPrefix: String = "and",
+    private val brandId: String = "",
+) {
+    private val base = endpoint.trimEnd('/')
+
+    data class DeviceAttestation(
+        val kind: String,
+        val token: String,
+        val timestamp: Long? = null,
+        val appId: String? = null,
+    )
+
+    data class ComplianceDecision(
+        val matchedPacks: List<String> = emptyList(),
+        val matchedPackVersions: List<String> = emptyList(),
+        val partyCountries: List<String> = emptyList(),
+        val privacyMode: String = "contextual_only",
+        val adLabelRequired: Boolean = false,
+        val adLabelText: String = "",
+        val oneClickCloseRequired: Boolean = false,
+        val whyThisAdRequired: Boolean = false,
+        val whyThisAdUrl: String = "",
+        val aiGenerated: Boolean = false,
+        val aiDisclosureText: String = "",
+        val algorithmFilingId: String = "",
+        val doNotSellLink: Boolean = false,
+        val dataResidencyRegion: String = "",
+        val crossBorderConsentRequired: Boolean = false,
+    )
+
+    data class Consent(
+        val region: String = "NONE",
+        val tcf: String? = null,
+        val gpp: String? = null,
+        val gppSid: String? = null,
+        val ccpa: String? = null,
+        val gpc: Boolean = false,
+        val consentModeV2: Map<String, String>? = null,
+        val piplConsent: Boolean? = null,
+        val piplCrossBorderConsent: Boolean? = null,
+        val coppaChildDirected: Boolean = false,
+        val visitorAge: Int? = null,
+        val purposeConsents: List<String>? = null,
+        val withdrawn: Boolean = false,
+        val denied: Boolean = false,
+    )
+
+    data class AdInput(
+        val brandId: String? = null,
+        val siteId: String,
+        val zoneId: String,
+        val publisherId: String? = null,
+        val deviceType: String = "mobile",
+        val language: String? = null,
+        val width: Int? = null,
+        val height: Int? = null,
+        val geoCountry: String? = null,
+        val attestation: DeviceAttestation? = null,
+        val consent: Consent = Consent(),
+        val keywords: List<String>? = null,
+        val userKey: String? = null,
+        val sessionId: String? = null,
+        val presentation: String? = null,
+    )
+
+    companion object {
+        val COMPLIANCE_I18N_LABELS: Map<String, Map<String, String>> = mapOf(
+            "zh-CN" to mapOf("adLabel" to "广告", "whyThisAd" to "为什么看到此广告", "doNotSell" to "请勿出售个人信息", "aiLabel" to "由AI生成", "reportOrMute" to "举报 / 屏蔽", "feedbackSubmitted" to "已提交反馈", "closeAd" to "关闭"),
+            "zh-TW" to mapOf("adLabel" to "廣告", "whyThisAd" to "為什麼看到此廣告", "doNotSell" to "請勿出售個人資訊", "aiLabel" to "由AI生成", "reportOrMute" to "檢舉 / 屏蔽", "feedbackSubmitted" to "已提交回饋", "closeAd" to "關閉"),
+            "en" to mapOf("adLabel" to "Sponsored", "whyThisAd" to "Why this ad", "doNotSell" to "Do Not Sell My Info", "aiLabel" to "AI-generated", "reportOrMute" to "Report / Mute", "feedbackSubmitted" to "Feedback submitted", "closeAd" to "Close"),
+            "ja" to mapOf("adLabel" to "広告", "whyThisAd" to "この広告について", "doNotSell" to "個人情報の販売を拒否", "aiLabel" to "AI生成", "reportOrMute" to "報告 / 非表示", "feedbackSubmitted" to "送信しました", "closeAd" to "閉じる"),
+            "ko" to mapOf("adLabel" to "광고", "whyThisAd" to "이 광고 정보", "doNotSell" to "개인정보 판매 거부", "aiLabel" to "AI 생성", "reportOrMute" to "신고 / 숨기기", "feedbackSubmitted" to "제출됨", "closeAd" to "닫기"),
+            "es" to mapOf("adLabel" to "Publicidad", "whyThisAd" to "Por qué este anuncio", "doNotSell" to "No vender mi información", "aiLabel" to "Generado por IA", "reportOrMute" to "Reportar / Silenciar", "feedbackSubmitted" to "Enviado", "closeAd" to "Cerrar"),
+            "pt" to mapOf("adLabel" to "Publicidade", "whyThisAd" to "Por que este anúncio", "doNotSell" to "Não vender minhas informações", "aiLabel" to "Gerado por IA", "reportOrMute" to "Denunciar / Silenciar", "feedbackSubmitted" to "Enviado", "closeAd" to "Fechar"),
+            "ru" to mapOf("adLabel" to "Реклама", "whyThisAd" to "Почему эта реклама", "doNotSell" to "Не продавать данные", "aiLabel" to "Создано ИИ", "reportOrMute" to "Пожаловаться / Скрыть", "feedbackSubmitted" to "Отправлено", "closeAd" to "Закрыть"),
+            "de" to mapOf("adLabel" to "Anzeige", "whyThisAd" to "Warum diese Anzeige", "doNotSell" to "Daten nicht verkaufen", "aiLabel" to "KI-generiert", "reportOrMute" to "Melden / Stummschalten", "feedbackSubmitted" to "Gesendet", "closeAd" to "Schließen"),
+            "fr" to mapOf("adLabel" to "Publicité", "whyThisAd" to "Pourquoi cette publicité", "doNotSell" to "Ne pas vendre mes infos", "aiLabel" to "Généré par IA", "reportOrMute" to "Signaler / Masquer", "feedbackSubmitted" to "Envoyé", "closeAd" to "Fermer"),
+        )
+
+        private val SCRIPT_TAG_REGEX = Regex("<script\\b[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE)
+        private val INLINE_HANDLER_REGEX = Regex("\\s+on[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOption.IGNORE_CASE)
+        private val UNSAFE_URI_REGEX = Regex("(javascript|vbscript)\\s*:", RegexOption.IGNORE_CASE)
+
+        fun sanitizePassbackHtml(rawHtml: String): String {
+            var s = SCRIPT_TAG_REGEX.replace(rawHtml, "")
+            s = INLINE_HANDLER_REGEX.replace(s, "")
+            s = UNSAFE_URI_REGEX.replace(s, "about:blank#")
+            return s
+        }
+    }
+
+    data class TrackerProof(
+        val rid: String,
+        val exp: String,
+        val sig: String,
+    )
+
+    data class Decision(
+        val requestId: String,
+        val auctionId: String,
+        val campaignId: String,
+        val creativeId: String,
+        val billingModel: String,
+        val format: String,
+        val width: Int,
+        val height: Int,
+        val kind: String,
+        val html: String?,
+        val imageUrl: String?,
+        val videoUrl: String?,
+        val bundleUrl: String?,
+        val impressionUrl: String,
+        val viewabilityUrl: String,
+        val clickUrl: String,
+        val landingUrl: String,
+        val deepLinkUrl: String?,
+        val clickId: String? = null,
+        val resolvedLandingUrl: String? = null,
+        val resolvedDeepLinkUrl: String? = null,
+        val clickRedirectUrl: String? = null,
+        val clickNavigationMode: String? = null,
+        val viewAnchorToken: String? = null,
+        val compliance: ComplianceDecision? = null,
+        val passback: Boolean = false,
+        val passbackHtml: String? = null,
+    )
+
+    data class DualTrackClickResolution(
+        val mode: String, // "redirect" | "direct_async"
+        val url: String,
+        val shouldPostAsyncClick: Boolean,
+        val clickId: String = "",
+    )
+
+    data class ViewAnchorState(
+        val viewAnchorSig: String = "",
+        val firstViewableAt: String = "",
+    )
+
+    data class BatchTrackResult(
+        val status: Int,
+        val viewAnchorSig: String = "",
+        val firstViewableAt: String = "",
+    )
+
+    sealed class AdResult {
+        data class Filled(val decision: Decision) : AdResult()
+        data class Passback(
+            val passbackHtml: String,
+            val width: Int = 300,
+            val height: Int = 250,
+            val reason: String = "no_fill",
+        ) : AdResult()
+        object NoFill : AdResult()
+    }
+
+    private fun resolveEffectiveBrand(overrideBrand: String?): String =
+        (overrideBrand ?: brandId).trim()
+
+    fun requestAd(input: AdInput): AdResult {
+        val now = System.currentTimeMillis()
+        val requestId = "${requestIdPrefix}_${now.toString(36)}_${UUID.randomUUID().toString().take(8)}"
+        val effectiveBrand = resolveEffectiveBrand(input.brandId)
+        val body = JSONObject().apply {
+            put("requestId", requestId)
+            if (effectiveBrand.isNotEmpty()) {
+                put("brand_id", effectiveBrand)
+            }
+            put("siteId", input.siteId)
+            put("zoneId", input.zoneId)
+            input.publisherId?.let { put("publisherId", it) }
+            input.userKey?.let { put("userKey", it) }
+            input.sessionId?.let { put("sessionId", it) }
+            input.presentation?.let { put("presentation", it) }
+            put("device", JSONObject().apply {
+                put("type", input.deviceType)
+                put("os", "android")
+                input.language?.let { put("language", it) }
+                input.width?.let { put("width", it) }
+                input.height?.let { put("height", it) }
+                input.attestation?.let { att ->
+                    put("attestation", JSONObject().apply {
+                        put("kind", att.kind)
+                        put("token", att.token)
+                        att.timestamp?.let { put("timestamp", it) }
+                        att.appId?.let { put("app_id", it) }
+                    })
+                }
+            })
+            put("geo", JSONObject().apply {
+                input.geoCountry?.let { put("country", it) }
+            })
+            put("consent", JSONObject().apply {
+                put("region", input.consent.region)
+                input.consent.tcf?.let { put("tcf", it) }
+                input.consent.gpp?.let { put("gpp", it) }
+                input.consent.gppSid?.let { put("gppSid", it) }
+                input.consent.ccpa?.let { put("ccpa", it) }
+                if (input.consent.gpc) put("gpc", true)
+                input.consent.consentModeV2?.let { cm -> put("consentModeV2", JSONObject(cm)) }
+                input.consent.piplConsent?.let { put("piplConsent", it) }
+                input.consent.piplCrossBorderConsent?.let { put("piplCrossBorderConsent", it) }
+                if (input.consent.coppaChildDirected) put("coppaChildDirected", true)
+                input.consent.visitorAge?.let { put("visitorAge", it) }
+                if (!input.consent.purposeConsents.isNullOrEmpty()) {
+                    put("purposeConsents", JSONArray(input.consent.purposeConsents))
+                }
+                put("withdrawn", input.consent.withdrawn)
+                put("denied", input.consent.denied)
+            })
+            if (!input.keywords.isNullOrEmpty()) {
+                put("keywords", JSONArray(input.keywords))
+            }
+        }
+
+        val conn = URL("$base/v1/ad/request").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 10_000
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.setRequestProperty("Cache-Control", "no-store")
+        if (effectiveBrand.isNotEmpty()) {
+            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
+        }
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val status = conn.responseCode
+        if (status == 204) {
+            conn.disconnect()
+            return AdResult.NoFill
+        }
+        val text = (if (status in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        conn.disconnect()
+        if (status != 200) {
+            throw IllegalStateException("ad request failed: HTTP $status")
+        }
+        val root = JSONObject(text)
+        val d = root.optJSONObject("decision")
+        val topPassback = root.optBoolean("passback", false)
+        val decPassback = d?.optBoolean("passback", false) == true
+        val rawPassbackHtml = root.optString("passback_html").ifEmpty {
+            d?.optString("passbackHtml").orEmpty().ifEmpty { d?.optString("passback_html").orEmpty() }
+        }
+        if (topPassback || decPassback || (rawPassbackHtml.isNotEmpty() && !root.optBoolean("fill", true))) {
+            val safePb = sanitizePassbackHtml(rawPassbackHtml)
+            return AdResult.Passback(
+                passbackHtml = safePb,
+                width = d?.optInt("width", input.width ?: 300) ?: (input.width ?: 300),
+                height = d?.optInt("height", input.height ?: 250) ?: (input.height ?: 250),
+                reason = root.optString("reason", d?.optString("reason", "no_fill") ?: "no_fill"),
+            )
+        }
+        if (d == null) {
+            throw IllegalStateException("malformed decision")
+        }
+        val trk = d.getJSONObject("trackers")
+        val compObj = d.optJSONObject("compliance")
+        val compliance = compObj?.let { parseCompliance(it) }
+        val seed = d.optString("viewAnchorToken").ifEmpty { d.optString("view_anchor_token") }.takeIf { it.isNotEmpty() }
+        return AdResult.Filled(
+            Decision(
+                requestId = d.optString("requestId", requestId),
+                auctionId = d.optString("auctionId"),
+                campaignId = d.getString("campaignId"),
+                creativeId = d.getString("creativeId"),
+                billingModel = d.optString("billingModel"),
+                format = d.optString("format"),
+                width = d.optInt("width"),
+                height = d.optInt("height"),
+                kind = d.optString("kind"),
+                html = d.optString("html").takeIf { it.isNotEmpty() },
+                imageUrl = d.optString("imageUrl").takeIf { it.isNotEmpty() },
+                videoUrl = d.optString("videoUrl").takeIf { it.isNotEmpty() },
+                bundleUrl = d.optString("bundleUrl").takeIf { it.isNotEmpty() },
+                impressionUrl = absolute(trk.getString("impression")),
+                viewabilityUrl = absolute(trk.getString("viewability")),
+                clickUrl = absolute(trk.getString("click")),
+                landingUrl = d.optString("landingUrl"),
+                deepLinkUrl = d.optString("deepLinkUrl").takeIf { it.isNotEmpty() },
+                clickId = d.optString("clickId").ifEmpty { d.optString("click_id") }.takeIf { it.isNotEmpty() },
+                resolvedLandingUrl = d.optString("resolvedLandingUrl").ifEmpty { d.optString("resolved_landing_url") }.takeIf { it.isNotEmpty() },
+                resolvedDeepLinkUrl = d.optString("resolvedDeepLinkUrl").ifEmpty { d.optString("resolved_deep_link_url") }.takeIf { it.isNotEmpty() },
+                clickRedirectUrl = d.optString("clickRedirectUrl").ifEmpty { d.optString("click_redirect_url") }.takeIf { it.isNotEmpty() }?.let { absolute(it) },
+                clickNavigationMode = d.optString("clickNavigationMode").ifEmpty { d.optString("click_navigation_mode") }.takeIf { it.isNotEmpty() },
+                viewAnchorToken = seed,
+                compliance = compliance,
+            ),
+        )
+    }
+
+    private fun jsonStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "")
+            if (s.isNotEmpty()) out.add(s)
+        }
+        return out
+    }
+
+    fun parseCompliance(obj: JSONObject): ComplianceDecision = ComplianceDecision(
+        matchedPacks = jsonStringList(obj.optJSONArray("matched_packs")),
+        matchedPackVersions = jsonStringList(obj.optJSONArray("matched_pack_versions")),
+        partyCountries = jsonStringList(obj.optJSONArray("party_countries")),
+        privacyMode = obj.optString("privacy_mode", "contextual_only"),
+        adLabelRequired = obj.optBoolean("ad_label_required", false),
+        adLabelText = obj.optString("ad_label_text", ""),
+        oneClickCloseRequired = obj.optBoolean("one_click_close_required", false),
+        whyThisAdRequired = obj.optBoolean("why_this_ad_required", false),
+        whyThisAdUrl = obj.optString("why_this_ad_url", ""),
+        aiGenerated = obj.optBoolean("ai_generated", false),
+        aiDisclosureText = obj.optString("ai_disclosure_text", ""),
+        algorithmFilingId = obj.optString("algorithm_filing_id", ""),
+        doNotSellLink = obj.optBoolean("do_not_sell_link", false),
+        dataResidencyRegion = obj.optString("data_residency_region", ""),
+        crossBorderConsentRequired = obj.optBoolean("cross_border_consent_required", false),
+    )
+
+    fun resolveComplianceUiStrings(decision: Decision, locale: String = "en"): Map<String, String> {
+        val pack = COMPLIANCE_I18N_LABELS[locale] ?: COMPLIANCE_I18N_LABELS["en"]!!
+        val c = decision.compliance
+        return mapOf(
+            "adLabel" to (c?.adLabelText?.takeIf { it.isNotEmpty() } ?: pack["adLabel"] ?: "Sponsored"),
+            "whyThisAd" to (pack["whyThisAd"] ?: "Why this ad"),
+            "whyThisAdUrl" to (c?.whyThisAdUrl ?: ""),
+            "doNotSell" to (pack["doNotSell"] ?: "Do Not Sell My Info"),
+            "aiLabel" to (c?.aiDisclosureText?.takeIf { it.isNotEmpty() } ?: pack["aiLabel"] ?: "AI-generated"),
+            "reportOrMute" to (pack["reportOrMute"] ?: "Report / Mute"),
+            "feedbackSubmitted" to (pack["feedbackSubmitted"] ?: "Feedback submitted"),
+            "closeAd" to (pack["closeAd"] ?: "Close"),
+        )
+    }
+
+    fun buildVastUrl(
+        siteId: String,
+        zoneId: String,
+        placement: String = "in_stream",
+        consent: Consent = Consent(),
+        overrideBrandId: String? = null,
+    ): String {
+        val sb = StringBuilder("$base/v1/vast?site=$siteId&zone=$zoneId&placement=$placement&consent_region=${consent.region}")
+        val effectiveBrand = resolveEffectiveBrand(overrideBrandId)
+        if (effectiveBrand.isNotEmpty()) sb.append("&brand_id=").append(Uri.encode(effectiveBrand))
+        consent.tcf?.let { sb.append("&tcf=").append(Uri.encode(it)) }
+        consent.gpp?.let { sb.append("&gpp=").append(Uri.encode(it)) }
+        if (consent.withdrawn) sb.append("&consent_withdrawn=1")
+        if (consent.denied) sb.append("&consent_denied=1")
+        return sb.toString()
+    }
+
+    fun parseProof(trackerUrl: String): TrackerProof {
+        val uri = Uri.parse(trackerUrl)
+        return TrackerProof(
+            rid = uri.getQueryParameter("rid") ?: "",
+            exp = uri.getQueryParameter("exp") ?: "",
+            sig = uri.getQueryParameter("sig") ?: "",
+        )
+    }
+
+    fun postEventsBatchWithResult(events: List<JSONObject>, overrideBrandId: String? = null): BatchTrackResult {
+        val payload = JSONObject().apply { put("events", JSONArray(events)) }
+        val conn = URL("$base/v1/events/batch").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 10_000
+        conn.setRequestProperty("Content-Type", "application/json")
+        val effectiveBrand = resolveEffectiveBrand(overrideBrandId)
+        if (effectiveBrand.isNotEmpty()) {
+            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
+        }
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        conn.disconnect()
+        var sig = ""
+        var firstAt = ""
+        runCatching {
+            val root = JSONObject(text)
+            val first = root.optJSONArray("results")?.optJSONObject(0)
+            sig = first?.optString("view_anchor_sig", "") ?: root.optString("view_anchor_sig", "")
+            firstAt = first?.optString("first_viewable_at", "") ?: root.optString("first_viewable_at", "")
+        }
+        return BatchTrackResult(status = code, viewAnchorSig = sig, firstViewableAt = firstAt)
+    }
+
+    fun postEventsBatch(events: List<JSONObject>, overrideBrandId: String? = null): Int =
+        postEventsBatchWithResult(events, overrideBrandId).status
+
+    fun trackImpression(decision: Decision, rendered: Boolean = true): Int =
+        trackImpressionWithAnchor(decision, rendered).status
+
+    fun trackImpressionWithAnchor(decision: Decision, rendered: Boolean = true): BatchTrackResult {
+        if (decision.passback) return BatchTrackResult(204)
+        val proof = parseProof(decision.impressionUrl)
+        return postEventsBatchWithResult(
+            listOf(
+                JSONObject().apply {
+                    put("request_id", proof.rid)
+                    put("event_type", "impression")
+                    put("exp", proof.exp)
+                    put("sig", proof.sig)
+                    put("rendered", rendered)
+                },
+            ),
+        )
+    }
+
+    fun trackViewability(
+        decision: Decision,
+        visibleRatioBps: Int,
+        continuousVisibleMs: Long,
+        pageVisible: Boolean = true,
+        viewAnchorSig: String? = null,
+        firstViewableAt: String? = null,
+    ): Int = trackViewabilityWithAnchor(
+        decision, visibleRatioBps, continuousVisibleMs, pageVisible, viewAnchorSig, firstViewableAt
+    ).status
+
+    fun trackViewabilityWithAnchor(
+        decision: Decision,
+        visibleRatioBps: Int,
+        continuousVisibleMs: Long,
+        pageVisible: Boolean = true,
+        viewAnchorSig: String? = null,
+        firstViewableAt: String? = null,
+    ): BatchTrackResult {
+        if (decision.passback) return BatchTrackResult(204)
+        val proof = parseProof(decision.viewabilityUrl)
+        val anchorSig = viewAnchorSig?.takeIf { it.isNotEmpty() } ?: decision.viewAnchorToken.orEmpty()
+        return postEventsBatchWithResult(
+            listOf(
+                JSONObject().apply {
+                    put("request_id", proof.rid)
+                    put("event_type", "viewability")
+                    put("exp", proof.exp)
+                    put("sig", proof.sig)
+                    put("visible_ratio_bps", visibleRatioBps)
+                    put("continuous_visible_ms", continuousVisibleMs)
+                    put("page_visible", pageVisible)
+                    put("occluded", false)
+                    if (anchorSig.isNotEmpty()) put("view_anchor_sig", anchorSig)
+                    if (!firstViewableAt.isNullOrEmpty()) put("first_viewable_at", firstViewableAt)
+                },
+            ),
+        )
+    }
+
+    fun trackClick(
+        decision: Decision,
+        timeToClickMs: Long = 0L,
+        visibleRatioBps: Int = 10000,
+        pageVisible: Boolean = true,
+    ): Int {
+        if (decision.passback) return 204
+        val proof = parseProof(decision.clickUrl)
+        return postEventsBatch(
+            listOf(
+                JSONObject().apply {
+                    put("request_id", proof.rid)
+                    if (!decision.clickId.isNullOrEmpty()) put("event_id", decision.clickId)
+                    put("event_type", "click")
+                    put("exp", proof.exp)
+                    put("sig", proof.sig)
+                    put("time_to_click_ms", timeToClickMs)
+                    put("visible_ratio_bps", visibleRatioBps)
+                    put("page_visible", pageVisible)
+                },
+            ),
+        )
+    }
+
+    fun reportAdFeedback(
+        decision: Decision?,
+        reasonCode: String = "misleading",
+        action: String = "report",
+        comment: String = "",
+        pageUrl: String = "",
+        userKey: String = "",
+        siteId: String = "",
+        zoneId: String = "",
+        publisherId: String = "",
+        overrideBrandId: String? = null,
+    ): Int {
+        val effectiveBrand = resolveEffectiveBrand(overrideBrandId)
+        val payload = JSONObject().apply {
+            if (effectiveBrand.isNotEmpty()) put("brand_id", effectiveBrand)
+            put("request_id", decision?.requestId ?: "")
+            put("campaign_id", decision?.campaignId ?: "")
+            put("creative_id", decision?.creativeId ?: "")
+            put("site_id", siteId)
+            put("zone_id", zoneId)
+            put("publisher_id", publisherId)
+            put("reason_code", reasonCode)
+            put("action", action)
+            if (comment.isNotEmpty()) put("comment", comment)
+            if (pageUrl.isNotEmpty()) put("page_url", pageUrl)
+            if (userKey.isNotEmpty()) put("user_key", userKey)
+        }
+        val conn = URL("$base/v1/public/ad-feedback").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 10_000
+        conn.setRequestProperty("Content-Type", "application/json")
+        if (effectiveBrand.isNotEmpty()) {
+            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
+        }
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        conn.disconnect()
+        return code
+    }
+
+    fun submitCmpReceipt(
+        siteId: String,
+        consentMode: String,
+        region: String = "NONE",
+        gdprApplies: Boolean = false,
+        tcfString: String = "",
+        usPrivacy: String = "",
+        gppString: String = "",
+        userKey: String = "",
+        zoneId: String = "",
+        cmpVendor: String = "",
+        receiptId: String = "",
+        overrideBrandId: String? = null,
+    ): Int {
+        val effectiveBrand = resolveEffectiveBrand(overrideBrandId)
+        val payload = JSONObject().apply {
+            if (effectiveBrand.isNotEmpty()) put("brand_id", effectiveBrand)
+            if (receiptId.isNotEmpty()) put("receipt_id", receiptId)
+            put("site_id", siteId)
+            if (zoneId.isNotEmpty()) put("zone_id", zoneId)
+            if (userKey.isNotEmpty()) put("user_key", userKey)
+            if (cmpVendor.isNotEmpty()) put("cmp_vendor", cmpVendor)
+            put("consent_mode", consentMode)
+            put("region", region)
+            put("gdpr_applies", gdprApplies)
+            if (tcfString.isNotEmpty()) put("tcf_string", tcfString)
+            if (usPrivacy.isNotEmpty()) put("us_privacy", usPrivacy)
+            if (gppString.isNotEmpty()) put("gpp_string", gppString)
+        }
+        val conn = URL("$base/v1/public/cmp/receipt").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 10_000
+        conn.setRequestProperty("Content-Type", "application/json")
+        if (effectiveBrand.isNotEmpty()) {
+            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
+        }
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        conn.disconnect()
+        return code
+    }
+
+    fun releaseOnNoRender(decision: Decision, reason: String = "no_render"): Int {
+        if (decision.passback) return 204
+        val proof = parseProof(decision.impressionUrl)
+        val payload = JSONObject().apply {
+            put("request_id", proof.rid)
+            put("exp", proof.exp)
+            put("sig", proof.sig)
+            put("reason", reason)
+        }
+        val conn = URL("$base/v1/reservations/release").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/json")
+        val effectiveBrand = resolveEffectiveBrand(null)
+        if (effectiveBrand.isNotEmpty()) {
+            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
+        }
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        conn.disconnect()
+        return code
+    }
+
+    private fun injectClickIdQuery(rawUrl: String, clickId: String?): String {
+        val cid = clickId?.trim().orEmpty()
+        if (rawUrl.isBlank() || cid.isEmpty()) return rawUrl
+        if (rawUrl.contains("cid=")) return rawUrl
+        val sep = if (rawUrl.contains("?")) "&" else "?"
+        return "$rawUrl${sep}cid=${Uri.encode(cid)}"
+    }
+
+    fun resolveDualTrackClick(decision: Decision): DualTrackClickResolution? {
+        val mode = decision.clickNavigationMode?.trim()?.lowercase().orEmpty()
+        val cid = decision.clickId.orEmpty()
+        val deepLink = (decision.resolvedDeepLinkUrl ?: decision.deepLinkUrl)?.trim().orEmpty()
+        val landing = (decision.resolvedLandingUrl ?: decision.landingUrl).trim()
+        val redirectUrl = decision.clickRedirectUrl?.trim().orEmpty()
+        val isHttpLanding = landing.startsWith("https://") || landing.startsWith("http://")
+
+        if (mode == "redirect" || (mode.isEmpty() && deepLink.isEmpty() && redirectUrl.isNotEmpty() && isHttpLanding)) {
+            if (redirectUrl.startsWith("https://") || redirectUrl.startsWith("http://")) {
+                return DualTrackClickResolution(mode = "redirect", url = redirectUrl, shouldPostAsyncClick = false, clickId = cid)
+            }
+        }
+        val safeTarget = resolveSafeLanding(decision) ?: return null
+        return DualTrackClickResolution(
+            mode = "direct_async",
+            url = injectClickIdQuery(safeTarget, cid),
+            shouldPostAsyncClick = true,
+            clickId = cid,
+        )
+    }
+
+    fun resolveSafeLanding(decision: Decision): String? {
+        val target = decision.resolvedDeepLinkUrl ?: decision.deepLinkUrl ?: decision.resolvedLandingUrl ?: decision.landingUrl
+        val low = target.trim().lowercase()
+        if (low.startsWith("javascript:") || low.startsWith("data:") || low.startsWith("vbscript:") || low.startsWith("//")) {
+            val fb = decision.resolvedLandingUrl ?: decision.landingUrl
+            return fb.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        }
+        return target.takeIf { it.isNotBlank() }
+    }
+
+    fun attestAndBuildDeviceAttestation(
+        publisherId: String,
+        appId: String,
+        tokenProvider: (nonceId: String) -> String,
+        deviceVerdicts: List<String> = listOf("MEETS_DEVICE_INTEGRITY"),
+    ): DeviceAttestation {
+        val nonceId = requestAttestationChallenge(publisherId, appId, "android")
+        val proof = tokenProvider(nonceId)
+        verifyPlayIntegrity(publisherId, appId, nonceId, proof, deviceVerdicts)
+        return DeviceAttestation(
+            kind = "play_integrity",
+            token = proof,
+            timestamp = System.currentTimeMillis() / 1000L,
+            appId = appId,
+        )
+    }
+
+    fun requestAttestationChallenge(publisherId: String, appId: String, platform: String = "android"): String {
+        val payload = JSONObject().apply {
+            put("platform", platform)
+            put("publisher_id", publisherId)
+            put("app_id", appId)
+        }
+        val conn = URL("$base/v1/attestation/challenge").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val text = conn.inputStream.bufferedReader().readText()
+        conn.disconnect()
+        return JSONObject(text).optString("nonce_id", "")
+    }
+
+    fun verifyPlayIntegrity(
+        publisherId: String,
+        appId: String,
+        nonceId: String,
+        token: String,
+        deviceVerdicts: List<String> = listOf("MEETS_DEVICE_INTEGRITY"),
+    ): Int {
+        val payload = JSONObject().apply {
+            put("platform", "android")
+            put("publisher_id", publisherId)
+            put("app_id", appId)
+            put("nonce_id", nonceId)
+            put("token", token)
+            put("device_verdicts", JSONArray(deviceVerdicts))
+        }
+        val conn = URL("$base/v1/attestation/verify").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        conn.disconnect()
+        return code
+    }
+
+    fun sendGameHeartbeat(decision: Decision, playIntegrityVerified: Boolean = true, packageMatch: Boolean = true): Int {
+        val proof = parseProof(decision.viewabilityUrl)
+        return postEventsBatch(
+            listOf(
+                JSONObject().apply {
+                    put("request_id", proof.rid)
+                    put("event_type", "viewability")
+                    put("exp", proof.exp)
+                    put("sig", proof.sig)
+                    put("publisher_type", "in_game")
+                    put("visible_ratio_bps", 10000)
+                    put("continuous_visible_ms", 1000)
+                    put("page_visible", true)
+                    put(
+                        "type_signals",
+                        JSONObject().apply {
+                            put(
+                                "play_integrity",
+                                JSONObject().apply {
+                                    put("verified", playIntegrityVerified)
+                                    put("app_recognition", "PLAY_RECOGNIZED")
+                                    put("device_verdicts", JSONArray(listOf("MEETS_DEVICE_INTEGRITY")))
+                                    put("package_match", packageMatch)
+                                },
+                            )
+                        },
+                    )
+                },
+            ),
+        )
+    }
+
+    fun absolute(path: String): String =
+        if (path.startsWith("http://") || path.startsWith("https://")) path else base + path
+}

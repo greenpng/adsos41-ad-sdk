@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<templates>
+  <template type="public" title="adsos4_zone_slot" version_id="4140000" version_string="4.14.0"><![CDATA[<xf:if is="$xf.options.adsos4_display_origin && $xf.options.adsos4_default_zone_id">
+<div class="adsos4-zone"
+  data-adsos-zone="{$xf.options.adsos4_default_zone_id}"
+  data-adsos-site="{$xf.options.adsos4_site_id}"
+  data-adsos-format="{$xf.options.adsos4_format|default('banner')}"
+  <xf:if is="$xf.options.adsos4_brand_id">data-adsos-brand="{$xf.options.adsos4_brand_id}"</xf:if>></div>
+<script async
+  src="{{ $xf.options.adsos4_anti_adblock_proxy ? link('adsos4/proxy', null, {'path': '/sdk/adsos4-universal.js'}) : $xf.options.adsos4_display_origin . '/sdk/adsos4-universal.js' }}"
+  data-endpoint="{{ $xf.options.adsos4_anti_adblock_proxy ? link('adsos4/proxy', null, {'path': ''}) : $xf.options.adsos4_display_origin }}"
+  data-site="{$xf.options.adsos4_site_id}"
+  data-zone="{$xf.options.adsos4_default_zone_id}"
+  data-cmp="{$xf.options.adsos4_cmp_enabled ? ($xf.options.adsos4_cmp_mode|default('auto')) : 'off'}"
+  data-locale="{$xf.options.adsos4_locale|default('auto')}"
+  <xf:if is="$xf.options.adsos4_brand_id">data-brand="{$xf.options.adsos4_brand_id}"</xf:if>></script>
+</xf:if>]]></template>
+</templates>

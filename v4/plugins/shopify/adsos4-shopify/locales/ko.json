@@ -1,0 +1,20 @@
+{
+  "plugin_title": "AdsOS 4 퍼블리셔 광고 및 규정 준수",
+  "brand_id_label": "브랜드 ID",
+  "site_id_label": "사이트 ID",
+  "zone_id_label": "광고 영역 ID",
+  "display_origin_label": "디스플레이 오리진 URL",
+  "proxy_enabled_label": "엄격 TLS 퍼스트파티 프록시 사용",
+  "cmp_mode_label": "내장 개인정보 동의 관리 (CMP)",
+  "ads_txt_sync_label": "/ads.txt 자동 동기화",
+  "ad_label": "광고",
+  "why_this_ad": "이 광고가 표시되는 이유",
+  "do_not_sell": "개인정보 판매 거부",
+  "ai_disclosure": "AI 생성",
+  "save_settings": "설정 저장",
+  "report_ad": "광고 신고",
+  "mute_ad": "광고 숨기기",
+  "feedback_submitted": "신고가 접수되어 광고를 숨겼습니다.",
+  "close_ad": "광고 닫기",
+  "skip_ad": "광고 건너뛰기"
+}

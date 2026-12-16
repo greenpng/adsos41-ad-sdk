@@ -1,0 +1,7 @@
+{
+  "name": "adsos4-shopify",
+  "version": "4.10.0",
+  "license": "MIT",
+  "description": "AdsOS 4.0 Shopify Theme App Extension with 10-language CMP, multi-brand, strict-TLS proxy, and /ads.txt sync",
+  "main": "assets/adsos4-embed.js"
+}

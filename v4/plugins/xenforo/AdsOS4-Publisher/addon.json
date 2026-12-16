@@ -1,0 +1,12 @@
+{
+  "legacy_addon_id": "",
+  "title": "AdsOS 4 Publisher",
+  "description": "AdsOS 4.0 XenForo 2.x Publisher Plugin (MIT, 10-language CMP, HMAC-signed strict-TLS first-party proxy, /ads.txt sync).",
+  "version_id": 4140000,
+  "version_string": "4.14.0",
+  "dev": "AdsOS Operations",
+  "license": "MIT",
+  "require": {
+    "XF": [2020070, "XenForo 2.2+"]
+  }
+}

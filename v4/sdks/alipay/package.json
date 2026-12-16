@@ -1,0 +1,8 @@
+{
+  "name": "@adsos/alipay-miniapp-sdk",
+  "version": "4.0.0",
+  "description": "AdsOS 4.0 Alipay MiniProgram adapter for mini_app publisher inventory",
+  "license": "MIT",
+  "main": "index.js",
+  "private": true
+}

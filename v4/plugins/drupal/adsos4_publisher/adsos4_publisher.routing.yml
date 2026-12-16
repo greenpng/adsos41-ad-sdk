@@ -1,0 +1,24 @@
+adsos4_publisher.settings:
+  path: '/admin/config/services/adsos4'
+  defaults:
+    _form: '\Drupal\adsos4_publisher\Form\SettingsForm'
+    _title: 'AdsOS 4 Publisher Settings'
+  requirements:
+    _permission: 'administer site configuration'
+
+adsos4_publisher.proxy:
+  path: '/adsos4/proxy/{path}'
+  defaults:
+    _controller: '\Drupal\adsos4_publisher\Controller\Adsos4ProxyController::proxy'
+  methods: [GET, POST, OPTIONS]
+  requirements:
+    _access: 'TRUE'
+    path: '.*'
+
+adsos4_publisher.ads_txt:
+  path: '/ads.txt'
+  defaults:
+    _controller: '\Drupal\adsos4_publisher\Controller\Adsos4ProxyController::adsTxt'
+  methods: [GET]
+  requirements:
+    _access: 'TRUE'

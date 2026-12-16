@@ -1,0 +1,28 @@
+<view class="adsos-mp-ad" wx:if="{{visible && passbackHtml}}">
+  <rich-text class="adsos-mp-passback" nodes="{{passbackHtml}}" />
+</view>
+<view class="adsos-mp-ad" wx:elif="{{visible && decision}}">
+  <view class="adsos-mp-bar">
+    <view class="adsos-mp-bar-left">
+      <text class="adsos-mp-label">{{adLabel}}</text>
+      <text class="adsos-mp-ai" wx:if="{{decision.compliance && decision.compliance.ai_generated}}">{{decision.compliance.ai_disclosure_text}}</text>
+    </view>
+    <view class="adsos-mp-bar-right">
+      <text class="adsos-mp-why" wx:if="{{decision.compliance && decision.compliance.why_this_ad_required && decision.compliance.why_this_ad_url}}" catchtap="onWhyThisAd">{{whyThisAdLabel}}</text>
+      <text class="adsos-mp-dns" wx:if="{{decision.compliance && decision.compliance.do_not_sell_link}}" catchtap="onDoNotSell">{{doNotSellLabel}}</text>
+      <text class="adsos-mp-report" catchtap="onOpenFeedback">{{reportOrMuteLabel}}</text>
+      <button class="adsos-mp-close" wx:if="{{decision.compliance && decision.compliance.one_click_close_required}}" catchtap="onClose">×</button>
+    </view>
+  </view>
+  <view class="adsos-mp-feedback-sheet" wx:if="{{showFeedbackSheet}}">
+    <text class="adsos-mp-fb-opt" data-reason="misleading" data-action="report" catchtap="onSelectFeedback">误导 / 虚假宣传</text>
+    <text class="adsos-mp-fb-opt" data-reason="repetitive" data-action="mute" catchtap="onSelectFeedback">屏蔽此广告</text>
+    <text class="adsos-mp-fb-opt" data-reason="offensive" data-action="report" catchtap="onSelectFeedback">内容不适</text>
+  </view>
+  <image class="adsos-mp-img" wx:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="widthFix" bindload="onAssetLoad" binderror="onAssetError" bindtap="onTap" />
+  <video class="adsos-mp-video" wx:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" bindtap="onTap" />
+  <rich-text class="adsos-mp-rich" wx:elif="{{decision.html}}" nodes="{{decision.html}}" bindtap="onTap" />
+</view>
+<view class="adsos-mp-fb-toast" wx:elif="{{feedbackSubmitted}}">
+  <text>{{feedbackSubmittedLabel}}</text>
+</view>

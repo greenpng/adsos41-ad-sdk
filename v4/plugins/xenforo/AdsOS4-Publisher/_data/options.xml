@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<options>
+  <option option_id="adsos4_display_origin" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="10"/>
+  </option>
+  <option option_id="adsos4_publisher_api_origin" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="20"/>
+  </option>
+  <option option_id="adsos4_brand_id" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="30"/>
+  </option>
+  <option option_id="adsos4_proxy_secret" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="35"/>
+  </option>
+  <option option_id="adsos4_site_id" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="40"/>
+  </option>
+  <option option_id="adsos4_default_zone_id" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="50"/>
+  </option>
+  <option option_id="adsos4_format" edit_format="select" data_type="string">
+    <default_value>banner</default_value>
+    <edit_format_params>banner=Banner
+sticky_bar=Sticky Bar
+interstitial_countdown=Interstitial Countdown
+rewarded_card=Rewarded Card
+native_widget=Native Widget
+out_stream=Out-Stream Video
+slider=Slider</edit_format_params>
+    <relation group_id="adsos4" display_order="55"/>
+  </option>
+  <option option_id="adsos4_locale" edit_format="textbox" data_type="string">
+    <default_value>auto</default_value>
+    <relation group_id="adsos4" display_order="60"/>
+  </option>
+  <option option_id="adsos4_cmp_enabled" edit_format="onoff" data_type="boolean">
+    <default_value>1</default_value>
+    <relation group_id="adsos4" display_order="70"/>
+  </option>
+  <option option_id="adsos4_cmp_mode" edit_format="select" data_type="string">
+    <default_value>auto</default_value>
+    <edit_format_params>auto=Auto
+modal=Modal
+off=Off</edit_format_params>
+    <relation group_id="adsos4" display_order="75"/>
+  </option>
+  <option option_id="adsos4_anti_adblock_proxy" edit_format="onoff" data_type="boolean">
+    <default_value>1</default_value>
+    <relation group_id="adsos4" display_order="80"/>
+  </option>
+</options>

@@ -1,0 +1,20 @@
+{
+  "plugin_title": "AdsOS 4 发布商广告与合规插件",
+  "brand_id_label": "品牌 ID",
+  "site_id_label": "站点 ID",
+  "zone_id_label": "广告位 ID",
+  "display_origin_label": "广告网关地址",
+  "proxy_enabled_label": "启用严格 TLS 第一方反屏蔽代理",
+  "cmp_mode_label": "内置隐私同意管理 (CMP)",
+  "ads_txt_sync_label": "自动同步 /ads.txt",
+  "ad_label": "广告",
+  "why_this_ad": "为什么看到此广告",
+  "do_not_sell": "请勿出售我的个人信息",
+  "ai_disclosure": "由AI生成",
+  "save_settings": "保存设置",
+  "report_ad": "举报广告",
+  "mute_ad": "不再显示此广告",
+  "feedback_submitted": "感谢您的反馈，已隐藏此广告",
+  "close_ad": "关闭广告",
+  "skip_ad": "跳过广告"
+}

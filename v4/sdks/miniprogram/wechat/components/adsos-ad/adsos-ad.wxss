@@ -1,0 +1,9 @@
+.adsos-mp-ad { position: relative; border: 1px solid #e2e8f0; border-radius: 6px; overflow: hidden; }
+.adsos-mp-bar { display: flex; justify-content: space-between; align-items: center; padding: 2px 6px; font-size: 11px; background: #f8fafc; color: #334155; }
+.adsos-mp-bar-left, .adsos-mp-bar-right { display: flex; align-items: center; gap: 6px; }
+.adsos-mp-why, .adsos-mp-dns, .adsos-mp-report { color: #475569; text-decoration: underline; }
+.adsos-mp-close { border: 0; background: transparent; font-size: 14px; line-height: 1; padding: 2px 4px; min-width: 24px; min-height: 24px; }
+.adsos-mp-img, .adsos-mp-video { width: 100%; display: block; }
+.adsos-mp-feedback-sheet { display: flex; gap: 8px; padding: 6px; background: #f1f5f9; font-size: 11px; }
+.adsos-mp-fb-opt { padding: 2px 6px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; }
+.adsos-mp-fb-toast { padding: 6px; font-size: 11px; color: #475569; text-align: center; }

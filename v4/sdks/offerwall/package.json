@@ -1,0 +1,8 @@
+{
+  "name": "@adsos/offerwall-sdk",
+  "version": "4.0.0",
+  "description": "AdsOS 4.0 Offerwall & WiFi captive portal SDK for offerwall_wifi publisher inventory",
+  "license": "MIT",
+  "main": "index.js",
+  "private": true
+}

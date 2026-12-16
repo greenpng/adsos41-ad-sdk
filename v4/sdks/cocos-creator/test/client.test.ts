@@ -1,0 +1,361 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { AdsosClient, COMPLIANCE_I18N_LABELS } from '../src/AdsosClient.ts';
+import { AdsosBannerView } from '../src/AdsosBannerView.ts';
+import { AdsosRewardedAd } from '../src/AdsosRewardedAd.ts';
+
+test('Cocos Creator SDK multi-brand, render-gated impression, click, feedback, CMP receipt, passback & rewarded gate', async () => {
+  const seen: Array<{ url: string; brand: string; body: Record<string, unknown> }> = [];
+  let mode: 'fill' | 'passback' = 'fill';
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const parsed = raw ? JSON.parse(raw) : {};
+      seen.push({ url: req.url || '', brand: String(req.headers['x-adsos-brand-id'] || ''), body: parsed });
+      if (req.url === '/v1/ad/request') {
+        if (mode === 'passback') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            fill: false,
+            passback: true,
+            passback_html: '<script>evil()</script><div onclick="x()">House Fallback</div>',
+            reason: 'no_fill',
+            decision: { fill: false, passback: true, width: 300, height: 250 },
+          }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: parsed.requestId,
+            campaignId: 'cmp_cc',
+            creativeId: 'cr_cc',
+            durationSec: 5,
+            landingUrl: 'https://advertiser.example/cocos',
+            compliance: {
+              matched_packs: ['EU_GDPR_DSA'],
+              matched_pack_versions: ['2026.1'],
+              party_countries: ['DE'],
+              privacy_mode: 'contextual_only',
+              ad_label_required: true,
+              ad_label_text: 'Anzeige',
+              one_click_close_required: true,
+              why_this_ad_required: true,
+              why_this_ad_url: 'https://dsa.example/v1/why-this-ad?request_id=' + parsed.requestId,
+              ai_generated: false,
+              do_not_sell_link: false,
+              cross_border_consent_required: false,
+            },
+            trackers: {
+              impression: `https://ads.example/v1/imp?rid=${parsed.requestId}&exp=1999999999&sig=imp`,
+              viewability: `https://ads.example/v1/view?rid=${parsed.requestId}&exp=1999999999&sig=view`,
+              click: `https://ads.example/v1/click?rid=${parsed.requestId}&exp=1999999999&sig=clk`,
+            },
+          },
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (srv.address() as { port: number }).port;
+
+    // 1. Default brandId is "" and omits X-AdsOS-Brand-ID + brand_id
+    const defaultClient = new AdsosClient({ endpoint: `http://127.0.0.1:${port}` });
+    assert.equal(defaultClient.brandId, '');
+    await defaultClient.requestAd({ siteId: 's_def', zoneId: 'z_def', consent: { region: 'NONE' } });
+    assert.equal(seen[0].brand, '');
+    assert.equal(seen[0].body.brand_id, undefined);
+
+    // 2. Explicit brandId forwards X-AdsOS-Brand-ID and gates impression on confirmRendered()
+    const client = new AdsosClient({ endpoint: `http://127.0.0.1:${port}`, brandId: 'br_games' });
+    const banner = new AdsosBannerView(client);
+    const beforeCount = seen.length;
+    const dec = await banner.load({
+      siteId: 's_cc',
+      zoneId: 'z_cc',
+      geo: { country: 'DE' },
+      device: { language: 'de', attestation: { kind: 'play_integrity', token: 'pi_cc_1' } },
+      consent: { region: 'NONE', visitorAge: 22 },
+    });
+    assert.ok(dec);
+    assert.equal(seen[beforeCount].brand, 'br_games');
+    assert.equal((seen[beforeCount].body.device as { attestation: { token: string } }).attestation.token, 'pi_cc_1');
+    // Impression MUST NOT fire before confirmRendered
+    assert.equal(seen.length, beforeCount + 1);
+    assert.equal(banner.isRendered(), false);
+
+    await banner.confirmRendered();
+    assert.equal(banner.isRendered(), true);
+    assert.equal(seen[beforeCount + 1].url, '/v1/events/batch');
+
+    assert.equal(banner.complianceLabels('de').adLabel, 'Anzeige');
+    assert.equal(Object.keys(COMPLIANCE_I18N_LABELS).length, 10);
+    const visFired = await banner.onTickVisibility(0, 0, 300, 250, 400, 800, 1000);
+    assert.equal(visFired, false);
+    const visFired2 = await banner.onTickVisibility(0, 0, 300, 250, 400, 800, 2100);
+    assert.equal(visFired2, true);
+
+    const landing = await banner.handleClick();
+    assert.equal(landing, 'https://advertiser.example/cocos');
+    assert.ok(seen.some((s) => s.url === '/v1/events/batch' && (s.body.events as any[])[0].event_type === 'click'));
+
+    const fbStatus = await banner.reportAd('misleading', 'report');
+    assert.equal(fbStatus, 200);
+    assert.ok(seen.some((s) => s.url === '/v1/public/ad-feedback'));
+
+    const cmpRes = await client.submitCmpReceipt({ siteId: 's_cc', consentMode: 'tcf_v2', region: 'GDPR', gdprApplies: true });
+    assert.equal(cmpRes.status, 200);
+    assert.ok(seen.some((s) => s.url === '/v1/public/cmp/receipt'));
+
+    // 3. Passback emits zero billing beacons
+    mode = 'passback';
+    const pbCountBefore = seen.length;
+    const pbBanner = new AdsosBannerView(client);
+    const pbDec = await pbBanner.load({ siteId: 's_cc', zoneId: 'z_pb', consent: { region: 'NONE' } });
+    assert.equal(pbDec, null);
+    assert.equal(pbBanner.isPassback(), true);
+    assert.equal(seen.length, pbCountBefore + 1); // only /v1/ad/request, zero beacons
+
+    // 4. Rewarded Ad refuses reward before completion, grants ONLY after countdown/video completion
+    mode = 'fill';
+    let earned = 0;
+    let verified = 0;
+    const rewarded = new AdsosRewardedAd(client, {
+      onVerifyReward: async () => { verified++; return true; },
+      onRewardEarned: () => { earned++; },
+    });
+    await rewarded.load('s_cc', 'z_rew', 'US');
+    await rewarded.show();
+    assert.equal(await rewarded.complete(), 0);
+    assert.equal(earned, 0);
+    assert.equal(verified, 0);
+
+    await rewarded.tickCountdown(2500);
+    assert.equal(earned, 0);
+    await rewarded.tickCountdown(2500);
+    assert.equal(rewarded.isCompleted(), true);
+    assert.equal(verified, 1);
+    assert.equal(earned, 1);
+  } finally {
+    srv.close();
+  }
+});
+
+test('Cocos Creator Wave 16 3A: dual-track click_id, two-phase view_anchor_sig, >=1px native_feed gate, and /v1/attestation/*', async () => {
+  const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      seen.push({ url: req.url || '', body });
+      if (req.url === '/v1/attestation/challenge') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, nonce_id: 'n_cc_1' }));
+        return;
+      }
+      if (req.url === '/v1/attestation/verify') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, verified: true }));
+        return;
+      }
+      if (req.url === '/v1/ad/request') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: body.requestId,
+            format: 'native_feed',
+            clickId: 'clk_cc_3a',
+            clickNavigationMode: 'direct_async',
+            clickRedirectUrl: 'https://ads.example/v1/click?rid=' + body.requestId,
+            resolvedLandingUrl: 'https://adv.example/cc?cid=clk_cc_3a',
+            resolvedDeepLinkUrl: 'myapp://cc?cid=clk_cc_3a',
+            viewAnchorToken: 'dummy_anchor_cc',
+            trackers: {
+              impression: `https://ads.example/v1/imp?rid=${body.requestId}&exp=1999999999&sig=i`,
+              viewability: `https://ads.example/v1/view?rid=${body.requestId}&exp=1999999999&sig=v`,
+              click: `https://ads.example/v1/click?rid=${body.requestId}&exp=1999999999&sig=c`,
+            },
+          },
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, view_anchor_sig: 'vsig_cc_1' }));
+    });
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const client = new AdsosClient({ endpoint: `http://127.0.0.1:${port}` });
+    const ch = await client.requestAttestationChallenge({ platform: 'android', publisherId: 'p1', appId: 'com.demo.cc' });
+    assert.equal(ch.nonceId, 'n_cc_1');
+    const ver = await client.verifyAttestation({ platform: 'android', publisherId: 'p1', appId: 'com.demo.cc', nonceId: ch.nonceId, token: 'dummy_cc_attest' });
+    assert.equal(ver.attestation.token, 'dummy_cc_attest');
+
+    const banner = new AdsosBannerView(client);
+    await banner.load({ siteId: 's_nf', zoneId: 'z_nf', device: { attestation: ver.attestation }, consent: { region: 'NONE' } });
+    // native_feed MUST hold impression until >=1px visible!
+    await banner.confirmRendered();
+    assert.equal(seen.some((s) => s.url === '/v1/events/batch' && (s.body.events as any[])[0].event_type === 'impression'), false);
+    // Offscreen tick still holds impression
+    await banner.onTickVisibility(500, 0, 300, 250, 400, 800, 1000);
+    assert.equal(seen.some((s) => s.url === '/v1/events/batch' && (s.body.events as any[])[0].event_type === 'impression'), false);
+    // >=1px visible tick emits impression + Phase-1 anchor
+    await banner.onTickVisibility(0, 0, 300, 250, 400, 800, 2000);
+    assert.equal(seen.some((s) => s.url === '/v1/events/batch' && (s.body.events as any[])[0].event_type === 'impression'), true);
+    // >=1000ms tick emits Phase-2 viewability carrying view_anchor_sig
+    const fired = await banner.onTickVisibility(0, 0, 300, 250, 400, 800, 3200);
+    assert.equal(fired, true);
+    const viewEv = seen.find((s) => s.url === '/v1/events/batch' && (s.body.events as any[])[0].event_type === 'viewability' && (s.body.events as any[])[0].continuous_visible_ms >= 1000);
+    assert.ok(viewEv && (viewEv.body.events as any[])[0].view_anchor_sig === 'vsig_cc_1');
+
+    const target = await banner.handleClick();
+    assert.ok(target && target.includes('cid=clk_cc_3a'));
+    const clkEv = seen.find((s) => s.url === '/v1/events/batch' && (s.body.events as any[])[0].event_type === 'click');
+    assert.equal((clkEv!.body.events as any[])[0].event_id, 'clk_cc_3a');
+  } finally {
+    srv.close();
+  }
+});
+
+test('Cocos Creator AdsosBannerView stops TOUCH_END propagation on WhyThisAd, DoNotSell, ReportMute, and CloseAd', async () => {
+  const prevCc = (globalThis as any).cc;
+  const createdNodes: Record<string, any> = {};
+  class MockNode {
+    name: string;
+    children: MockNode[] = [];
+    handlers: Record<string, Array<(ev?: any) => void>> = {};
+    active = true;
+    constructor(name: string) {
+      this.name = name;
+      createdNodes[name] = this;
+    }
+    addComponent() { return {}; }
+    addChild(c: MockNode) { this.children.push(c); }
+    on(ev: string, fn: (e?: any) => void) {
+      if (!this.handlers[ev]) this.handlers[ev] = [];
+      this.handlers[ev].push(fn);
+    }
+    destroy() {}
+  }
+
+  let clickCount = 0;
+  let whyCount = 0;
+  let dnsCount = 0;
+  let closeCount = 0;
+  let feedbackPosts = 0;
+
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      if (req.url === '/v1/ad/request') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: 'req_prop',
+            campaignId: 'cmp_prop',
+            creativeId: 'cr_prop',
+            landingUrl: 'https://advertiser.example/prop',
+            compliance: {
+              ad_label_required: true,
+              ad_label_text: 'Ad',
+              one_click_close_required: true,
+              why_this_ad_required: true,
+              why_this_ad_url: 'https://dsa.example/why',
+              do_not_sell_link: true,
+            },
+            trackers: {
+              impression: 'https://ads.example/v1/imp?rid=req_prop&exp=1999999999&sig=i',
+              viewability: 'https://ads.example/v1/view?rid=req_prop&exp=1999999999&sig=v',
+              click: 'https://ads.example/v1/click?rid=req_prop&exp=1999999999&sig=c',
+            },
+          },
+        }));
+        return;
+      }
+      if (req.url === '/v1/public/ad-feedback') {
+        feedbackPosts++;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  (globalThis as any).cc = {
+    Node: Object.assign(MockNode, { EventType: { TOUCH_END: 'touch-end' } }),
+    Label: class {},
+    Button: class {},
+    sys: { openURL() {} },
+  };
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const client = new AdsosClient({ endpoint: `http://127.0.0.1:${port}` });
+
+    const dispatchChildTouch = (nodeName: string) => {
+      const node = createdNodes[nodeName];
+      assert.ok(node, `missing cc.Node ${nodeName}`);
+      const rootNode = createdNodes.AdsosBannerRoot;
+      assert.ok(rootNode, 'missing AdsosBannerRoot');
+      let stopCalls = 0;
+      const ev = {
+        propagationStopped: false,
+        stopPropagation() { stopCalls++; this.propagationStopped = true; },
+      };
+      for (const fn of node.handlers['touch-end'] || []) fn(ev);
+      assert.equal(ev.propagationStopped, true, `${nodeName} must set event.propagationStopped = true`);
+      assert.ok(stopCalls >= 1, `${nodeName} must call event.stopPropagation()`);
+      // Even if a test harness dispatches to root afterward, root must not fire handleClick.
+      if (!ev.propagationStopped) {
+        for (const fn of rootNode.handlers['touch-end'] || []) fn(ev);
+      } else {
+        for (const fn of rootNode.handlers['touch-end'] || []) fn(ev);
+      }
+    };
+
+    const banner1 = new AdsosBannerView(client, {
+      onClick: () => { clickCount++; },
+      onWhyThisAd: () => { whyCount++; },
+      onDoNotSell: () => { dnsCount++; },
+      onClose: () => { closeCount++; },
+    });
+    await banner1.load({ siteId: 's1', zoneId: 'z1', consent: { region: 'NONE' } });
+    dispatchChildTouch('WhyThisAd');
+    dispatchChildTouch('DoNotSell');
+    dispatchChildTouch('CloseAd');
+    for (let i = 0; i < 20 && closeCount === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(whyCount, 1);
+    assert.equal(dnsCount, 1);
+    assert.equal(closeCount, 1);
+    assert.equal(clickCount, 0, 'compliance taps must never trigger root click handler');
+
+    const banner2 = new AdsosBannerView(client, { onClick: () => { clickCount++; } });
+    await banner2.load({ siteId: 's1', zoneId: 'z1', consent: { region: 'NONE' } });
+    dispatchChildTouch('ReportMute');
+    for (let i = 0; i < 20 && feedbackPosts === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(feedbackPosts, 1);
+    assert.equal(clickCount, 0, 'ReportMute tap must never trigger root click handler');
+  } finally {
+    if (prevCc === undefined) delete (globalThis as any).cc;
+    else (globalThis as any).cc = prevCc;
+    srv.close();
+  }
+});

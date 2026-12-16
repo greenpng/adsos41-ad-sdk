@@ -1,0 +1,20 @@
+{
+  "plugin_title": "AdsOS 4 Реклама и соответствие требованиям",
+  "brand_id_label": "ID бренда",
+  "site_id_label": "ID сайта",
+  "zone_id_label": "ID рекламного места",
+  "display_origin_label": "URL сервера показа",
+  "proxy_enabled_label": "Включить строгий TLS-прокси первого лица",
+  "cmp_mode_label": "Встроенный CMP конфиденциальности",
+  "ads_txt_sync_label": "Автосинхронизация /ads.txt",
+  "ad_label": "Реклама",
+  "why_this_ad": "Почему вы видите это объявление",
+  "do_not_sell": "Не продавать мои данные",
+  "ai_disclosure": "Создано ИИ",
+  "save_settings": "Сохранить настройки",
+  "report_ad": "Пожаловаться",
+  "mute_ad": "Скрыть объявление",
+  "feedback_submitted": "Отзыв отправлен. Объявление скрыто.",
+  "close_ad": "Закрыть рекламу",
+  "skip_ad": "Пропустить"
+}

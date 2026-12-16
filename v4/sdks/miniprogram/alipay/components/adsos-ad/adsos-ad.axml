@@ -1,0 +1,28 @@
+<view class="adsos-mp-ad" a:if="{{visible && passbackHtml}}">
+  <rich-text class="adsos-mp-passback" nodes="{{passbackHtml}}" />
+</view>
+<view class="adsos-mp-ad" a:elif="{{visible && decision}}">
+  <view class="adsos-mp-bar">
+    <view class="adsos-mp-bar-left">
+      <text class="adsos-mp-label">{{adLabel}}</text>
+      <text class="adsos-mp-ai" a:if="{{decision.compliance && decision.compliance.ai_generated}}">{{decision.compliance.ai_disclosure_text}}</text>
+    </view>
+    <view class="adsos-mp-bar-right">
+      <text class="adsos-mp-why" a:if="{{decision.compliance && decision.compliance.why_this_ad_required && decision.compliance.why_this_ad_url}}" catchTap="onWhyThisAd">{{whyThisAdLabel}}</text>
+      <text class="adsos-mp-dns" a:if="{{decision.compliance && decision.compliance.do_not_sell_link}}" catchTap="onDoNotSell">{{doNotSellLabel}}</text>
+      <text class="adsos-mp-report" catchTap="onOpenFeedback">{{reportOrMuteLabel}}</text>
+      <button class="adsos-mp-close" a:if="{{decision.compliance && decision.compliance.one_click_close_required}}" catchTap="onClose">×</button>
+    </view>
+  </view>
+  <view class="adsos-mp-feedback-sheet" a:if="{{showFeedbackSheet}}">
+    <text class="adsos-mp-fb-opt" data-reason="misleading" data-action="report" catchTap="onSelectFeedback">误导 / 虚假宣传</text>
+    <text class="adsos-mp-fb-opt" data-reason="repetitive" data-action="mute" catchTap="onSelectFeedback">屏蔽此广告</text>
+    <text class="adsos-mp-fb-opt" data-reason="offensive" data-action="report" catchTap="onSelectFeedback">内容不适</text>
+  </view>
+  <image class="adsos-mp-img" a:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="widthFix" onLoad="onAssetLoad" onError="onAssetError" onTap="onTap" />
+  <video class="adsos-mp-video" a:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" onPlay="onAssetLoad" onError="onAssetError" onTap="onTap" />
+  <rich-text class="adsos-mp-rich" a:elif="{{decision.html}}" nodes="{{decision.html}}" onTap="onTap" />
+</view>
+<view class="adsos-mp-fb-toast" a:elif="{{feedbackSubmitted}}">
+  <text>{{feedbackSubmittedLabel}}</text>
+</view>

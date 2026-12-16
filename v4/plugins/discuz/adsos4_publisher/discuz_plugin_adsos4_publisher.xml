@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <item id="Title"><![CDATA[Discuz! Plugin]]></item>
+  <item id="Version"><![CDATA[X3.5]]></item>
+  <item id="Data">
+    <item id="plugin">
+      <item id="available"><![CDATA[1]]></item>
+      <item id="adminid"><![CDATA[1]]></item>
+      <item id="name"><![CDATA[AdsOS 4 Publisher]]></item>
+      <item id="identifier"><![CDATA[adsos4_publisher]]></item>
+      <item id="description"><![CDATA[AdsOS 4.0 Discuz! Publisher Integration (MIT, 10-language CMP, HMAC-signed strict-TLS first-party proxy, /ads.txt sync)]]></item>
+      <item id="version"><![CDATA[4.14.0]]></item>
+      <item id="copyright"><![CDATA[AdsOS Operations (MIT License)]]></item>
+    </item>
+    <item id="var">
+      <item id="0">
+        <item id="displayorder"><![CDATA[1]]></item>
+        <item id="title"><![CDATA[Display Origin URL]]></item>
+        <item id="variable"><![CDATA[display_origin]]></item>
+        <item id="type"><![CDATA[text]]></item>
+        <item id="value"><![CDATA[]]></item>
+      </item>
+      <item id="1">
+        <item id="displayorder"><![CDATA[2]]></item>
+        <item id="title"><![CDATA[Publisher API Origin URL]]></item>
+        <item id="variable"><![CDATA[publisher_api_origin]]></item>
+        <item id="type"><![CDATA[text]]></item>
+        <item id="value"><![CDATA[]]></item>
+      </item>
+      <item id="2">
+        <item id="displayorder"><![CDATA[3]]></item>
+        <item id="title"><![CDATA[Brand ID (optional)]]></item>
+        <item id="variable"><![CDATA[brand_id]]></item>
+        <item id="type"><![CDATA[text]]></item>
+        <item id="value"><![CDATA[]]></item>
+      </item>
+      <item id="3">
+        <item id="displayorder"><![CDATA[4]]></item>
+        <item id="title"><![CDATA[Proxy HMAC Secret]]></item>
+        <item id="variable"><![CDATA[proxy_secret]]></item>
+        <item id="type"><![CDATA[text]]></item>
+        <item id="value"><![CDATA[]]></item>
+      </item>
+      <item id="4">
+        <item id="displayorder"><![CDATA[5]]></item>
+        <item id="title"><![CDATA[Site ID]]></item>
+        <item id="variable"><![CDATA[site_id]]></item>
+        <item id="type"><![CDATA[text]]></item>
+        <item id="value"><![CDATA[]]></item>
+      </item>
+      <item id="5">
+        <item id="displayorder"><![CDATA[6]]></item>
+        <item id="title"><![CDATA[Default Zone ID]]></item>
+        <item id="variable"><![CDATA[default_zone_id]]></item>
+        <item id="type"><![CDATA[text]]></item>
+        <item id="value"><![CDATA[]]></item>
+      </item>
+      <item id="6">
+        <item id="displayorder"><![CDATA[7]]></item>
+        <item id="title"><![CDATA[Ad Format]]></item>
+        <item id="variable"><![CDATA[format]]></item>
+        <item id="type"><![CDATA[select]]></item>
+        <item id="value"><![CDATA[banner]]></item>
+        <item id="extra"><![CDATA[banner = Banner
+sticky_bar = Sticky Bar
+interstitial_countdown = Interstitial Countdown
+rewarded_card = Rewarded Card
+native_widget = Native Widget
+out_stream = Out-Stream Video
+slider = Slider]]></item>
+      </item>
+      <item id="7">
+        <item id="displayorder"><![CDATA[8]]></item>
+        <item id="title"><![CDATA[Locale]]></item>
+        <item id="variable"><![CDATA[locale]]></item>
+        <item id="type"><![CDATA[text]]></item>
+        <item id="value"><![CDATA[auto]]></item>
+      </item>
+      <item id="8">
+        <item id="displayorder"><![CDATA[9]]></item>
+        <item id="title"><![CDATA[CMP Enabled]]></item>
+        <item id="variable"><![CDATA[cmp_enabled]]></item>
+        <item id="type"><![CDATA[radio]]></item>
+        <item id="value"><![CDATA[1]]></item>
+      </item>
+      <item id="9">
+        <item id="displayorder"><![CDATA[10]]></item>
+        <item id="title"><![CDATA[Anti-Adblock First-Party Proxy]]></item>
+        <item id="variable"><![CDATA[anti_adblock_proxy]]></item>
+        <item id="type"><![CDATA[radio]]></item>
+        <item id="value"><![CDATA[1]]></item>
+      </item>
+    </item>
+  </item>
+</root>

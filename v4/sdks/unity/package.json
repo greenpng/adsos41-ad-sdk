@@ -1,0 +1,7 @@
+{
+  "name": "io.adsos.sdk",
+  "version": "4.0.0",
+  "license": "MIT",
+  "displayName": "AdsOS 4.0 Unity Host SDK",
+  "description": "AdsOS 4.0 Unity host SDK targeting /v1/ad/request, /v1/events/batch, /v1/vast, /v1/vast/event"
+}

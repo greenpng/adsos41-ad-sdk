@@ -1,0 +1,9 @@
+{
+  "name": "@adsos4/miniprogram-wechat",
+  "version": "4.10.0",
+  "license": "MIT",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test test/wechat.test.js"
+  }
+}

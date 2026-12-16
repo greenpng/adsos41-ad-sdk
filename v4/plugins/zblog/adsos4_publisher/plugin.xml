@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<plugin version="php">
+  <id>adsos4_publisher</id>
+  <name>AdsOS 4 Publisher</name>
+  <url>https://adsos.example/plugins/zblog</url>
+  <note>AdsOS 4.0 Z-BlogPHP Publisher Plugin (MIT, 10-language CMP, HMAC-signed strict-TLS first-party proxy, /ads.txt sync)</note>
+  <description>Official AdsOS 4 publisher plugin for Z-BlogPHP.</description>
+  <path>main.php</path>
+  <include>include.php</include>
+  <level>1</level>
+  <author>
+    <name>AdsOS Operations</name>
+    <email>ops@adsos.example</email>
+    <url>https://adsos.example</url>
+  </author>
+  <source>
+    <name>AdsOS Operations</name>
+    <url>https://adsos.example</url>
+  </source>
+  <license>MIT</license>
+  <version>4.14.0</version>
+  <pubdate>2026-12-09</pubdate>
+  <modified>2026-12-09</modified>
+</plugin>

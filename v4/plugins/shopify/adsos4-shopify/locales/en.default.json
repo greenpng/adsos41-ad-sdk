@@ -1,0 +1,20 @@
+{
+  "plugin_title": "AdsOS 4 Publisher Ads & Compliance",
+  "brand_id_label": "Brand ID",
+  "site_id_label": "Site ID",
+  "zone_id_label": "Zone ID",
+  "display_origin_label": "Display Origin URL",
+  "proxy_enabled_label": "Enable Strict-TLS First-Party Proxy",
+  "cmp_mode_label": "Built-In Privacy CMP",
+  "ads_txt_sync_label": "Sync /ads.txt Automatically",
+  "ad_label": "Sponsored",
+  "why_this_ad": "Why this ad",
+  "do_not_sell": "Do Not Sell My Info",
+  "ai_disclosure": "AI-generated",
+  "save_settings": "Save Settings",
+  "report_ad": "Report Ad",
+  "mute_ad": "Mute Ad",
+  "feedback_submitted": "Feedback received. Ad hidden.",
+  "close_ad": "Close ad",
+  "skip_ad": "Skip Ad"
+}

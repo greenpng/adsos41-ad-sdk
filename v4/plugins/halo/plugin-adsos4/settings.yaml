@@ -1,0 +1,75 @@
+apiVersion: v1alpha1
+kind: Setting
+metadata:
+  name: plugin-adsos4-settings
+spec:
+  forms:
+    - group: basic
+      label: AdsOS 4 Settings
+      formSchema:
+        - $formkit: text
+          name: brandId
+          label: Brand ID (optional; empty uses host routing)
+          value: ""
+        - $formkit: password
+          name: proxySecret
+          label: Proxy HMAC Secret
+          value: ""
+        - $formkit: text
+          name: siteId
+          label: Site ID
+          value: ""
+        - $formkit: text
+          name: defaultZoneId
+          label: Default Zone ID
+          value: ""
+        - $formkit: url
+          name: displayOrigin
+          label: Display Origin
+          value: ""
+        - $formkit: url
+          name: publisherApiOrigin
+          label: Publisher API Origin
+          value: ""
+        - $formkit: select
+          name: format
+          label: Default Ad Format
+          value: banner
+          options:
+            - label: Banner
+              value: banner
+            - label: Sticky Bar
+              value: sticky_bar
+            - label: Interstitial Countdown
+              value: interstitial_countdown
+            - label: Rewarded Card
+              value: rewarded_card
+            - label: Native Widget
+              value: native_widget
+            - label: Out-Stream Video
+              value: out_stream
+            - label: Slider
+              value: slider
+        - $formkit: text
+          name: locale
+          label: Locale
+          value: auto
+        - $formkit: checkbox
+          name: cmpEnabled
+          label: CMP Enabled
+          value: true
+        - $formkit: select
+          name: cmpMode
+          label: CMP Mode
+          value: auto
+          options:
+            - label: Auto
+              value: auto
+            - label: Modal
+              value: modal
+            - label: Off
+              value: off
+        - $formkit: checkbox
+          name: antiAdblockProxy
+          label: Anti-Adblock First-Party Proxy
+          value: true

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<template_modifications>
+  <modification type="public" template="PAGE_CONTAINER" modification_key="adsos4_page_container_slot" description="Inject AdsOS 4 publisher slot" execution_order="10" enabled="1" action="str_replace">
+    <find><![CDATA[<!--XF:EXTRA_OUTPUT-->]]></find>
+    <replace><![CDATA[<!--XF:EXTRA_OUTPUT-->
+<xf:include template="adsos4_zone_slot" />]]></replace>
+  </modification>
+</template_modifications>

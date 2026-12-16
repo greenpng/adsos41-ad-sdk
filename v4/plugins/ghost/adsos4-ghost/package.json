@@ -1,0 +1,7 @@
+{
+  "name": "adsos4-ghost",
+  "version": "4.14.0",
+  "license": "MIT",
+  "description": "AdsOS 4.0 Ghost Publisher Integration (MIT, 10-language CMP, HMAC-signed strict-TLS first-party proxy, /ads.txt sync)",
+  "main": "index.js"
+}

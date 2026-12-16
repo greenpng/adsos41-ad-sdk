@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "adsos4/ad-zone",
+  "version": "4.14.0",
+  "title": "AdsOS 4 Ad Zone",
+  "category": "widgets",
+  "icon": "megaphone",
+  "description": "Embed an AdsOS 4 publisher ad zone with strict aspect ratio reservation, multi-format layout, and signed first-party anti-adblock proxy.",
+  "editorScript": "file:./block-editor.js",
+  "attributes": {
+    "zoneId": {
+      "type": "string",
+      "default": ""
+    },
+    "width": {
+      "type": "number",
+      "default": 300
+    },
+    "height": {
+      "type": "number",
+      "default": 250
+    },
+    "format": {
+      "type": "string",
+      "default": "banner"
+    },
+    "sandbox": {
+      "type": "boolean",
+      "default": true
+    }
+  },
+  "supports": {
+    "html": false,
+    "align": ["wide", "full"]
+  },
+  "textdomain": "adsos4-publisher"
+}

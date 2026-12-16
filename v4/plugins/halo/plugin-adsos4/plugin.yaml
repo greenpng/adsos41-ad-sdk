@@ -1,0 +1,19 @@
+apiVersion: plugin.halo.run/v1alpha1
+kind: Plugin
+metadata:
+  name: plugin-adsos4
+spec:
+  enabled: true
+  requires: ">=2.10.0"
+  author:
+    name: AdsOS Operations
+  logo: logo.png
+  homepage: https://adsos.example/plugins/halo
+  displayName: "AdsOS 4 Publisher"
+  description: "AdsOS 4.0 Halo 2.x Publisher Plugin (10-language CMP, multi-brand, HMAC-signed strict-TLS proxy, /ads.txt sync)"
+  license:
+    - name: "MIT"
+      url: "https://opensource.org/licenses/MIT"
+  version: "4.14.0"
+  settingName: "plugin-adsos4-settings"
+  configMapName: "plugin-adsos4-configmap"
