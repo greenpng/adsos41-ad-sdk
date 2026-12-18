@@ -1,7 +1,38 @@
-name: v4-6platform-sdk-checks
+name: v4-all-platform-sdk-checks
 
 on:
   workflow_dispatch:
+    inputs:
+      live_display_origin:
+        description: "Optional live ad-display origin (e.g. https://display.g41.greenpng.cc) to trigger live-cluster-e2e"
+        required: false
+        default: ""
+        type: string
+      live_probe_url:
+        description: "Optional live antifraud probe script URL (e.g. https://probe.example/gr.js)"
+        required: false
+        default: ""
+        type: string
+      site_id:
+        description: "Site ID for live-cluster-e2e"
+        required: false
+        default: "site_e2e"
+        type: string
+      zone_id:
+        description: "Display/SmartLink zone ID for live-cluster-e2e"
+        required: false
+        default: "zone_e2e"
+        type: string
+      vast_zone_id:
+        description: "Video VAST/SSAI zone ID for live-cluster-e2e (defaults to zone_id)"
+        required: false
+        default: ""
+        type: string
+      brand_id:
+        description: "Optional brand ID for live-cluster-e2e"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -9,13 +40,49 @@ permissions:
 jobs:
   public-guard:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify public projection
+      - name: Verify public projection and runner security guards
         run: python3 tools/check_public.py
+
+  websdk-multibrowser:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            browser: chromium
+          - os: ubuntu-latest
+            browser: firefox
+          - os: macos-latest
+            browser: chromium
+          - os: macos-latest
+            browser: webkit
+          - os: windows-latest
+            browser: chromium
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install Playwright runtime outside repo (no elevated privileges)
+        shell: bash
+        run: |
+          PW_DIR="$RUNNER_TEMP/pw-runner"
+          mkdir -p "$PW_DIR"
+          npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright
+          "$PW_DIR/node_modules/.bin/playwright" install "${{ matrix.browser }}"
+      - name: Run real-browser Web SDK E2E suite (${{ matrix.os }} / ${{ matrix.browser }})
+        shell: bash
+        run: |
+          node tools/websdk_browser_e2e.mjs --browser "${{ matrix.browser }}"
 
   android:
     runs-on: ubuntu-latest
@@ -44,7 +111,7 @@ jobs:
       - name: Ensure Android SDK 34
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0' >/dev/null
-      - name: Build and run JVM unit tests
+      - name: Build and run JVM unit tests (including MRAID 3.0 bridge)
         run: gradle :assembleDebug :testDebugUnitTest --info
 
   ios:
@@ -57,7 +124,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run XCTests on iOS Simulator
+      - name: Run XCTests on iOS Simulator (including MRAID 3.0 bridge)
         run: |
           SIM_ID=$(python3 -c '
           import json, subprocess, sys
@@ -108,7 +175,7 @@ jobs:
           version: 10.34.7
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.23.3
+          node-version: "22"
       - run: pnpm install --no-frozen-lockfile --ignore-scripts
       - run: pnpm run test
 
@@ -124,12 +191,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.23.3
+          node-version: "22"
       - run: node --test
 
   unity:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     defaults:
       run:
         working-directory: v4/sdks/unity/CoreTests
@@ -141,3 +212,88 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet test --verbosity normal
+
+  miniprogram-cocos-offerwall:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Run WeChat / Alipay / Douyin + Cocos + Offerwall + 10-SDK smoke tests
+        run: node tools/test_miniprogram_cocos_offerwall.mjs
+
+  cms-plugins-11:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Verify PHP runtime and test all 11 CMS plugins
+        run: |
+          php -v
+          node tools/test_cms_plugins.mjs
+
+  live-cluster-e2e:
+    if: ${{ inputs.live_display_origin != '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            browser: chromium
+          - os: macos-latest
+            browser: webkit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install Playwright runtime outside repo (no elevated privileges)
+        shell: bash
+        run: |
+          PW_DIR="$RUNNER_TEMP/pw-runner"
+          mkdir -p "$PW_DIR"
+          npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright
+          "$PW_DIR/node_modules/.bin/playwright" install "${{ matrix.browser }}"
+      - name: Run Live Cluster cross-origin real-browser E2E (${{ matrix.os }} / ${{ matrix.browser }})
+        shell: bash
+        env:
+          LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
+          LIVE_PROBE_URL: ${{ inputs.live_probe_url }}
+          LIVE_SITE_ID: ${{ inputs.site_id }}
+          LIVE_ZONE_ID: ${{ inputs.zone_id }}
+          LIVE_VAST_ZONE_ID: ${{ inputs.vast_zone_id }}
+          LIVE_BRAND_ID: ${{ inputs.brand_id }}
+        run: |
+          ARGS=(
+            tools/websdk_browser_e2e.mjs
+            --browser "${{ matrix.browser }}"
+            --live-display-origin "$LIVE_DISPLAY_ORIGIN"
+            --site-id "$LIVE_SITE_ID"
+            --zone-id "$LIVE_ZONE_ID"
+            --summary-out "$RUNNER_TEMP/live-e2e-summary.json"
+          )
+          if [ -n "$LIVE_PROBE_URL" ]; then ARGS+=(--live-probe-url "$LIVE_PROBE_URL"); fi
+          if [ -n "$LIVE_VAST_ZONE_ID" ]; then ARGS+=(--vast-zone-id "$LIVE_VAST_ZONE_ID"); fi
+          if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
+          node "${ARGS[@]}"
+      - name: Upload non-secret live-e2e-summary.json artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-e2e-summary-${{ matrix.os }}-${{ matrix.browser }}
+          path: ${{ runner.temp }}/live-e2e-summary.json
+          if-no-files-found: warn
+          retention-days: 14

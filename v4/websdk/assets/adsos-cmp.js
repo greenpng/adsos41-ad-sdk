@@ -25,7 +25,15 @@
       personalizeLabel: '个性化广告与效果衡量 (TCF / Consent Mode v2)',
       piplLabel: '中国《个人信息保护法》(PIPL) 同意',
       piplCrossBorderLabel: '中国 PIPL 跨境传输单独同意（未勾选则仅提供上下文广告）',
-      doNotSellLabel: '请勿出售或共享我的个人信息 (CCPA / GPC)'
+      doNotSellLabel: '请勿出售或共享我的个人信息 (CCPA / GPC)',
+      dsarTitle: '我的隐私回执与数据权利 (DSAR)',
+      receiptLabel: '隐私同意回执 ID',
+      receiptEmpty: '尚未生成回执（保存偏好后自动记录）',
+      exportData: '导出我的数据',
+      deleteData: '删除我的数据',
+      dsarSubmitting: '正在提交隐私数据请求…',
+      dsarSubmitted: '请求已提交',
+      dsarFailed: '请求失败'
     },
     'zh-TW': {
       title: '隱私與廣告同意設定',
@@ -39,7 +47,15 @@
       personalizeLabel: '個人化廣告與成效評估 (TCF / Consent Mode v2)',
       piplLabel: 'PIPL 個人資訊處理同意',
       piplCrossBorderLabel: 'PIPL 跨境傳輸單獨同意',
-      doNotSellLabel: '請勿出售或分享我的個人資訊 (CCPA / GPC)'
+      doNotSellLabel: '請勿出售或分享我的個人資訊 (CCPA / GPC)',
+      dsarTitle: '我的隱私回執與資料權利 (DSAR)',
+      receiptLabel: '隱私同意回執 ID',
+      receiptEmpty: '尚未產生回執（儲存偏好後自動記錄）',
+      exportData: '匯出我的資料',
+      deleteData: '刪除我的資料',
+      dsarSubmitting: '正在提交隱私資料請求…',
+      dsarSubmitted: '請求已提交',
+      dsarFailed: '請求失敗'
     },
     'en': {
       title: 'Privacy & Ad Consent Preferences',
@@ -53,7 +69,15 @@
       personalizeLabel: 'Personalized Ads & Measurement (TCF v2.2 / Consent Mode v2)',
       piplLabel: 'PIPL Personal Information Processing Consent',
       piplCrossBorderLabel: 'PIPL Separate Cross-Border Transfer Consent (contextual-only when unchecked)',
-      doNotSellLabel: 'Do Not Sell or Share My Personal Information (CCPA / GPC)'
+      doNotSellLabel: 'Do Not Sell or Share My Personal Information (CCPA / GPC)',
+      dsarTitle: 'My Privacy Receipt & Data Rights (DSAR)',
+      receiptLabel: 'Privacy Receipt ID',
+      receiptEmpty: 'Not recorded yet (save preferences to generate a receipt)',
+      exportData: 'Export My Data',
+      deleteData: 'Delete My Data',
+      dsarSubmitting: 'Submitting data rights request...',
+      dsarSubmitted: 'Request submitted',
+      dsarFailed: 'Request failed'
     },
     'ja': {
       title: 'プライバシーと広告の同意設定',
@@ -67,7 +91,15 @@
       personalizeLabel: 'パーソナライズ広告と測定 (TCF / Consent Mode v2)',
       piplLabel: '個人情報処理の同意',
       piplCrossBorderLabel: '越境データ移転の個別同意',
-      doNotSellLabel: '個人情報の販売・共有を拒否 (CCPA / GPC)'
+      doNotSellLabel: '個人情報の販売・共有を拒否 (CCPA / GPC)',
+      dsarTitle: 'プライバシー受領証とデータ権利 (DSAR)',
+      receiptLabel: '同意受領 ID',
+      receiptEmpty: '未記録（設定を保存すると生成されます）',
+      exportData: 'データをエクスポート',
+      deleteData: 'データを削除',
+      dsarSubmitting: 'リクエストを送信中…',
+      dsarSubmitted: 'リクエストを受け付けました',
+      dsarFailed: 'リクエストに失敗しました'
     },
     'ko': {
       title: '개인정보 및 광고 동의 설정',
@@ -81,7 +113,15 @@
       personalizeLabel: '맞춤형 광고 및 성과 측정 (TCF / Consent Mode v2)',
       piplLabel: '개인정보 처리 동의',
       piplCrossBorderLabel: '국외 이전 별도 동의',
-      doNotSellLabel: '개인정보 판매 또는 공유 거부 (CCPA / GPC)'
+      doNotSellLabel: '개인정보 판매 또는 공유 거부 (CCPA / GPC)',
+      dsarTitle: '내 개인정보 영수증 및 데이터 권리 (DSAR)',
+      receiptLabel: '동의 영수증 ID',
+      receiptEmpty: '아직 기록되지 않음 (설정 저장 시 생성)',
+      exportData: '내 데이터 내보내기',
+      deleteData: '내 데이터 삭제',
+      dsarSubmitting: '요청을 제출하는 중…',
+      dsarSubmitted: '요청이 접수되었습니다',
+      dsarFailed: '요청에 실패했습니다'
     },
     'es': {
       title: 'Preferencias de Privacidad y Anuncios',
@@ -95,7 +135,15 @@
       personalizeLabel: 'Anuncios personalizados y medición (TCF / Consent Mode v2)',
       piplLabel: 'Consentimiento de tratamiento de datos (PIPL)',
       piplCrossBorderLabel: 'Consentimiento separado de transferencia transfronteriza',
-      doNotSellLabel: 'No vender ni compartir mi información personal (CCPA / GPC)'
+      doNotSellLabel: 'No vender ni compartir mi información personal (CCPA / GPC)',
+      dsarTitle: 'Mi Recibo de Privacidad y Derechos de Datos (DSAR)',
+      receiptLabel: 'ID de recibo de privacidad',
+      receiptEmpty: 'Aún no registrado (guarde sus preferencias para generarlo)',
+      exportData: 'Exportar mis datos',
+      deleteData: 'Eliminar mis datos',
+      dsarSubmitting: 'Enviando solicitud...',
+      dsarSubmitted: 'Solicitud enviada',
+      dsarFailed: 'Error en la solicitud'
     },
     'pt': {
       title: 'Preferências de Privacidade e Anúncios',
@@ -109,7 +157,15 @@
       personalizeLabel: 'Anúncios personalizados e medição (TCF / Consent Mode v2)',
       piplLabel: 'Consentimento de tratamento de dados (PIPL / LGPD)',
       piplCrossBorderLabel: 'Consentimento separado de transferência internacional',
-      doNotSellLabel: 'Não vender nem compartilhar minhas informações pessoais (CCPA / GPC)'
+      doNotSellLabel: 'Não vender nem compartilhar minhas informações pessoais (CCPA / GPC)',
+      dsarTitle: 'Meu Recibo de Privacidade e Direitos de Dados (DSAR)',
+      receiptLabel: 'ID do recibo de privacidade',
+      receiptEmpty: 'Ainda não registrado (salve as preferências para gerar)',
+      exportData: 'Exportar meus dados',
+      deleteData: 'Excluir meus dados',
+      dsarSubmitting: 'Enviando solicitação...',
+      dsarSubmitted: 'Solicitação enviada',
+      dsarFailed: 'Falha na solicitação'
     },
     'ru': {
       title: 'Настройки конфиденциальности и рекламы',
@@ -123,7 +179,15 @@
       personalizeLabel: 'Персонализированная реклама и аналитика (TCF / Consent Mode v2)',
       piplLabel: 'Согласие на обработку персональных данных',
       piplCrossBorderLabel: 'Отдельное согласие на трансграничную передачу данных',
-      doNotSellLabel: 'Не продавать и не передавать мои данные (CCPA / GPC)'
+      doNotSellLabel: 'Не продавать и не передавать мои данные (CCPA / GPC)',
+      dsarTitle: 'Моя квитанция конфиденциальности и права на данные (DSAR)',
+      receiptLabel: 'ID квитанции согласия',
+      receiptEmpty: 'Еще не записано (сохраните настройки)',
+      exportData: 'Экспортировать мои данные',
+      deleteData: 'Удалить мои данные',
+      dsarSubmitting: 'Отправка запроса...',
+      dsarSubmitted: 'Запрос отправлен',
+      dsarFailed: 'Ошибка запроса'
     },
     'de': {
       title: 'Datenschutz- und Anzeigeneinstellungen',
@@ -137,7 +201,15 @@
       personalizeLabel: 'Personalisierte Werbung & Messung (TCF v2.2 / Consent Mode v2)',
       piplLabel: 'Einwilligung zur Datenverarbeitung (PIPL)',
       piplCrossBorderLabel: 'Gesonderte Einwilligung zur grenzüberschreitenden Übertragung',
-      doNotSellLabel: 'Meine Daten nicht verkaufen oder weitergeben (CCPA / GPC)'
+      doNotSellLabel: 'Meine Daten nicht verkaufen oder weitergeben (CCPA / GPC)',
+      dsarTitle: 'Mein Datenschutzbeleg & Datenrechte (DSAR)',
+      receiptLabel: 'Datenschutzbeleg-ID',
+      receiptEmpty: 'Noch nicht gespeichert (Einstellungen zuerst speichern)',
+      exportData: 'Meine Daten exportieren',
+      deleteData: 'Meine Daten löschen',
+      dsarSubmitting: 'Anfrage wird gesendet...',
+      dsarSubmitted: 'Anfrage übermittelt',
+      dsarFailed: 'Anfrage fehlgeschlagen'
     },
     'fr': {
       title: 'Préférences de confidentialité et publicités',
@@ -151,7 +223,15 @@
       personalizeLabel: 'Publicités personnalisées et mesure (TCF v2.2 / Consent Mode v2)',
       piplLabel: 'Consentement au traitement des données',
       piplCrossBorderLabel: 'Consentement distinct pour le transfert transfrontalier',
-      doNotSellLabel: 'Ne pas vendre ni partager mes informations (CCPA / GPC)'
+      doNotSellLabel: 'Ne pas vendre ni partager mes informations (CCPA / GPC)',
+      dsarTitle: 'Mon Reçu de Confidentialité et Droits sur les Données (DSAR)',
+      receiptLabel: 'ID du reçu de consentement',
+      receiptEmpty: 'Non enregistré (enregistrez vos choix d’abord)',
+      exportData: 'Exporter mes données',
+      deleteData: 'Supprimer mes données',
+      dsarSubmitting: 'Envoi de la demande...',
+      dsarSubmitted: 'Demande envoyée',
+      dsarFailed: 'Échec de la demande'
     }
   };
 
@@ -420,7 +500,8 @@
     var o = opts || {};
     var ep = String(o.endpoint || cmpConfig.endpoint || '').trim();
     var fetchFn = o.fetchImpl || cmpConfig.fetchImpl || (typeof fetch === 'function' ? fetch : null);
-    var reqType = String(o.requestType || o.request_type || 'export').toLowerCase().trim();
+    var rawAction = String(o.action || o.requestType || o.request_type || 'export').toLowerCase().trim();
+    var reqType = (rawAction === 'erase' || rawAction === 'erasure') ? 'delete' : rawAction;
     if (reqType !== 'export' && reqType !== 'delete') {
       return Promise.resolve({ ok: false, error: 'invalid_request_type' });
     }
@@ -684,11 +765,110 @@
     btnRow.appendChild(btnSave);
     btnRow.appendChild(btnAccept);
 
+    // Refresh receipt ID from localStorage if present.
+    var storedReceiptId = String(state.receiptId || '').trim();
+    try {
+      if (!storedReceiptId && typeof localStorage !== 'undefined') {
+        var rr = localStorage.getItem(RECEIPT_STORAGE_KEY);
+        if (rr) {
+          var parsedRR = JSON.parse(rr);
+          if (parsedRR && (parsedRR.receipt_id || parsedRR.receiptId)) {
+            storedReceiptId = String(parsedRR.receipt_id || parsedRR.receiptId).trim();
+            state.receiptId = storedReceiptId;
+          }
+        }
+      }
+    } catch (_) {}
+
+    var dsarSection = document.createElement('section');
+    dsarSection.id = 'adsos4-cmp-dsar-section';
+    dsarSection.setAttribute('data-adsos-dsar-section', '1');
+    dsarSection.setAttribute('aria-labelledby', 'adsos4-cmp-dsar-title');
+    dsarSection.style.cssText = 'margin-top:16px;padding-top:14px;border-top:1px solid #e2e8f0;display:flex;flex-direction:column;gap:8px;';
+
+    var dsarHeading = document.createElement('h3');
+    dsarHeading.id = 'adsos4-cmp-dsar-title';
+    dsarHeading.style.cssText = 'margin:0;font-size:14px;font-weight:700;color:#0f172a;';
+    dsarHeading.textContent = t.dsarTitle || I18N.en.dsarTitle;
+
+    var receiptLine = document.createElement('div');
+    receiptLine.id = 'adsos4-cmp-receipt-id';
+    receiptLine.setAttribute('data-adsos-cmp-receipt-id', storedReceiptId);
+    receiptLine.style.cssText = 'font-size:12px;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 10px;word-break:break-all;';
+    receiptLine.textContent = (t.receiptLabel || I18N.en.receiptLabel) + ': ' + (storedReceiptId || (t.receiptEmpty || I18N.en.receiptEmpty));
+
+    var dsarBtnRow = document.createElement('div');
+    dsarBtnRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;';
+
+    var dsarStatus = document.createElement('div');
+    dsarStatus.id = 'adsos4-cmp-dsar-status';
+    dsarStatus.setAttribute('role', 'status');
+    dsarStatus.setAttribute('aria-live', 'polite');
+    dsarStatus.setAttribute('data-adsos-dsar-status', '');
+    dsarStatus.style.cssText = 'font-size:12px;color:#334155;min-height:18px;';
+
+    function runModalDsar(action) {
+      var reqOpts = {
+        action: action,
+        request_type: action === 'erase' ? 'delete' : 'export',
+        cmp_receipt_id: String(state.receiptId || storedReceiptId || '').trim()
+      };
+      if (opts && opts.endpoint) reqOpts.endpoint = opts.endpoint;
+      if (opts && opts.brandId) reqOpts.brandId = opts.brandId;
+      if (opts && typeof opts.fetchImpl === 'function') reqOpts.fetchImpl = opts.fetchImpl;
+      dsarStatus.setAttribute('data-adsos-dsar-status', 'pending');
+      dsarStatus.textContent = t.dsarSubmitting || I18N.en.dsarSubmitting;
+      return Promise.resolve(api.submitVisitorDsar(reqOpts)).then(function (res) {
+        if (res && res.ok) {
+          var d = res.data || {};
+          var reqId = String(d.dsar_id || d.request_id || (d.request && (d.request.dsar_id || d.request.request_id)) || '').trim();
+          var stText = String(d.status || (d.request && d.request.status) || 'submitted').trim();
+          dsarStatus.setAttribute('data-adsos-dsar-status', stText);
+          if (reqId) dsarStatus.setAttribute('data-adsos-dsar-request-id', reqId);
+          dsarStatus.style.color = '#166534';
+          dsarStatus.textContent = (t.dsarSubmitted || I18N.en.dsarSubmitted) +
+            (reqId ? (' (' + reqId + ')') : '') + ' — ' + stText;
+        } else {
+          var errMsg = String((res && (res.error || (res.data && (res.data.message || res.data.error)))) || 'error');
+          dsarStatus.setAttribute('data-adsos-dsar-status', 'error');
+          dsarStatus.style.color = '#991b1b';
+          dsarStatus.textContent = (t.dsarFailed || I18N.en.dsarFailed) + ': ' + errMsg;
+        }
+        return res;
+      });
+    }
+
+    var btnExport = document.createElement('button');
+    btnExport.type = 'button';
+    btnExport.id = 'adsos4-cmp-dsar-export';
+    btnExport.className = 'adsos4-cmp-btn';
+    btnExport.setAttribute('data-adsos-dsar-action', 'export');
+    btnExport.style.cssText += 'background:#ffffff;color:#0f172a;border-color:#64748b;min-height:36px;padding:6px 12px;font-size:12px;';
+    btnExport.textContent = t.exportData || I18N.en.exportData;
+    btnExport.onclick = function () { return runModalDsar('export'); };
+
+    var btnDelete = document.createElement('button');
+    btnDelete.type = 'button';
+    btnDelete.id = 'adsos4-cmp-dsar-delete';
+    btnDelete.className = 'adsos4-cmp-btn';
+    btnDelete.setAttribute('data-adsos-dsar-action', 'erase');
+    btnDelete.style.cssText += 'background:#fef2f2;color:#991b1b;border-color:#dc2626;min-height:36px;padding:6px 12px;font-size:12px;';
+    btnDelete.textContent = t.deleteData || I18N.en.deleteData;
+    btnDelete.onclick = function () { return runModalDsar('erase'); };
+
+    dsarBtnRow.appendChild(btnExport);
+    dsarBtnRow.appendChild(btnDelete);
+    dsarSection.appendChild(dsarHeading);
+    dsarSection.appendChild(receiptLine);
+    dsarSection.appendChild(dsarBtnRow);
+    dsarSection.appendChild(dsarStatus);
+
     card.appendChild(styleEl);
     card.appendChild(h2);
     card.appendChild(p);
     card.appendChild(form);
     card.appendChild(btnRow);
+    card.appendChild(dsarSection);
     host.appendChild(card);
 
     host.addEventListener('keydown', function (ev) {

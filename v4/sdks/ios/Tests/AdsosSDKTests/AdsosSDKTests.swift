@@ -232,6 +232,85 @@ final class AdsosSDKTests: XCTestCase {
         XCTAssertNil(client.resolveSafeLanding(bothUnsafe))
     }
 
+    func testMraidBridgeGatingScriptGenerationAndHttpsValidation() {
+        let trackers = AdsosClient.Decision.Trackers(impression: "", viewability: "", click: "")
+        let staticImage = AdsosClient.Decision(
+            requestId: "r_img", auctionId: "a1", campaignId: "c1", creativeId: "cr1",
+            billingModel: "CPM", format: "banner", kind: "image",
+            html: nil, imageUrl: "https://cdn.example/banner.png", videoUrl: nil, bundleUrl: nil,
+            trackers: trackers, landingUrl: "https://adv.example/landing"
+        )
+        let staticHtml = AdsosClient.Decision(
+            requestId: "r_html", auctionId: "a1", campaignId: "c1", creativeId: "cr2",
+            billingModel: "CPM", format: "banner", kind: "html",
+            html: "<div>Static</div>", imageUrl: nil, videoUrl: nil, bundleUrl: nil,
+            trackers: trackers, landingUrl: "https://adv.example/landing"
+        )
+        let staticText = AdsosClient.Decision(
+            requestId: "r_txt", auctionId: "a1", campaignId: "c1", creativeId: "cr3",
+            billingModel: "CPM", format: "banner", kind: "text",
+            html: "<p>Text</p>", imageUrl: nil, videoUrl: nil, bundleUrl: nil,
+            trackers: trackers, landingUrl: "https://adv.example/landing"
+        )
+        let html5Rich = AdsosClient.Decision(
+            requestId: "r_h5", auctionId: "a1", campaignId: "c1", creativeId: "cr4",
+            billingModel: "CPM", format: "banner", kind: "html5",
+            html: "<div id='rich'>HTML5</div>", imageUrl: nil, videoUrl: nil, bundleUrl: nil,
+            trackers: trackers, landingUrl: "https://adv.example/landing"
+        )
+        let mraidInterstitial = AdsosClient.Decision(
+            requestId: "r_mr", auctionId: "a1", campaignId: "c1", creativeId: "cr5",
+            billingModel: "CPM", format: "interstitial", kind: "mraid",
+            html: "<div id='mraid'>MRAID</div>", imageUrl: nil, videoUrl: nil, bundleUrl: nil,
+            trackers: trackers, landingUrl: "https://adv.example/landing"
+        )
+
+        // Static creatives are ALWAYS scriptless even when allowRichMediaMraid = true.
+        for staticDec in [staticImage, staticHtml, staticText] {
+            XCTAssertFalse(AdsosMraidBridge.shouldEnableMraid(staticDec, allowRichMediaMraid: true))
+            let doc = AdsosMraidBridge.buildCreativeDocument(staticDec, allowRichMediaMraid: true)
+            XCTAssertFalse(doc.mraidEnabled)
+            XCTAssertEqual(doc.csp, AdsosMraidBridge.staticCSP)
+            XCTAssertFalse(doc.html.contains("window.mraid"))
+            XCTAssertFalse(doc.html.contains("<script>"))
+        }
+
+        // Rich-media html5/mraid creatives inject sandboxed MRAID 3.0 bridge when opted in.
+        XCTAssertTrue(AdsosMraidBridge.shouldEnableMraid(html5Rich, allowRichMediaMraid: true))
+        XCTAssertFalse(AdsosMraidBridge.shouldEnableMraid(html5Rich, allowRichMediaMraid: false))
+        let richDoc = AdsosMraidBridge.buildCreativeDocument(html5Rich, allowRichMediaMraid: true)
+        XCTAssertTrue(richDoc.mraidEnabled)
+        XCTAssertEqual(richDoc.csp, AdsosMraidBridge.mraidCSP)
+        XCTAssertTrue(richDoc.html.contains("return '3.0'"))
+        XCTAssertTrue(richDoc.html.contains("getVersion"))
+        XCTAssertTrue(richDoc.html.contains("getState"))
+        XCTAssertTrue(richDoc.html.contains("getPlacementType"))
+        XCTAssertTrue(richDoc.html.contains("isViewable"))
+        XCTAssertTrue(richDoc.html.contains("addEventListener"))
+        XCTAssertTrue(richDoc.html.contains("removeEventListener"))
+        XCTAssertTrue(richDoc.html.contains("useCustomClose"))
+        XCTAssertTrue(richDoc.html.contains("placementType = 'inline'"))
+
+        let interDoc = AdsosMraidBridge.buildCreativeDocument(mraidInterstitial, allowRichMediaMraid: true)
+        XCTAssertTrue(interDoc.mraidEnabled)
+        XCTAssertTrue(interDoc.html.contains("placementType = 'interstitial'"))
+
+        // Strict HTTPS validation rejects non-HTTPS, credentials, whitespace, and script schemes.
+        XCTAssertEqual(
+            AdsosMraidBridge.isValidHttpsURL("https://advertiser.example.com/offer?cid=123")?.absoluteString,
+            "https://advertiser.example.com/offer?cid=123"
+        )
+        XCTAssertNil(AdsosMraidBridge.isValidHttpsURL("http://advertiser.example.com/offer"))
+        XCTAssertNil(AdsosMraidBridge.isValidHttpsURL("javascript:alert(1)"))
+        XCTAssertNil(AdsosMraidBridge.isValidHttpsURL("data:text/html,<script>alert(1)</script>"))
+        XCTAssertNil(AdsosMraidBridge.isValidHttpsURL("file:///etc/passwd"))
+        XCTAssertNil(AdsosMraidBridge.isValidHttpsURL("//advertiser.example.com/offer"))
+        XCTAssertNil(AdsosMraidBridge.isValidHttpsURL("https://user:pass@advertiser.example.com/"))
+        XCTAssertNil(AdsosMraidBridge.isValidHttpsURL("https://advertiser.example.com/bad url"))
+        XCTAssertNil(AdsosMraidBridge.isValidHttpsURL(""))
+        XCTAssertNil(AdsosMraidBridge.isValidHttpsURL(nil))
+    }
+
     #if canImport(UIKit) && canImport(WebKit)
     @MainActor
     func testBannerViewVisibilityRatioAndLifecycle() {
@@ -252,6 +331,39 @@ final class AdsosSDKTests: XCTestCase {
         banner.frame.origin.x = 500 // completely offscreen
         window.layoutIfNeeded()
         XCTAssertEqual(banner.computeVisibleRatioBps(), 0)
+
+        // Verify MRAID message handler strictly validates HTTPS and manages expand/close/useCustomClose.
+        var openedURLs: [URL] = []
+        var states: [String] = []
+        var expandedURL: URL?
+        var closedCount = 0
+        banner.onOpenURL = { openedURLs.append($0) }
+        banner.onMraidStateChange = { states.append($0) }
+        banner.onMraidExpand = { expandedURL = $0 }
+        banner.onClose = { closedCount += 1 }
+
+        XCTAssertFalse(banner.handleMraidMessage(["action": "open", "url": "http://insecure.example/x"]))
+        XCTAssertFalse(banner.handleMraidMessage(["action": "open", "url": "javascript:alert(1)"]))
+        XCTAssertTrue(openedURLs.isEmpty)
+        XCTAssertTrue(banner.handleMraidMessage(["action": "open", "url": "https://secure.example/landing?k=1"]))
+        XCTAssertEqual(openedURLs.map(\.absoluteString), ["https://secure.example/landing?k=1"])
+
+        XCTAssertFalse(banner.handleMraidMessage(["action": "expand", "url": "http://bad.example/exp"]))
+        XCTAssertTrue(banner.handleMraidMessage(["action": "expand", "url": "https://secure.example/expanded"]))
+        XCTAssertEqual(banner.mraidState, "expanded")
+        XCTAssertEqual(expandedURL?.absoluteString, "https://secure.example/expanded")
+
+        XCTAssertTrue(banner.handleMraidMessage(["action": "useCustomClose", "useCustom": true]))
+        XCTAssertTrue(banner.useCustomClose)
+
+        XCTAssertTrue(banner.handleMraidMessage(["action": "close"])) // expanded -> default
+        XCTAssertEqual(banner.mraidState, "default")
+        XCTAssertEqual(closedCount, 0)
+
+        XCTAssertTrue(banner.handleMraidMessage(["action": "close"])) // default -> hidden + onClose
+        XCTAssertEqual(banner.mraidState, "hidden")
+        XCTAssertEqual(closedCount, 1)
+        XCTAssertEqual(states, ["expanded", "default", "hidden"])
 
         banner.onBackground()
         banner.onForeground()

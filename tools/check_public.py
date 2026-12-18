@@ -31,7 +31,17 @@ def check(root):
         ".github/workflows/v4-checks.yml",
         "runner-acceptance.md",
     }
-    distribution |= {"tests/test_template.py"} if publication["kind"] == "agent-install" else {"LICENSE", "NOTICE.md"}
+    distribution |= (
+        {"tests/test_template.py"}
+        if publication["kind"] == "agent-install"
+        else {
+            "LICENSE",
+            "NOTICE.md",
+            "tools/websdk_browser_e2e.mjs",
+            "tools/test_miniprogram_cocos_offerwall.mjs",
+            "tools/test_cms_plugins.mjs",
+        }
+    )
     for item in publication["files"]:
         rel = item["path"]
         if not rel or rel.startswith("/") or any(p in {"", ".", ".."} for p in rel.split("/")):

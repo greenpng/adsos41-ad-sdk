@@ -293,4 +293,95 @@ class AdsosClientTest {
         assertNotNull(banner)
         banner.onDestroy()
     }
+
+    @Test
+    fun mraidBridgeGatingScriptGenerationAndHttpsValidation() {
+        val staticImage = AdsosClient.Decision(
+            requestId = "r_img", auctionId = "a1", campaignId = "c1", creativeId = "cr1",
+            billingModel = "CPM", format = "banner", width = 320, height = 50, kind = "image",
+            html = null, imageUrl = "https://cdn.example/banner.png", videoUrl = null, bundleUrl = null,
+            impressionUrl = "", viewabilityUrl = "", clickUrl = "", landingUrl = "https://adv.example/landing",
+            deepLinkUrl = null,
+        )
+        val staticHtml = staticImage.copy(kind = "html", html = "<div>Static Banner</div>")
+        val staticText = staticImage.copy(kind = "text", html = "<p>Text</p>")
+        val html5Rich = staticImage.copy(kind = "html5", html = "<div id='ad'>Rich</div>")
+        val mraidInterstitial = staticImage.copy(kind = "mraid", format = "interstitial", width = 320, height = 480, html = "<div>MRAID</div>")
+
+        // Static creatives are ALWAYS scriptless even when allowRichMediaMraid = true.
+        for (staticDec in listOf(staticImage, staticHtml, staticText)) {
+            assertFalse(AdsosMraidBridge.shouldEnableMraid(staticDec, allowRichMediaMraid = true))
+            val doc = AdsosMraidBridge.buildCreativeDocument(staticDec, allowRichMediaMraid = true)
+            assertFalse(doc.mraidEnabled)
+            assertEquals(AdsosMraidBridge.STATIC_CSP, doc.csp)
+            assertFalse(doc.html.contains("window.mraid"))
+            assertFalse(doc.html.contains("<script>"))
+        }
+
+        // Rich-media html5/mraid creatives inject sandboxed MRAID 3.0 bridge when opted in.
+        assertTrue(AdsosMraidBridge.shouldEnableMraid(html5Rich, allowRichMediaMraid = true))
+        assertFalse(AdsosMraidBridge.shouldEnableMraid(html5Rich, allowRichMediaMraid = false))
+        val richDoc = AdsosMraidBridge.buildCreativeDocument(html5Rich, allowRichMediaMraid = true)
+        assertTrue(richDoc.mraidEnabled)
+        assertEquals(AdsosMraidBridge.MRAID_CSP, richDoc.csp)
+        assertTrue(richDoc.html.contains("return '3.0'"))
+        assertTrue(richDoc.html.contains("getVersion"))
+        assertTrue(richDoc.html.contains("getState"))
+        assertTrue(richDoc.html.contains("getPlacementType"))
+        assertTrue(richDoc.html.contains("isViewable"))
+        assertTrue(richDoc.html.contains("addEventListener"))
+        assertTrue(richDoc.html.contains("removeEventListener"))
+        assertTrue(richDoc.html.contains("useCustomClose"))
+        assertTrue(richDoc.html.contains("placementType = 'inline'"))
+
+        val interDoc = AdsosMraidBridge.buildCreativeDocument(mraidInterstitial, allowRichMediaMraid = true)
+        assertTrue(interDoc.mraidEnabled)
+        assertTrue(interDoc.html.contains("placementType = 'interstitial'"))
+
+        // Strict HTTPS validation rejects non-HTTPS, credentials, whitespace, and script schemes.
+        assertTrue(AdsosMraidBridge.isValidHttpsUrl("https://advertiser.example.com/offer?cid=123"))
+        assertFalse(AdsosMraidBridge.isValidHttpsUrl("http://advertiser.example.com/offer"))
+        assertFalse(AdsosMraidBridge.isValidHttpsUrl("javascript:alert(1)"))
+        assertFalse(AdsosMraidBridge.isValidHttpsUrl("data:text/html,<script>alert(1)</script>"))
+        assertFalse(AdsosMraidBridge.isValidHttpsUrl("file:///etc/passwd"))
+        assertFalse(AdsosMraidBridge.isValidHttpsUrl("//advertiser.example.com/offer"))
+        assertFalse(AdsosMraidBridge.isValidHttpsUrl("https://user:pass@advertiser.example.com/"))
+        assertFalse(AdsosMraidBridge.isValidHttpsUrl("https://advertiser.example.com/bad url"))
+        assertFalse(AdsosMraidBridge.isValidHttpsUrl(""))
+        assertFalse(AdsosMraidBridge.isValidHttpsUrl(null))
+
+        // Banner view MRAID open/expand/close/useCustomClose callback guards.
+        val app = RuntimeEnvironment.getApplication()
+        val banner = AdsosBannerView(app)
+        banner.configure("https://ads.example.com")
+        val opened = mutableListOf<String>()
+        val states = mutableListOf<String>()
+        var expandedUrl: String? = null
+        var closedCount = 0
+        banner.onOpenLanding = { opened.add(it) }
+        banner.onMraidStateChange = { states.add(it) }
+        banner.onMraidExpand = { expandedUrl = it }
+        banner.onClose = { closedCount++ }
+
+        assertFalse(banner.handleMraidOpenUrl("http://insecure.example/x"))
+        assertFalse(banner.handleMraidOpenUrl("javascript:alert(1)"))
+        assertTrue(opened.isEmpty())
+        assertTrue(banner.handleMraidOpenUrl("https://secure.example/landing?k=1"))
+        assertEquals(listOf("https://secure.example/landing?k=1"), opened)
+
+        assertFalse(banner.handleMraidExpand("http://bad.example/exp"))
+        assertTrue(banner.handleMraidExpand("https://secure.example/expanded"))
+        assertEquals("expanded", banner.mraidState)
+        assertEquals("https://secure.example/expanded", expandedUrl)
+        banner.handleMraidUseCustomClose(true)
+        assertTrue(banner.useCustomClose)
+        banner.handleMraidClose() // collapses expanded -> default
+        assertEquals("default", banner.mraidState)
+        assertEquals(0, closedCount)
+        banner.handleMraidClose() // default -> hidden + onClose
+        assertEquals("hidden", banner.mraidState)
+        assertEquals(1, closedCount)
+        assertTrue(states.containsAll(listOf("expanded", "default", "hidden")))
+        banner.onDestroy()
+    }
 }
