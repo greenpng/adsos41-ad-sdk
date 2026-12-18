@@ -64,7 +64,7 @@ jobs:
             browsers: "chromium"
           - os: ubuntu-latest
             browsers: "firefox"
-          - os: macos-latest
+          - os: macos-15-intel
             browsers: "chromium webkit"
           - os: windows-latest
             browsers: "chromium"

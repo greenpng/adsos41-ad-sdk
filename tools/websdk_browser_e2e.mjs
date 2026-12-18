@@ -784,11 +784,19 @@ async function runLiveClusterMode(args, pw) {
       device: { type: 'desktop', os: 'web', width: 300, height: 250 },
       consent: { region: 'NONE', withdrawn: false, denied: false },
     };
-    const adRes = await fetch(`${origin}/v1/ad/request`, {
+    let adRes = await fetch(`${origin}/v1/ad/request`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...brandHeaders },
       body: JSON.stringify(liveReqPayload),
     });
+    if (adRes.status === 204 && /budget_warming/i.test(adRes.headers.get('x-adsos-no-fill-reason') || '')) {
+      await new Promise((r) => setTimeout(r, 1500));
+      adRes = await fetch(`${origin}/v1/ad/request`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...brandHeaders },
+        body: JSON.stringify({ ...liveReqPayload, requestId: `live_warm_${Date.now().toString(36)}` }),
+      });
+    }
     let adDecision = null;
     if (adRes.status === 200) {
       const parsed = await adRes.json().catch(() => null);
