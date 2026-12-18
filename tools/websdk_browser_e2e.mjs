@@ -534,10 +534,9 @@ async function runOfflineMode(args, pw) {
     );
     console.log(`[PASS] [${args.browser}] adsos.js SafeFrame, postMessage click, render-gate release, 2-phase IO viewability & 15 formats`);
 
-    // Ensure main publisher page is loaded cleanly (in case click navigated same-tab)
-    if (!page.url().startsWith(pubOrigin)) {
-      await page.goto(`${pubOrigin}/`, { waitUntil: 'networkidle' });
-    }
+    // Always settle and reload main publisher page cleanly (Firefox SafeFrame click may fire async same-tab navigation)
+    await page.waitForTimeout(250).catch(() => {});
+    await page.goto(`${pubOrigin}/`, { waitUntil: 'networkidle' });
 
     // 2. Verify adsosBidAdapter.js (Prebid auction)
     const prebidCheck = await page.evaluate(async (ep) => {

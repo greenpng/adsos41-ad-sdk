@@ -53,19 +53,16 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         include:
           - os: ubuntu-latest
-            browser: chromium
+            browsers: "chromium"
           - os: ubuntu-latest
-            browser: firefox
+            browsers: "firefox"
           - os: macos-latest
-            browser: chromium
-          - os: macos-latest
-            browser: webkit
+            browsers: "chromium webkit"
           - os: windows-latest
-            browser: chromium
+            browsers: "chromium"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,11 +76,15 @@ jobs:
           PW_DIR="$RUNNER_TEMP/pw-runner"
           mkdir -p "$PW_DIR"
           npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright
-          "$PW_DIR/node_modules/.bin/playwright" install "${{ matrix.browser }}"
-      - name: Run real-browser Web SDK E2E suite (${{ matrix.os }} / ${{ matrix.browser }})
+          for B in ${{ matrix.browsers }}; do
+            "$PW_DIR/node_modules/.bin/playwright" install "$B"
+          done
+      - name: Run real-browser Web SDK E2E suite (${{ matrix.os }} / ${{ matrix.browsers }})
         shell: bash
         run: |
-          node tools/websdk_browser_e2e.mjs --browser "${{ matrix.browser }}"
+          for B in ${{ matrix.browsers }}; do
+            node tools/websdk_browser_e2e.mjs --browser "$B"
+          done
 
   android:
     runs-on: ubuntu-latest
@@ -116,9 +117,7 @@ jobs:
         run: gradle :assembleDebug :testDebugUnitTest --info
 
   ios:
-    needs: [websdk-multibrowser]
-    if: ${{ !cancelled() }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 25
     defaults:
       run:
@@ -129,16 +128,47 @@ jobs:
           persist-credentials: false
       - name: Run XCTests on iOS Simulator (including MRAID 3.0 bridge)
         run: |
+          xcodebuild -version
+          SDK_VER=$(xcodebuild -version -sdk iphonesimulator ProductVersion)
+          echo "Active iphonesimulator SDK ProductVersion: $SDK_VER"
           SIM_ID=$(python3 -c '
-          import json, subprocess, sys
+          import json, re, subprocess, sys
+          uuid_re = re.compile(r"id:([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})")
+          try:
+              dest_out = subprocess.check_output(
+                  ["xcodebuild", "-showdestinations", "-scheme", "AdsosSDK"],
+                  text=True,
+                  stderr=subprocess.DEVNULL,
+              )
+              for line in dest_out.splitlines():
+                  if "platform:iOS Simulator" in line and "name:iPhone" in line:
+                      m = uuid_re.search(line)
+                      if m:
+                          print(m.group(1))
+                          sys.exit(0)
+          except Exception:
+              pass
+          sdk_ver = subprocess.check_output(
+              ["xcodebuild", "-version", "-sdk", "iphonesimulator", "ProductVersion"],
+              text=True,
+          ).strip()
+          parts = sdk_ver.split(".")
+          major_minor = "-".join(parts[:2]) if len(parts) >= 2 else parts[0]
+          major_only = parts[0]
           data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
-          for runtime, devs in sorted(data.get("devices", {}).items(), reverse=True):
-              if "iOS" not in runtime:
-                  continue
-              for d in devs:
-                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
-                      print(d["udid"])
-                      sys.exit(0)
+          devices_map = sorted(data.get("devices", {}).items(), reverse=True)
+          for matcher in (
+              lambda rt: f"iOS-{major_minor}" in rt,
+              lambda rt: f"iOS-{major_only}-" in rt,
+              lambda rt: "iOS" in rt,
+          ):
+              for runtime, devs in devices_map:
+                  if not matcher(runtime):
+                      continue
+                  for d in devs:
+                      if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                          print(d["udid"])
+                          sys.exit(0)
           sys.exit(1)
           ')
           echo "Using iOS Simulator UDID: $SIM_ID"

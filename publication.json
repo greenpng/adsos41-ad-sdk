@@ -8,7 +8,7 @@
     {
       "path": ".github/workflows/v4-checks.yml",
       "type": "distribution",
-      "sha256": "b5476c8253445cc58960e82672bcc2f18f9bc82dcedb9f555b0bf0e577c72788"
+      "sha256": "b5b2a89389e6851a07960ba82ac034a51223ae0ef57c7e56177d6d886656e31a"
     },
     {
       "path": ".gitignore",
@@ -58,7 +58,7 @@
     {
       "path": "tools/websdk_browser_e2e.mjs",
       "type": "distribution",
-      "sha256": "7d769bf97249a589ae6bcedf1d53df77023b58d18f57542ce9d6171c0009cb6d"
+      "sha256": "127b7444deab24dfc27f1eb12da5481ae700bc13078ce9bae2118424fb078633"
     },
     {
       "path": "v4/sdks/alipay/README.md",
