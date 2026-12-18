@@ -229,6 +229,7 @@ test('React Native Wave 16 3A: dual-track click_id, two-phase view_anchor_sig, a
       },
     };
     const plan = resolveDualTrackClick(dec);
+    assert.ok(plan);
     assert.equal(plan.mode, 'direct_async');
     assert.ok(plan.url && plan.url.includes('cid=clk_rn_3a'));
 

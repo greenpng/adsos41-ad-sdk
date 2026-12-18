@@ -8,7 +8,7 @@
     {
       "path": ".github/workflows/v4-checks.yml",
       "type": "distribution",
-      "sha256": "0b24104d25b5000bb7c59db1df2f6bf902ab926e2989c20a7733d6eb4d66e252"
+      "sha256": "b5476c8253445cc58960e82672bcc2f18f9bc82dcedb9f555b0bf0e577c72788"
     },
     {
       "path": ".gitignore",
@@ -680,9 +680,9 @@
       "path": "v4/sdks/react-native/test/client.test.ts",
       "type": "source",
       "source_path": "src/sdks/react-native/test/client.test.ts",
-      "sha256": "8495d06e24265a92ed6402df0a84893e8247c3071e055505d5a1556b80ec6762",
-      "git_blob": "f4f448cd8b8c47af27837e97f18f288ee708ffc9",
-      "source_commit": "a10484d43b0e07e5cf33e083ad468dea2dbd7108"
+      "sha256": "b70ff2fcd2cc2dd75b10b4c8617150795ca8ac68e38bd2f1a7f88afa84715692",
+      "git_blob": "f609f0d2e50d0290816218f0a6326ed342f6f0d7",
+      "source_commit": "5046296f548573780dcc4098fc1df6dfc8af537c"
     },
     {
       "path": "v4/sdks/react-native/tsconfig.json",
