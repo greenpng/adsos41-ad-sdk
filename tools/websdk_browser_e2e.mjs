@@ -51,6 +51,7 @@ function parseArgs(argv) {
     siteId: 'site_e2e',
     zoneId: 'zone_e2e',
     vastZoneId: '',
+    ssaiContentUrl: '',
     brandId: '',
     summaryOut: 'live-e2e-summary.json',
   };
@@ -62,6 +63,7 @@ function parseArgs(argv) {
     else if (a === '--site-id' && argv[i + 1]) out.siteId = argv[++i].trim();
     else if (a === '--zone-id' && argv[i + 1]) out.zoneId = argv[++i].trim();
     else if (a === '--vast-zone-id' && argv[i + 1]) out.vastZoneId = argv[++i].trim();
+    else if (a === '--ssai-content-url' && argv[i + 1]) out.ssaiContentUrl = argv[++i].trim();
     else if (a === '--brand-id' && argv[i + 1]) out.brandId = argv[++i].trim();
     else if (a === '--summary-out' && argv[i + 1]) out.summaryOut = argv[++i].trim();
   }
@@ -881,16 +883,28 @@ async function runLiveClusterMode(args, pw) {
       smartlink_has_location: Boolean(slResp.headers.get('location')),
     });
 
-    // 9. Live CTV SSAI .m3u8
-    const ssaiResp = await fetch(
-      `${origin}/v1/ctv/ssai/stitch.m3u8?site=${encodeURIComponent(args.siteId)}&zone=${encodeURIComponent(args.vastZoneId)}${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`,
+    // 9. Live CTV SSAI manifest + optional .m3u8 stitch
+    const ssaiManifestResp = await fetch(
+      `${origin}/v1/ctv/ssai/manifest?site=${encodeURIComponent(args.siteId)}&zone_id=${encodeURIComponent(args.vastZoneId)}${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`,
       { headers: brandHeaders },
     );
-    const ssaiBody = ssaiResp.status === 200 ? await ssaiResp.text() : '';
-    record('ctv_ssai_m3u8', [200, 204].includes(ssaiResp.status) && (ssaiResp.status === 204 || ssaiBody.includes('#EXTM3U')), {
-      http_status: ssaiResp.status,
-      has_extm3u: ssaiBody.includes('#EXTM3U'),
-    });
+    const ssaiManifestJson = ssaiManifestResp.status === 200 ? await ssaiManifestResp.json().catch(() => ({})) : {};
+    let ssaiOk = [200, 204].includes(ssaiManifestResp.status) && (ssaiManifestResp.status === 204 || Boolean(ssaiManifestJson.ok));
+    const ssaiDetail = {
+      manifest_status: ssaiManifestResp.status,
+      manifest_pod_items: Array.isArray(ssaiManifestJson.items) ? ssaiManifestJson.items.length : 0,
+    };
+    if (args.ssaiContentUrl) {
+      const ssaiResp = await fetch(
+        `${origin}/v1/ctv/ssai/stitch.m3u8?site=${encodeURIComponent(args.siteId)}&zone_id=${encodeURIComponent(args.vastZoneId)}&content_url=${encodeURIComponent(args.ssaiContentUrl)}${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`,
+        { headers: brandHeaders },
+      );
+      const ssaiBody = ssaiResp.status === 200 ? await ssaiResp.text() : '';
+      ssaiDetail.stitch_status = ssaiResp.status;
+      ssaiDetail.has_extm3u = ssaiBody.includes('#EXTM3U');
+      ssaiOk = ssaiOk && [200, 204].includes(ssaiResp.status) && (ssaiResp.status === 204 || ssaiDetail.has_extm3u);
+    }
+    record('ctv_ssai_m3u8', ssaiOk, ssaiDetail);
 
     // 10. Live CMP receipt + Visitor DSAR modal
     const cmpPost = await fetch(`${origin}/v1/public/cmp/receipt`, {

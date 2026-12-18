@@ -28,6 +28,11 @@ on:
         required: false
         default: ""
         type: string
+      ssai_content_url:
+        description: "Optional upstream HLS .m3u8 URL for /v1/ctv/ssai/stitch.m3u8 verification"
+        required: false
+        default: ""
+        type: string
       brand_id:
         description: "Optional brand ID for live-cluster-e2e"
         required: false
@@ -308,6 +313,7 @@ jobs:
           LIVE_SITE_ID: ${{ inputs.site_id }}
           LIVE_ZONE_ID: ${{ inputs.zone_id }}
           LIVE_VAST_ZONE_ID: ${{ inputs.vast_zone_id }}
+          LIVE_SSAI_CONTENT_URL: ${{ inputs.ssai_content_url }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
         run: |
           ARGS=(
@@ -320,6 +326,7 @@ jobs:
           )
           if [ -n "$LIVE_PROBE_URL" ]; then ARGS+=(--live-probe-url "$LIVE_PROBE_URL"); fi
           if [ -n "$LIVE_VAST_ZONE_ID" ]; then ARGS+=(--vast-zone-id "$LIVE_VAST_ZONE_ID"); fi
+          if [ -n "$LIVE_SSAI_CONTENT_URL" ]; then ARGS+=(--ssai-content-url "$LIVE_SSAI_CONTENT_URL"); fi
           if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
           node "${ARGS[@]}"
       - name: Upload non-secret live-e2e-summary.json artifact
