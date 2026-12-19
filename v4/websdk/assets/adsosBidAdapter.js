@@ -210,6 +210,7 @@
       if (b.vastXml) item.vastXml = b.vastXml;
       if (b.native) item.native = b.native;
       if (b.nurl) item.nurl = b.nurl;
+      if (b.burl) item.burl = b.burl;
       if (b.trackers) item.trackers = b.trackers;
       return item;
     });
@@ -325,8 +326,9 @@
 
   function onBidWon(bid) {
     if (!bid) return;
-    var winUrl = bid.nurl || (bid.trackers && bid.trackers.impression) || (bid.meta && bid.meta.winNoticeUrl) || '';
-    if (winUrl) {
+    // R5: Fire only non-billable nurl / winNoticeUrl on auction win; never fire billable render /v1/imp here.
+    var winUrl = bid.nurl || (bid.meta && bid.meta.winNoticeUrl) || '';
+    if (winUrl && !isImpGetUrl(winUrl)) {
       fireBeacon(winUrl);
     }
   }

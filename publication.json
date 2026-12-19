@@ -848,7 +848,7 @@
       "path": "v4/websdk/assets/adsos-prebid-adapter.js",
       "type": "source",
       "source_path": "src/websdk/assets/adsos-prebid-adapter.js",
-      "sha256": "32458ef9b80e5c527f0ead1ad8e29a89881b21df5bab5c4010653dc83a7edcb8",
+      "sha256": "c3acaffa1fd8e7803a385962e6af521f8b922d594cc860d04aa57ccb62027cf5",
       "git_blob": "c13586899af5e0fdc2cd66249076867114a15a92",
       "source_commit": "a10484d43b0e07e5cf33e083ad468dea2dbd7108"
     },
@@ -912,7 +912,7 @@
       "path": "v4/websdk/assets/adsosBidAdapter.js",
       "type": "source",
       "source_path": "src/websdk/assets/adsosBidAdapter.js",
-      "sha256": "32458ef9b80e5c527f0ead1ad8e29a89881b21df5bab5c4010653dc83a7edcb8",
+      "sha256": "c3acaffa1fd8e7803a385962e6af521f8b922d594cc860d04aa57ccb62027cf5",
       "git_blob": "c13586899af5e0fdc2cd66249076867114a15a92",
       "source_commit": "a10484d43b0e07e5cf33e083ad468dea2dbd7108"
     },
