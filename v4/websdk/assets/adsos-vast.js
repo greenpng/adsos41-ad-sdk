@@ -55,6 +55,12 @@
       q.set('gpp_sid', Array.isArray(sid) ? sid.join(',') : String(sid));
     }
     if (params.consent && params.consent.gpc) q.set('gpc', 'true');
+    if (params && (params.probeSessionId || params.probe_session_id)) {
+      q.set('probe_session_id', String(params.probeSessionId || params.probe_session_id));
+    }
+    if (params && (params.sealedEvidence || params.sealed_evidence)) {
+      q.set('sealed_evidence', String(params.sealedEvidence || params.sealed_evidence));
+    }
     return buildEndpointUrl(endpoint, '/v1/vast?' + q.toString());
   }
 
@@ -74,6 +80,12 @@
       q.set('gpp_sid', Array.isArray(sid) ? sid.join(',') : String(sid));
     }
     if (p.consent && p.consent.gpc) q.set('gpc', 'true');
+    if (p.probeSessionId || p.probe_session_id) {
+      q.set('probe_session_id', String(p.probeSessionId || p.probe_session_id));
+    }
+    if (p.sealedEvidence || p.sealed_evidence) {
+      q.set('sealed_evidence', String(p.sealedEvidence || p.sealed_evidence));
+    }
     return buildEndpointUrl(endpoint, '/v1/vmap?' + q.toString());
   }
 
@@ -427,6 +439,14 @@
       if (typeof telemetry.continuous_visible_ms === 'number' && !u.searchParams.has('continuous_visible_ms')) {
         u.searchParams.set('continuous_visible_ms', String(Math.max(0, Math.round(telemetry.continuous_visible_ms))));
       }
+      var psid = telemetry.probe_session_id || telemetry.probeSessionId || '';
+      if (psid && !u.searchParams.has('probe_session_id')) {
+        u.searchParams.set('probe_session_id', String(psid));
+      }
+      var se = telemetry.sealed_evidence || telemetry.sealedEvidence || '';
+      if (se && !u.searchParams.has('sealed_evidence')) {
+        u.searchParams.set('sealed_evidence', String(se));
+      }
       return u.toString();
     } catch (_) {
       return rawUrl;
@@ -460,6 +480,16 @@
       return { muted: muted, volume: muted ? 0 : vol };
     }
 
+    function readProbeFields(extra) {
+      var e = extra || {};
+      var psid = e.probe_session_id || e.probeSessionId || options.probeSessionId || options.probe_session_id || '';
+      var se = e.sealed_evidence || e.sealedEvidence || options.sealedEvidence || options.sealed_evidence || '';
+      var out = {};
+      if (psid) out.probe_session_id = String(psid);
+      if (se) out.sealed_evidence = String(se);
+      return out;
+    }
+
     function readTelemetry(extra) {
       var audio = readAudioState();
       var elapsed = playStartedAt > 0 ? Math.max(0, nowFn() - playStartedAt) : 0;
@@ -467,7 +497,7 @@
         elapsed_ms: elapsed,
         muted: audio.muted,
         volume: audio.volume,
-      }, extra || {});
+      }, readProbeFields(extra), extra || {});
     }
 
     function dispatchOm(evName, telemetry) {
@@ -510,7 +540,11 @@
           urls.push(parsedVast.tracking[evName]);
         }
       }
-      var telemetry = QUARTILE_EVENTS[evName] || evName === 'viewability' ? readTelemetry(extraTelemetry) : null;
+      var probeFields = readProbeFields(extraTelemetry);
+      var hasProbeFields = Boolean(probeFields.probe_session_id || probeFields.sealed_evidence);
+      var telemetry = (QUARTILE_EVENTS[evName] || evName === 'viewability')
+        ? readTelemetry(extraTelemetry)
+        : (hasProbeFields ? probeFields : null);
       if (urls.length === 0 && !(evName === 'viewability' && typeof options.onViewable === 'function')) return;
       fired[evName] = true;
       dispatchOm(evName, telemetry);
@@ -522,7 +556,7 @@
       }
       if (!send) return;
       for (var i = 0; i < urls.length; i++) {
-        var targetUrl = (QUARTILE_EVENTS[evName] || evName === 'viewability')
+        var targetUrl = (QUARTILE_EVENTS[evName] || evName === 'viewability' || hasProbeFields)
           ? appendVastTelemetryParams(urls[i], telemetry)
           : urls[i];
         void send(targetUrl, { method: 'GET', keepalive: true });

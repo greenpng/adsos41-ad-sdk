@@ -19,7 +19,7 @@ test('Douyin Mini-Program SDK sends X-AdsOS-Brand-ID, douyin_session attestation
           ok: true,
           decision: {
             requestId: body.requestId,
-            compliance: { matched_packs: ['CN_PIPL_ADLAW'], privacy_mode: 'contextual_only', ad_label_required: true, ad_label_text: '广告' },
+            compliance: { matched_packs: ['CN_PIPL_AD_ICP'], privacy_mode: 'contextual_only', ad_label_required: true, ad_label_text: '广告' },
             trackers: {
               impression: `https://ads.example/v1/imp?rid=${body.requestId}&exp=1999999999&sig=i`,
               viewability: `https://ads.example/v1/view?rid=${body.requestId}&exp=1999999999&sig=v`,
@@ -43,12 +43,14 @@ test('Douyin Mini-Program SDK sends X-AdsOS-Brand-ID, douyin_session attestation
     };
     const res = await dySdk.requestAd(
       { endpoint: `http://127.0.0.1:${port}`, brandId: 'br_dy', request: reqAdapter },
-      { siteId: 's_dy', zoneId: 'z_dy', ttSession: 'dy_sess_777', consent: { region: 'PIPL', piplConsent: true, piplCrossBorderConsent: false } }
+      { siteId: 's_dy', zoneId: 'z_dy', ttSession: 'dy_sess_777', consent: { region: 'PIPL', piplConsent: true, piplCrossBorderConsent: false, purposeConsents: ['ads'] } }
     );
     assert.equal(res.filled, true);
     assert.equal(seen[0].brand, 'br_dy');
     assert.equal(seen[0].body.device.attestation.kind, 'douyin_session');
     assert.equal(seen[0].body.consent.piplCrossBorderConsent, false);
+    assert.deepEqual(seen[0].body.consent.purposeConsents, ['ads']);
+    assert.deepEqual(res.decision.compliance.matched_packs, ['CN_PIPL_AD_ICP']);
     const vast = await dySdk.requestVast({ endpoint: `http://127.0.0.1:${port}`, brandId: 'br_dy', request: reqAdapter }, { siteId: 's_dy', zoneId: 'z_dy' });
     assert.equal(vast.status, 200);
     assert.ok(seen.some((s) => s.url.startsWith('/v1/vast?')));
@@ -60,6 +62,7 @@ test('Douyin Mini-Program SDK sends X-AdsOS-Brand-ID, douyin_session attestation
     await dySdk.requestAd({ endpoint: `http://127.0.0.1:${port}`, request: reqAdapter }, { siteId: 's_dy', zoneId: 'z_dy' });
     assert.equal(seen[lenBefore].brand, undefined);
     assert.equal(seen[lenBefore].body.brand_id, undefined);
+    assert.equal(seen[lenBefore].body.consent.region, 'NONE');
 
     const fb = await dySdk.reportAd({ endpoint: `http://127.0.0.1:${port}`, request: reqAdapter }, { decision: res.decision, reasonCode: 'misleading', action: 'report' });
     assert.equal(fb.status, 200);

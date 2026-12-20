@@ -127,7 +127,7 @@ function parseProof(trackerUrl) {
 }
 
 function normalizeConsent(raw) {
-  var c = raw || { region: 'PIPL' };
+  var c = raw || { region: 'NONE' };
   var out = {
     region: c.region || 'NONE',
     tcf: c.tcf || undefined,
@@ -138,6 +138,7 @@ function normalizeConsent(raw) {
     withdrawn: Boolean(c.withdrawn),
     denied: Boolean(c.denied)
   };
+  if (Array.isArray(c.purposeConsents)) out.purposeConsents = c.purposeConsents.slice();
   if (c.consentModeV2) out.consentModeV2 = c.consentModeV2;
   if (c.piplConsent !== undefined) out.piplConsent = Boolean(c.piplConsent);
   if (c.piplCrossBorderConsent !== undefined) out.piplCrossBorderConsent = Boolean(c.piplCrossBorderConsent);

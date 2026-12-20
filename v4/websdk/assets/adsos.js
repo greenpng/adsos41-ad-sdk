@@ -409,11 +409,58 @@
     return s;
   }
 
+  function stripEventAttrsInTag(attrs) {
+    var out = '';
+    var i = 0;
+    var n = attrs.length;
+    while (i < n) {
+      var sepStart = i;
+      while (i < n && /[\s/]/.test(attrs.charAt(i))) i++;
+      var sep = attrs.slice(sepStart, i);
+      if (i >= n) {
+        out += sep;
+        break;
+      }
+      var nameStart = i;
+      while (i < n && !/[\s=/]/.test(attrs.charAt(i))) i++;
+      var attrName = attrs.slice(nameStart, i);
+      var wsStart = i;
+      while (i < n && /\s/.test(attrs.charAt(i))) i++;
+      var eqAndVal = attrs.slice(wsStart, i);
+      var hasEq = i < n && attrs.charAt(i) === '=';
+      if (hasEq) {
+        i++;
+        while (i < n && /\s/.test(attrs.charAt(i))) i++;
+        if (i < n) {
+          var q = attrs.charAt(i);
+          if (q === '"' || q === "'") {
+            i++;
+            while (i < n && attrs.charAt(i) !== q) i++;
+            if (i < n) i++;
+          } else {
+            while (i < n && !/\s/.test(attrs.charAt(i))) i++;
+          }
+        }
+        eqAndVal = attrs.slice(wsStart, i);
+      }
+      if (hasEq && /^on[a-z]+$/i.test(attrName)) {
+        if (sep.indexOf('/') !== -1) out += ' ';
+        else out += sep;
+        continue;
+      }
+      out += sep + attrName + eqAndVal;
+    }
+    return out;
+  }
+
   function stripInlineScripts(html) {
     return String(html || '')
       .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
       .replace(/<script\b[^>]*\/?>/gi, '')
-      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/<([a-zA-Z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g, function (full, tagName, attrs) {
+        if (!attrs) return full;
+        return '<' + tagName + stripEventAttrsInTag(attrs) + '>';
+      })
       .replace(/(href|action|formaction)\s*=\s*(?:"[\s\u0000-\u001F]*(?:javascript|data|vbscript)\s*:[^"]*"|'[\s\u0000-\u001F]*(?:javascript|data|vbscript)\s*:[^']*'|[\s\u0000-\u001F]*(?:javascript|data|vbscript)\s*:[^\s>]*)/gi, '$1="#"')
       .replace(/src\s*=\s*(?:"[\s\u0000-\u001F]*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:?[^"]*"|'[\s\u0000-\u001F]*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:?[^']*'|[\s\u0000-\u001F]*(?:javascript|vbscript)\s*:[^\s>]*)/gi, 'src="#"');
   }
@@ -511,7 +558,7 @@
     var bridgeOrigin = typeof location !== 'undefined' && location.origin && location.origin !== 'null' ? location.origin : '*';
     var ridLit = JSON.stringify(String(requestId || ''));
     var extLit = externalDsp ? 'true' : 'false';
-    var sanitizedHtml = stripExternalScripts(html);
+    var sanitizedHtml = stripInlineScripts(stripExternalScripts(html));
     var bridge =
       '<script>(function(){' +
       'var isExternal=' + extLit + ';' +
@@ -1741,14 +1788,42 @@
     } else {
       renderComplianceChrome(container, d, endpoint, Object.assign({}, opts, { dismissTarget: container, onClose: wrappedOnClose }));
     }
-    var effectiveHtml = d.html || (fmtTpl && fmtTpl.format === 'native_widget' ? fmtTpl.innerHtml : '') || '';
-    var useSandbox = opts.sandbox === true || d.sandbox !== false;
+    var rawKind = String(d.kind || '').toLowerCase();
+    var isUnsafeInlineKind = rawKind === 'html' || rawKind === 'third_party' || rawKind === 'html5' || rawKind === 'html5_bundle' || isExternalDspDecision(d, opts) || Boolean(d.bundleUrl || d.bundle_url || d.bundleIndexUrl);
+    var hasRawHtmlPayload = Boolean(d.html) && d.structuredTemplate !== true;
+    var hasStructuredFields = d.structuredTemplate === true || (!d.html && Boolean((fmtTpl && fmtTpl.format === 'native_widget' && fmtTpl.innerHtml) || d.imageUrl || d.videoUrl || d.title || d.body));
+    var effectiveHtml = '';
+    if (d.structuredTemplate === true && d.html) {
+      effectiveHtml = d.html;
+    } else if (fmtTpl && fmtTpl.format === 'native_widget' && !d.html) {
+      effectiveHtml = fmtTpl.innerHtml || '';
+    } else if (!d.html && hasStructuredFields) {
+      var safeClickHref = sanitizeSafeHref(d.clickRedirectUrl || d.click_redirect_url || (d.trackers && d.trackers.click) || '');
+      if (d.videoUrl && (rawKind === 'video' || !d.imageUrl)) {
+        var videoSrc = sanitizeSafeHref(d.videoUrl);
+        var posterSrc = sanitizeSafeHref(d.imageUrl || '');
+        if (videoSrc) {
+          var vTag = '<video controls muted playsinline width="' + width + '" height="' + height + '"' + (posterSrc ? ' poster="' + escapeAttr(posterSrc) + '"' : '') + ' src="' + escapeAttr(videoSrc) + '" style="display:block;max-width:100%"></video>';
+          effectiveHtml = safeClickHref ? '<a href="' + escapeAttr(safeClickHref) + '" target="_blank" rel="noopener noreferrer" style="display:block">' + vTag + '</a>' : vTag;
+        }
+      } else if (d.imageUrl) {
+        var imgSrc = sanitizeSafeHref(d.imageUrl);
+        if (imgSrc) {
+          var imgTag = '<img src="' + escapeAttr(imgSrc) + '" width="' + width + '" height="' + height + '" alt="' + escapeAttr(d.title || '') + '" style="border:0;display:block"/>';
+          effectiveHtml = safeClickHref ? '<a href="' + escapeAttr(safeClickHref) + '" target="_blank" rel="noopener noreferrer">' + imgTag + '</a>' : imgTag;
+        }
+      } else if (d.title || d.body) {
+        var txtCard = '<strong>' + escapeAttr(d.title || '') + '</strong><div>' + escapeAttr(d.body || '') + '</div><span>' + escapeAttr(d.cta || 'Learn more') + '</span>';
+        effectiveHtml = safeClickHref ? '<a href="' + escapeAttr(safeClickHref) + '" target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;color:inherit">' + txtCard + '</a>' : txtCard;
+      }
+    }
+    var useSandbox = opts.sandbox === true || d.sandbox !== false || hasRawHtmlPayload || isUnsafeInlineKind || !hasStructuredFields || !effectiveHtml;
     if (!useSandbox) {
       var box = document.createElement('div');
       box.setAttribute('data-testid', 'adsos-inline-creative');
       box.setAttribute('data-isolation', 'inline');
       box.style.cssText = 'width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';overflow:hidden';
-      box.innerHTML = stripInlineScripts(effectiveHtml);
+      box.innerHTML = effectiveHtml;
       mount.appendChild(box);
       if (typeof box.addEventListener === 'function') {
         box.addEventListener('click', function (ev) {
@@ -1840,8 +1915,9 @@
       iframe.src = remoteFrameUrl;
       expectedMsgOrigin = new URL(remoteFrameUrl).origin;
     } else {
+      var sandboxHtml = d.html ? String(d.html) : effectiveHtml;
       iframe.setAttribute('data-isolation', 'srcdoc');
-      iframe.srcdoc = wrapSandboxDocument(effectiveHtml, width, height, d.requestId || '', { externalDsp: externalDsp });
+      iframe.srcdoc = wrapSandboxDocument(sandboxHtml, width, height, d.requestId || '', { externalDsp: externalDsp });
       expectedMsgOrigin = 'null';
     }
     mount.appendChild(iframe);
@@ -2436,13 +2512,29 @@
           session.firstViewableClientMs = Date.now();
         }
       }
+      var domDiag = collectDomSampleDiagnostics((extra && extra.slotEl) || session.slotEl || null, extra);
+      var stackedOccluded = Boolean(
+        extra && extra.stacked_occluded !== undefined
+          ? extra.stacked_occluded
+          : (extra && extra.stackedOccluded !== undefined
+              ? extra.stackedOccluded
+              : (domDiag && domDiag.dom_sample && domDiag.dom_sample.stacked_occluded))
+      );
+      var iframeDepth = (extra && typeof extra.iframe_depth === 'number')
+        ? Math.max(0, Math.floor(extra.iframe_depth))
+        : ((extra && typeof extra.iframeDepth === 'number')
+            ? Math.max(0, Math.floor(extra.iframeDepth))
+            : (domDiag && typeof domDiag.iframe_depth === 'number' ? domDiag.iframe_depth : measureIframeDepth()));
+      var isOccluded = (extra && extra.occluded !== undefined) ? Boolean(extra.occluded) : stackedOccluded;
       var body = Object.assign(
         {
           event_type: 'viewability',
           visible_ratio_bps: visibleRatioBps,
           continuous_visible_ms: continuousVisibleMs || 0,
           page_visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
-          occluded: false,
+          occluded: isOccluded,
+          stacked_occluded: stackedOccluded,
+          iframe_depth: iframeDepth,
         },
         extra || {}
       );
@@ -2679,6 +2771,8 @@
           config: effectiveConfig,
         }, effectiveConfig.renderOptions || {}, { deferVerification: true });
         var node = sdk.renderAd(slot, d, renderOpts);
+        var initSess = sdk.getSession();
+        if (initSess) initSess.slotEl = slot;
         slot.setAttribute('data-campaign-id', d.campaignId || '');
         observeAdRender(node, {
           onLoaded: function () {

@@ -75,6 +75,8 @@
     var ortbGpc = Boolean(ortb2.regs && ortb2.regs.ext && Number(ortb2.regs.ext.gpc) === 1);
     var brandId = String(first.brandId || first.brand_id || '').trim();
     var siteId = String(first.siteId || first.site_id || '').trim();
+    var probeSessionId = String(first.probeSessionId || first.probe_session_id || br.probeSessionId || br.probe_session_id || (first.probe && (first.probe.probe_session_id || first.probe.probeSessionId)) || '').trim();
+    var sealedEvidence = String(first.sealedEvidence || first.sealed_evidence || br.sealedEvidence || br.sealed_evidence || (first.probe && (first.probe.sealed_evidence || first.probe.sealedEvidence)) || '').trim();
     var coppa = Boolean(
       (ortb2.regs && (Number(ortb2.regs.coppa) === 1 || ortb2.regs.coppa === true)) ||
       first.coppa === true ||
@@ -107,6 +109,12 @@
     };
     if (brandId) {
       payload.brand_id = brandId;
+    }
+    if (probeSessionId) {
+      payload.probe_session_id = probeSessionId;
+    }
+    if (sealedEvidence) {
+      payload.sealed_evidence = sealedEvidence;
     }
     if (br.gdprConsent && (br.gdprConsent.gdprApplies === true || br.gdprConsent.consentString)) {
       payload.gdprConsent = {
@@ -178,8 +186,18 @@
       payload.pageTitle = String(document.title).slice(0, 256);
     }
     var reqOptions = { contentType: 'application/json', withCredentials: false };
+    var customHeaders = {};
     if (brandId) {
-      reqOptions.customHeaders = { 'X-AdsOS-Brand-ID': brandId };
+      customHeaders['X-AdsOS-Brand-ID'] = brandId;
+    }
+    if (probeSessionId) {
+      customHeaders['X-Adsos-Probe-Session'] = probeSessionId;
+    }
+    if (sealedEvidence) {
+      customHeaders['X-Adsos-Sealed-Evidence'] = sealedEvidence;
+    }
+    if (Object.keys(customHeaders).length > 0) {
+      reqOptions.customHeaders = customHeaders;
     }
     return {
       method: 'POST',
@@ -212,6 +230,8 @@
       if (b.nurl) item.nurl = b.nurl;
       if (b.burl) item.burl = b.burl;
       if (b.trackers) item.trackers = b.trackers;
+      if (b.probeSessionId || b.probe_session_id) item.meta.probe_session_id = b.probeSessionId || b.probe_session_id;
+      if (b.sealedEvidence || b.sealed_evidence) item.meta.sealed_evidence = b.sealedEvidence || b.sealed_evidence;
       return item;
     });
   }

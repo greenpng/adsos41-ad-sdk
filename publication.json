@@ -424,7 +424,7 @@
       "path": "v4/sdks/manifest.json",
       "type": "source",
       "source_path": "src/sdks/manifest.json",
-      "sha256": "351f5a98882a24ceb645e58e7c00d33e8b811250fc53443e2f574d43d92fa0c3",
+      "sha256": "757bced0bce2e04dd442d5edae7a5df7abcfd1052cdd8f947b47fd9c7938aa09",
       "git_blob": "647bbec5a16ec3ebe84e56da1a1409eb0cfc799e",
       "source_commit": "a10484d43b0e07e5cf33e083ad468dea2dbd7108"
     },
@@ -472,7 +472,7 @@
       "path": "v4/sdks/miniprogram/alipay/index.js",
       "type": "source",
       "source_path": "src/sdks/miniprogram/alipay/index.js",
-      "sha256": "f57b1318f6423bf18a144464ee8eb6b3a4298812062778606e7c36ed6e302ac5",
+      "sha256": "4d2a3a42a7c9e6872eed8e7d59ff49b9e763fde5cf73cbf00f0ac3609276d076",
       "git_blob": "14b6a12418f8611e14be78a947f09abc9e82a0fc",
       "source_commit": "a513ff38781336f541077972667039fe0a872196"
     },
@@ -488,7 +488,7 @@
       "path": "v4/sdks/miniprogram/alipay/test/alipay.test.js",
       "type": "source",
       "source_path": "src/sdks/miniprogram/alipay/test/alipay.test.js",
-      "sha256": "c6e37a05eb6f6db568b65c4b8913aaf7ebdbdf0cf2862b4f0cec580ae01d70f0",
+      "sha256": "b8ac2936b8f965dc1d245aa007e6d887d1156f4826cf6d4c20a33fb29424e9fe",
       "git_blob": "48a27665e079d7966bd3092e10c752020f1bd79b",
       "source_commit": "a10484d43b0e07e5cf33e083ad468dea2dbd7108"
     },
@@ -536,7 +536,7 @@
       "path": "v4/sdks/miniprogram/douyin/index.js",
       "type": "source",
       "source_path": "src/sdks/miniprogram/douyin/index.js",
-      "sha256": "7318dd4a9918e9fa64d405768cb109e8ae6c5e8701e864a4cb44f48ddf7bdb72",
+      "sha256": "bd34f244c51c55df3518f5715fb863dc2d914f640972b8830a9949c1a78392e6",
       "git_blob": "4830d9b8d1187ad0cbf706e1fa3477c1d75ec333",
       "source_commit": "a513ff38781336f541077972667039fe0a872196"
     },
@@ -552,7 +552,7 @@
       "path": "v4/sdks/miniprogram/douyin/test/douyin.test.js",
       "type": "source",
       "source_path": "src/sdks/miniprogram/douyin/test/douyin.test.js",
-      "sha256": "ed627e47a3e7caa057de0a00a35b0d5ae8911e71bd1fd3569a30558f628556ee",
+      "sha256": "84a55de9d1f40410630e1309f1de36eb8bec240243136ca7b8d585a483f917db",
       "git_blob": "ba5fa4549d8abbe2ed6cd149c0ccafcfa724d30b",
       "source_commit": "a10484d43b0e07e5cf33e083ad468dea2dbd7108"
     },
@@ -600,7 +600,7 @@
       "path": "v4/sdks/miniprogram/wechat/index.js",
       "type": "source",
       "source_path": "src/sdks/miniprogram/wechat/index.js",
-      "sha256": "6ecfa0f7b6f48dc6d690aeb039b2c6ba7014cdd9080715a6c14ab3c53821c7e3",
+      "sha256": "131199e62a55dc067f743c45d295deed4bfea7261bd49c2397613d7895291194",
       "git_blob": "963042b898869aba170c4931c5f1fee30be54b3e",
       "source_commit": "a513ff38781336f541077972667039fe0a872196"
     },
@@ -616,7 +616,7 @@
       "path": "v4/sdks/miniprogram/wechat/test/wechat.test.js",
       "type": "source",
       "source_path": "src/sdks/miniprogram/wechat/test/wechat.test.js",
-      "sha256": "233aae01ec4f6ea28627ac6fce5fa0a6c08459669749bca05125d4cd89d6f954",
+      "sha256": "ea72c2ddf6f1f447c3b74079fe95945f6e4ed1b074af01304cde1289ce7dfb2f",
       "git_blob": "e5695361ea898f66c35a5c868c5773b45c5f5ca9",
       "source_commit": "a513ff38781336f541077972667039fe0a872196"
     },
@@ -848,7 +848,7 @@
       "path": "v4/websdk/assets/adsos-prebid-adapter.js",
       "type": "source",
       "source_path": "src/websdk/assets/adsos-prebid-adapter.js",
-      "sha256": "c3acaffa1fd8e7803a385962e6af521f8b922d594cc860d04aa57ccb62027cf5",
+      "sha256": "edc929ebe3ce7b458d8a9e2d1e92863f85bcd715a384e6dad88fbb529a11b119",
       "git_blob": "c13586899af5e0fdc2cd66249076867114a15a92",
       "source_commit": "a10484d43b0e07e5cf33e083ad468dea2dbd7108"
     },
@@ -872,7 +872,7 @@
       "path": "v4/websdk/assets/adsos-vast.js",
       "type": "source",
       "source_path": "src/websdk/assets/adsos-vast.js",
-      "sha256": "15f17ac0210415fa6c608bf154c1fe606a5a84e6981f56287ad5c207042902ce",
+      "sha256": "83b45b7d42a6db616acff083ecee61d7c95de13de605c67c045196541450f764",
       "git_blob": "60d728695ea022a03ead9e131f85d9d0997e8884",
       "source_commit": "a10484d43b0e07e5cf33e083ad468dea2dbd7108"
     },
@@ -888,8 +888,8 @@
       "path": "v4/websdk/assets/adsos.js",
       "type": "source",
       "source_path": "src/websdk/assets/adsos.js",
-      "sha256": "8403753b319f6be813d10adaeaa0fbdf20fc0df10b1a4b2fec593fb0ee197e03",
-      "git_blob": "bf5a1d6a70a88d45de351e74251ff383f4b73f8b",
+      "sha256": "a0e841258d8f192b0055e1a9b416d1c1447f74e8535993d2beeacccc84e0cacc",
+      "git_blob": "36d9a83cf0881cc3fdd7bdda004646ac21cceb84",
       "source_commit": "a513ff38781336f541077972667039fe0a872196"
     },
     {
@@ -904,7 +904,7 @@
       "path": "v4/websdk/assets/adsos4-universal.js",
       "type": "source",
       "source_path": "src/websdk/assets/adsos4-universal.js",
-      "sha256": "bd9f0b9fce8ffef87a873e39d95f29109c85339c4c1fef731119c152b02d36ff",
+      "sha256": "8bb84c6d599e56d848640c7152840f25d279c9ec92c2952eb6aae529bbebd723",
       "git_blob": "52ed2cb7687b583ae66901b516138becc4879704",
       "source_commit": "a513ff38781336f541077972667039fe0a872196"
     },
@@ -912,7 +912,7 @@
       "path": "v4/websdk/assets/adsosBidAdapter.js",
       "type": "source",
       "source_path": "src/websdk/assets/adsosBidAdapter.js",
-      "sha256": "c3acaffa1fd8e7803a385962e6af521f8b922d594cc860d04aa57ccb62027cf5",
+      "sha256": "edc929ebe3ce7b458d8a9e2d1e92863f85bcd715a384e6dad88fbb529a11b119",
       "git_blob": "c13586899af5e0fdc2cd66249076867114a15a92",
       "source_commit": "a10484d43b0e07e5cf33e083ad468dea2dbd7108"
     },

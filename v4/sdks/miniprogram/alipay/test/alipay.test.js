@@ -20,7 +20,7 @@ test('Alipay Mini-Program SDK sends X-AdsOS-Brand-ID, alipay_auth attestation, a
           ok: true,
           decision: {
             requestId: body.requestId,
-            compliance: { matched_packs: ['CN_PIPL_ADLAW'], privacy_mode: 'personalized', ad_label_required: true, ad_label_text: '广告' },
+            compliance: { matched_packs: ['CN_PIPL_AD_ICP'], privacy_mode: 'personalized', ad_label_required: true, ad_label_text: '广告' },
             trackers: {
               impression: `https://ads.example/v1/imp?rid=${body.requestId}&exp=1999999999&sig=i`,
               viewability: `https://ads.example/v1/view?rid=${body.requestId}&exp=1999999999&sig=v`,
@@ -45,13 +45,15 @@ test('Alipay Mini-Program SDK sends X-AdsOS-Brand-ID, alipay_auth attestation, a
     const authToken = randomUUID();
     const res = await aliSdk.requestAd(
       { endpoint: `http://127.0.0.1:${port}`, brandId: 'br_ali', request: reqAdapter },
-      { siteId: 's_ali', zoneId: 'z_ali', authToken, consent: { region: 'PIPL', piplConsent: true, piplCrossBorderConsent: true } }
+      { siteId: 's_ali', zoneId: 'z_ali', authToken, consent: { region: 'PIPL', piplConsent: true, piplCrossBorderConsent: true, purposeConsents: ['ads'] } }
     );
     assert.equal(res.filled, true);
     assert.equal(seen[0].brand, 'br_ali');
     assert.equal(seen[0].body.device.attestation.kind, 'alipay_auth');
     assert.equal(seen[0].body.device.attestation.token, authToken);
     assert.equal(seen[0].body.consent.piplCrossBorderConsent, true);
+    assert.deepEqual(seen[0].body.consent.purposeConsents, ['ads']);
+    assert.deepEqual(res.decision.compliance.matched_packs, ['CN_PIPL_AD_ICP']);
     const vast = await aliSdk.requestVast({ endpoint: `http://127.0.0.1:${port}`, brandId: 'br_ali', request: reqAdapter }, { siteId: 's_ali', zoneId: 'z_ali' });
     assert.equal(vast.status, 200);
     assert.ok(seen.some((s) => s.url.startsWith('/v1/vast?')));
@@ -63,6 +65,7 @@ test('Alipay Mini-Program SDK sends X-AdsOS-Brand-ID, alipay_auth attestation, a
     await aliSdk.requestAd({ endpoint: `http://127.0.0.1:${port}`, request: reqAdapter }, { siteId: 's_ali', zoneId: 'z_ali' });
     assert.equal(seen[lenBefore].brand, undefined);
     assert.equal(seen[lenBefore].body.brand_id, undefined);
+    assert.equal(seen[lenBefore].body.consent.region, 'NONE');
 
     const fb = await aliSdk.reportAd({ endpoint: `http://127.0.0.1:${port}`, request: reqAdapter }, { decision: res.decision, reasonCode: 'misleading', action: 'report' });
     assert.equal(fb.status, 200);

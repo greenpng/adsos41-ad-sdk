@@ -20,7 +20,7 @@ test('WeChat Mini-Program SDK sends X-AdsOS-Brand-ID, wechat_session attestation
           decision: {
             requestId: body.requestId,
             compliance: {
-              matched_packs: ['CN_PIPL_ADLAW'],
+              matched_packs: ['CN_PIPL_AD_ICP'],
               privacy_mode: 'contextual_only',
               cross_border_consent_required: true,
               ad_label_required: true,
@@ -54,13 +54,15 @@ test('WeChat Mini-Program SDK sends X-AdsOS-Brand-ID, wechat_session attestation
         siteId: 's_wx',
         zoneId: 'z_wx',
         code2session: 'wx_code_123',
-        consent: { region: 'PIPL', piplConsent: true, piplCrossBorderConsent: false }
+        consent: { region: 'PIPL', piplConsent: true, piplCrossBorderConsent: false, purposeConsents: ['ads', 'measurement'] }
       }
     );
     assert.equal(res.filled, true);
     assert.equal(seen[0].brand, 'br_cn');
     assert.equal(seen[0].body.device.attestation.kind, 'wechat_session');
     assert.equal(seen[0].body.consent.piplCrossBorderConsent, false);
+    assert.deepEqual(seen[0].body.consent.purposeConsents, ['ads', 'measurement']);
+    assert.deepEqual(res.decision.compliance.matched_packs, ['CN_PIPL_AD_ICP']);
     const imp = await wxSdk.trackEvent({ endpoint: `http://127.0.0.1:${port}`, request: reqAdapter }, res.decision, 'impression');
     assert.equal(imp.status, 200);
     const vast = await wxSdk.requestVast({ endpoint: `http://127.0.0.1:${port}`, brandId: 'br_cn', request: reqAdapter }, { siteId: 's_wx', zoneId: 'z_wx' });
@@ -70,11 +72,12 @@ test('WeChat Mini-Program SDK sends X-AdsOS-Brand-ID, wechat_session attestation
     assert.equal(rel.status, 200);
     assert.ok(seen.some((s) => s.url === '/v1/reservations/release' && s.body.reason === 'no_render'));
 
-    // Default brandId "" omits X-AdsOS-Brand-ID and brand_id
+    // Default brandId "" omits X-AdsOS-Brand-ID and brand_id; omitted consent defaults to NONE (not PIPL)
     const lenBefore = seen.length;
     await wxSdk.requestAd({ endpoint: `http://127.0.0.1:${port}`, request: reqAdapter }, { siteId: 's_wx', zoneId: 'z_wx' });
     assert.equal(seen[lenBefore].brand, undefined);
     assert.equal(seen[lenBefore].body.brand_id, undefined);
+    assert.equal(seen[lenBefore].body.consent.region, 'NONE');
 
     const fb = await wxSdk.reportAd({ endpoint: `http://127.0.0.1:${port}`, request: reqAdapter }, { decision: res.decision, reasonCode: 'misleading', action: 'report' });
     assert.equal(fb.status, 200);
