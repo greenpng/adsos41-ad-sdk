@@ -33,6 +33,61 @@ function buildHeaders(cfg, input, extra) {
   return hdr;
 }
 
+function normalizeEventsBatchTarget(raw, fallbackEndpoint) {
+  var val = String(raw || '').trim();
+  if (!val || /[\u0000-\u001F\u007F]/.test(val)) return '';
+  var base = String(fallbackEndpoint || '').replace(/\/+$/, '');
+  if (val.charAt(0) === '/') {
+    if (val.charAt(1) === '/' || val.charAt(1) === '\\') return '';
+    if (/\/v1\/events\/batch(?:[/?#]|$)/i.test(val)) return base + val;
+    return base + val.replace(/\/+$/, '') + '/v1/events/batch';
+  }
+  if (!/^https?:\/\//i.test(val)) return '';
+  var noHash = val.split('#')[0];
+  var pathPart = noHash.split('?')[0].replace(/\/+$/, '');
+  if (/\/v1\/events\/batch$/i.test(pathPart)) return noHash;
+  return pathPart + '/v1/events/batch';
+}
+
+function resolveEventsBatchUrl(cfg, sdkConfig, opts) {
+  var c = cfg || {};
+  var o = opts || {};
+  var ep = String(c.endpoint || '').replace(/\/+$/, '');
+  var explicit = o.eventsBatchUrl || o.events_batch_url || o.eventsOrigin || o.events_origin ||
+    c.eventsBatchUrl || c.events_batch_url || c.eventsOrigin || c.events_origin || '';
+  if (explicit) {
+    var normExplicit = normalizeEventsBatchTarget(explicit, ep);
+    if (normExplicit) return normExplicit;
+  }
+  var sc = sdkConfig || o.sdkConfig || c.sdkConfig || null;
+  if (sc && typeof sc === 'object') {
+    var epMap = sc.endpoints && typeof sc.endpoints === 'object' ? sc.endpoints : null;
+    var fromCfg = (epMap && (epMap.events_batch || epMap.eventsBatch)) || sc.events_origin || sc.eventsOrigin || '';
+    if (fromCfg) {
+      var normCfg = normalizeEventsBatchTarget(fromCfg, ep);
+      if (normCfg) return normCfg;
+    }
+  }
+  return ep + '/v1/events/batch';
+}
+
+async function fetchSdkConfig(cfg) {
+  var reqFn = cfg.request || ttTransport;
+  var base = String(cfg.endpoint || '').replace(/\/+$/, '');
+  var resp = await reqFn({
+    url: base + '/v1/sdk/config',
+    method: 'GET',
+    headers: buildHeaders(cfg)
+  });
+  var body = typeof resp.body === 'string'
+    ? (function () { try { return JSON.parse(resp.body); } catch (_) { return null; } })()
+    : resp.body;
+  if (resp.status >= 200 && resp.status < 300 && body && typeof body === 'object') {
+    cfg.sdkConfig = body;
+  }
+  return { status: resp.status, body: body };
+}
+
 function ttTransport(opts) {
   return new Promise(function (resolve, reject) {
     if (typeof tt !== 'undefined' && typeof tt.request === 'function') {
@@ -256,7 +311,7 @@ async function trackEvent(cfg, decision, eventType, opts) {
   }
   if (o.typeSignals) ev.type_signals = o.typeSignals;
   var resp = await reqFn({
-    url: base + '/v1/events/batch',
+    url: resolveEventsBatchUrl(cfg, o.sdkConfig, o),
     method: 'POST',
     headers: buildHeaders(cfg),
     body: { events: [ev] }
@@ -395,6 +450,8 @@ module.exports = {
   injectClickIdQuery: injectClickIdQuery,
   resolveSafeLanding: resolveSafeLanding,
   resolveDualTrackClick: resolveDualTrackClick,
+  resolveEventsBatchUrl: resolveEventsBatchUrl,
+  fetchSdkConfig: fetchSdkConfig,
   requestAd: requestAd,
   trackEvent: trackEvent,
   reportAd: reportAd,

@@ -359,3 +359,74 @@ test('Cocos Creator AdsosBannerView stops TOUCH_END propagation on WhyThisAd, Do
     srv.close();
   }
 });
+
+test('Cocos Creator P2-6 two-brand eventsOrigin and sdkConfig routing with endpoint fallback', async () => {
+  const urls: string[] = [];
+  const dec = {
+    requestId: 'r_cc_p26',
+    trackers: {
+      impression: 'https://display.example.com/v1/imp?rid=r_cc_p26&exp=1999999999&sig=i',
+      viewability: 'https://display.example.com/v1/view?rid=r_cc_p26&exp=1999999999&sig=v',
+      click: 'https://display.example.com/v1/click?rid=r_cc_p26&exp=1999999999&sig=c',
+    },
+  };
+  const mockFetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.endsWith('/v1/sdk/config')) {
+      return new Response(
+        JSON.stringify({ endpoints: { events_batch: 'https://events-cfg.example.com/v1/events/batch' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.endsWith('/v1/ad/request')) {
+      return new Response(JSON.stringify({ ok: true, decision: dec }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  const clientA = new AdsosClient({
+    endpoint: 'https://display.example.com',
+    eventsOrigin: 'https://events-a.example.com',
+    brandId: 'br_a',
+    fetchImpl: mockFetch,
+  });
+  const clientB = new AdsosClient({
+    endpoint: 'https://display.example.com',
+    eventsOrigin: 'https://events-b.example.com',
+    brandId: 'br_b',
+    fetchImpl: mockFetch,
+  });
+  const clientDefault = new AdsosClient({
+    endpoint: 'https://display.example.com',
+    fetchImpl: mockFetch,
+  });
+  const clientAutoCfg = new AdsosClient({
+    endpoint: 'https://display.example.com',
+    fetchImpl: mockFetch,
+  });
+
+  await clientA.requestAd({ siteId: 's_a', zoneId: 'z_a', consent: { region: 'NONE' } });
+  await clientA.trackImpression(dec, true);
+  await clientB.requestAd({ siteId: 's_b', zoneId: 'z_b', consent: { region: 'NONE' } });
+  await clientB.trackClick(dec);
+  await clientDefault.trackImpression(dec, true);
+  await clientAutoCfg.fetchConfig();
+  await clientAutoCfg.trackViewability(dec, 7000, 1100);
+
+  assert.deepEqual(urls, [
+    'https://display.example.com/v1/ad/request',
+    'https://events-a.example.com/v1/events/batch',
+    'https://display.example.com/v1/ad/request',
+    'https://events-b.example.com/v1/events/batch',
+    'https://display.example.com/v1/events/batch',
+    'https://display.example.com/v1/sdk/config',
+    'https://events-cfg.example.com/v1/events/batch',
+  ]);
+});

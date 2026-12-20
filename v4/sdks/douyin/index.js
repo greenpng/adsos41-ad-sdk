@@ -25,10 +25,27 @@ function parseTrackerProof(trackerUrl) {
 }
 
 class AdsosDouyinClient {
-  constructor(endpoint, transport, brandId = '') {
-    this.endpoint = String(endpoint || '').replace(/\/+$/, '');
-    this.transport = transport || (typeof tt !== 'undefined' ? tt.request.bind(tt) : null);
-    this.brandId = String(brandId || '').trim();
+  constructor(endpoint, transport, brandId = '', options = null) {
+    if (endpoint && typeof endpoint === 'object') {
+      const cfg = endpoint;
+      this.endpoint = String(cfg.endpoint || '').replace(/\/+$/, '');
+      this.transport = cfg.transport || (typeof tt !== 'undefined' ? tt.request.bind(tt) : null);
+      this.brandId = String(cfg.brandId || cfg.brand_id || '').trim();
+      this.eventsOrigin = String(cfg.eventsOrigin || cfg.events_origin || cfg.eventsBatchUrl || '').trim();
+      this.sdkConfig = (cfg.sdkConfig && typeof cfg.sdkConfig === 'object') ? cfg.sdkConfig : null;
+    } else {
+      let optsObj = options && typeof options === 'object' ? options : null;
+      let resolvedBrand = brandId;
+      if (brandId && typeof brandId === 'object') {
+        optsObj = brandId;
+        resolvedBrand = optsObj.brandId || optsObj.brand_id || '';
+      }
+      this.endpoint = String(endpoint || '').replace(/\/+$/, '');
+      this.transport = transport || (typeof tt !== 'undefined' ? tt.request.bind(tt) : null);
+      this.brandId = String(resolvedBrand || '').trim();
+      this.eventsOrigin = String((optsObj && (optsObj.eventsOrigin || optsObj.events_origin || optsObj.eventsBatchUrl)) || '').trim();
+      this.sdkConfig = (optsObj && optsObj.sdkConfig && typeof optsObj.sdkConfig === 'object') ? optsObj.sdkConfig : null;
+    }
   }
 
   _cfg(brandOverride) {
@@ -36,6 +53,8 @@ class AdsosDouyinClient {
     const brand = String(brandOverride !== undefined ? brandOverride : this.brandId).trim();
     return {
       endpoint: this.endpoint,
+      eventsOrigin: this.eventsOrigin,
+      sdkConfig: this.sdkConfig,
       brandId: brand,
       request(opts) {
         if (typeof fetch === 'function' && !self.transport) {
@@ -63,12 +82,26 @@ class AdsosDouyinClient {
     };
   }
 
+  getEventsBatchUrl() {
+    return core.resolveEventsBatchUrl(this._cfg());
+  }
+
+  async fetchSdkConfig() {
+    const cfg = this._cfg();
+    const res = await core.fetchSdkConfig(cfg);
+    if (cfg.sdkConfig && typeof cfg.sdkConfig === 'object') {
+      this.sdkConfig = cfg.sdkConfig;
+    }
+    return res;
+  }
+
   _post(path, data, brandOverride) {
     const brand = String(brandOverride !== undefined ? brandOverride : this.brandId).trim();
     const headers = { 'Content-Type': 'application/json' };
     if (brand) headers['X-AdsOS-Brand-ID'] = brand;
+    const targetUrl = path === '/v1/events/batch' ? this.getEventsBatchUrl() : (this.endpoint + path);
     return this._cfg(brand).request({
-      url: this.endpoint + path,
+      url: targetUrl,
       method: 'POST',
       headers,
       body: data
@@ -131,5 +164,6 @@ module.exports = {
   parseTrackerProof,
   COMPLIANCE_I18N_LABELS: core.COMPLIANCE_I18N_LABELS,
   sanitizePassbackHtml: core.sanitizePassbackHtml,
+  resolveEventsBatchUrl: core.resolveEventsBatchUrl,
   requestVast: core.requestVast
 };

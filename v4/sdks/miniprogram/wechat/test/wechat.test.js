@@ -151,3 +151,48 @@ test('WeChat Mini-Program Wave 16 3A: dual-track click_id, two-phase view_anchor
     srv.close();
   }
 });
+
+test('WeChat Mini-Program P2-6 two-brand eventsOrigin and sdkConfig routing with endpoint fallback', async () => {
+  const urls = [];
+  const dec = {
+    requestId: 'r_wx_p26',
+    trackers: {
+      impression: 'https://display.example.com/v1/imp?rid=r_wx_p26&exp=1999999999&sig=i',
+      viewability: 'https://display.example.com/v1/view?rid=r_wx_p26&exp=1999999999&sig=v',
+      click: 'https://display.example.com/v1/click?rid=r_wx_p26&exp=1999999999&sig=c',
+    },
+  };
+  const request = async ({ url }) => {
+    urls.push(url);
+    if (url.endsWith('/v1/sdk/config')) {
+      return { status: 200, body: JSON.stringify({ events_origin: 'https://events-cfg.example.com' }) };
+    }
+    if (url.endsWith('/v1/ad/request')) {
+      return { status: 200, body: JSON.stringify({ ok: true, decision: dec }) };
+    }
+    return { status: 200, body: JSON.stringify({ ok: true }) };
+  };
+
+  const cfgA = { endpoint: 'https://display.example.com', eventsOrigin: 'https://events-a.example.com', brandId: 'br_a', request };
+  const cfgB = { endpoint: 'https://display.example.com', eventsOrigin: 'https://events-b.example.com', brandId: 'br_b', request };
+  const cfgDefault = { endpoint: 'https://display.example.com', request };
+  const cfgAuto = { endpoint: 'https://display.example.com', request };
+
+  await wxSdk.requestAd(cfgA, { siteId: 's_a', zoneId: 'z_a' });
+  await wxSdk.trackEvent(cfgA, dec, 'impression');
+  await wxSdk.requestAd(cfgB, { siteId: 's_b', zoneId: 'z_b' });
+  await wxSdk.trackEvent(cfgB, dec, 'impression');
+  await wxSdk.trackEvent(cfgDefault, dec, 'impression');
+  await wxSdk.fetchSdkConfig(cfgAuto);
+  await wxSdk.trackEvent(cfgAuto, dec, 'impression');
+
+  assert.deepEqual(urls, [
+    'https://display.example.com/v1/ad/request',
+    'https://events-a.example.com/v1/events/batch',
+    'https://display.example.com/v1/ad/request',
+    'https://events-b.example.com/v1/events/batch',
+    'https://display.example.com/v1/events/batch',
+    'https://display.example.com/v1/sdk/config',
+    'https://events-cfg.example.com/v1/events/batch',
+  ]);
+});

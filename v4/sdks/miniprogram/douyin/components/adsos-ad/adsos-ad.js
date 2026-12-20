@@ -19,6 +19,7 @@ const FEEDBACK_REASONS = [
 Component({
   properties: {
     endpoint: { type: String, value: '' },
+    eventsOrigin: { type: String, value: '' },
     brandId: { type: String, value: '' },
     siteId: { type: String, value: '' },
     zoneId: { type: String, value: '' },
@@ -51,7 +52,7 @@ Component({
   },
   methods: {
     buildCfg() {
-      return { endpoint: this.data.endpoint, brandId: this.data.brandId };
+      return { endpoint: this.data.endpoint, eventsOrigin: this.data.eventsOrigin, brandId: this.data.brandId };
     },
     async loadAd() {
       if (!this.data.endpoint || !this.data.zoneId) return;

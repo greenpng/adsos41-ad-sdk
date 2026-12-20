@@ -127,6 +127,58 @@ function parseDecision(status, body) {
   return { filled: true, decision: decision };
 }
 
+function normalizeEventsBatchTarget(raw, fallbackEndpoint) {
+  var val = String(raw || '').trim();
+  if (!val || /[\u0000-\u001F\u007F]/.test(val)) return '';
+  var base = String(fallbackEndpoint || '').replace(/\/+$/, '');
+  if (val.charAt(0) === '/') {
+    if (val.charAt(1) === '/' || val.charAt(1) === '\\') return '';
+    if (/\/v1\/events\/batch(?:[/?#]|$)/i.test(val)) return base + val;
+    return base + val.replace(/\/+$/, '') + '/v1/events/batch';
+  }
+  if (!/^https?:\/\//i.test(val)) return '';
+  var noHash = val.split('#')[0];
+  var pathPart = noHash.split('?')[0].replace(/\/+$/, '');
+  if (/\/v1\/events\/batch$/i.test(pathPart)) return noHash;
+  return pathPart + '/v1/events/batch';
+}
+
+function resolveEventsBatchUrl(cfg, sdkConfig) {
+  var c = cfg || {};
+  var ep = String(c.endpoint || '').replace(/\/+$/, '');
+  var explicit = c.eventsBatchUrl || c.events_batch_url || c.eventsOrigin || c.events_origin || '';
+  if (explicit) {
+    var normExplicit = normalizeEventsBatchTarget(explicit, ep);
+    if (normExplicit) return normExplicit;
+  }
+  var sc = sdkConfig || c.sdkConfig || null;
+  if (sc && typeof sc === 'object') {
+    var epMap = sc.endpoints && typeof sc.endpoints === 'object' ? sc.endpoints : null;
+    var fromCfg = (epMap && (epMap.events_batch || epMap.eventsBatch)) || sc.events_origin || sc.eventsOrigin || '';
+    if (fromCfg) {
+      var normCfg = normalizeEventsBatchTarget(fromCfg, ep);
+      if (normCfg) return normCfg;
+    }
+  }
+  return ep + '/v1/events/batch';
+}
+
+async function fetchSdkConfig(cfg) {
+  var base = String(cfg.endpoint || '').replace(/\/+$/, '');
+  var resp = await cfg.request({
+    url: base + '/v1/sdk/config',
+    method: 'GET',
+    header: buildHeaders(cfg),
+  });
+  var body = typeof resp.body === 'string'
+    ? (function () { try { return JSON.parse(resp.body); } catch (_) { return null; } })()
+    : resp.body;
+  if (resp.status >= 200 && resp.status < 300 && body && typeof body === 'object') {
+    cfg.sdkConfig = body;
+  }
+  return { status: resp.status, body: body };
+}
+
 async function requestAd(cfg, input) {
   var base = String(cfg.endpoint).replace(/\/$/, '');
   var now = (cfg.now || Date.now)();
@@ -141,9 +193,8 @@ async function requestAd(cfg, input) {
 }
 
 async function postEventsBatch(cfg, events) {
-  var base = String(cfg.endpoint).replace(/\/$/, '');
   return cfg.request({
-    url: base + '/v1/events/batch',
+    url: resolveEventsBatchUrl(cfg),
     method: 'POST',
     header: buildHeaders(cfg),
     body: { events: events },
@@ -407,6 +458,8 @@ module.exports = {
   computeViewportRatioBps: computeViewportRatioBps,
   parseProof: parseProof,
   parseDecision: parseDecision,
+  resolveEventsBatchUrl: resolveEventsBatchUrl,
+  fetchSdkConfig: fetchSdkConfig,
   requestAd: requestAd,
   postEventsBatch: postEventsBatch,
   buildVastUrl: buildVastUrl,

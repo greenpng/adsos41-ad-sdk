@@ -64,6 +64,7 @@ export default {
   name: 'AdsosBanner',
   props: {
     endpoint: { type: String, required: true },
+    eventsOrigin: { type: String, default: '' },
     brandId: { type: String, default: '' },
     siteId: { type: String, required: true },
     zoneId: { type: String, required: true },
@@ -128,8 +129,10 @@ export default {
     },
     buildConfig() {
       const brandId = (this.brandId || '').trim();
+      const eventsOrigin = (this.eventsOrigin || '').trim();
       return {
         endpoint: this.endpoint,
+        eventsOrigin,
         brandId,
         request(opts) {
           return new Promise((resolve, reject) => {

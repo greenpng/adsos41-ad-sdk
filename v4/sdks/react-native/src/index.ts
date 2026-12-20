@@ -163,12 +163,75 @@ export function computeRectVisibilityBps(
   return Math.max(0, Math.min(10000, Math.round((vis / (w * h)) * 10000)));
 }
 
+export interface SdkConfigResponse {
+  events_origin?: string;
+  eventsOrigin?: string;
+  endpoints?: {
+    events_batch?: string;
+    eventsBatch?: string;
+    [key: string]: string | undefined;
+  };
+  [key: string]: unknown;
+}
+
 export interface AdsosRnConfig {
   endpoint: string;
+  eventsOrigin?: string;
+  events_origin?: string;
+  eventsBatchUrl?: string;
+  sdkConfig?: SdkConfigResponse | null;
   brandId?: string;
   fetchImpl: typeof fetch;
   requestIdPrefix?: string;
   now?: () => number;
+}
+
+function normalizeEventsBatchTarget(raw: string | undefined, fallbackEndpoint: string): string {
+  const val = String(raw || '').trim();
+  if (!val || /[\u0000-\u001F\u007F]/.test(val)) return '';
+  const base = String(fallbackEndpoint || '').replace(/\/+$/, '');
+  if (val.startsWith('/')) {
+    if (val.startsWith('//') || val.startsWith('/\\')) return '';
+    if (/\/v1\/events\/batch(?:[/?#]|$)/i.test(val)) return `${base}${val}`;
+    return `${base}${val.replace(/\/+$/, '')}/v1/events/batch`;
+  }
+  if (!/^https?:\/\//i.test(val)) return '';
+  const noHash = val.split('#')[0];
+  const pathPart = noHash.split('?')[0].replace(/\/+$/, '');
+  if (/\/v1\/events\/batch$/i.test(pathPart)) return noHash;
+  return `${pathPart}/v1/events/batch`;
+}
+
+export function resolveEventsBatchUrl(cfg: AdsosRnConfig, sdkConfig?: SdkConfigResponse | null): string {
+  const base = cfg.endpoint.replace(/\/+$/, '');
+  const explicit = cfg.eventsBatchUrl || cfg.eventsOrigin || cfg.events_origin || '';
+  if (explicit) {
+    const normExplicit = normalizeEventsBatchTarget(explicit, base);
+    if (normExplicit) return normExplicit;
+  }
+  const sc = sdkConfig || cfg.sdkConfig || null;
+  if (sc && typeof sc === 'object') {
+    const epMap = sc.endpoints && typeof sc.endpoints === 'object' ? sc.endpoints : null;
+    const fromCfg = (epMap && (epMap.events_batch || epMap.eventsBatch)) || sc.events_origin || sc.eventsOrigin || '';
+    if (fromCfg) {
+      const normCfg = normalizeEventsBatchTarget(fromCfg, base);
+      if (normCfg) return normCfg;
+    }
+  }
+  return `${base}/v1/events/batch`;
+}
+
+export async function fetchSdkConfig(cfg: AdsosRnConfig): Promise<{ status: number; body: SdkConfigResponse | null }> {
+  const base = cfg.endpoint.replace(/\/+$/, '');
+  const brand = resolveBrandId(cfg);
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (brand) headers['X-AdsOS-Brand-ID'] = brand;
+  const resp = await cfg.fetchImpl(`${base}/v1/sdk/config`, { method: 'GET', headers });
+  const body = (await resp.json().catch(() => null)) as SdkConfigResponse | null;
+  if (resp.status >= 200 && resp.status < 300 && body && typeof body === 'object') {
+    cfg.sdkConfig = body;
+  }
+  return { status: resp.status, body };
 }
 
 function resolveBrandId(cfg: AdsosRnConfig, override?: string): string {
@@ -248,11 +311,10 @@ export async function postEventsBatchWithResult(
   cfg: AdsosRnConfig,
   events: Array<Record<string, unknown>>,
 ): Promise<{ status: number; viewAnchorSig: string; firstViewableAt: string }> {
-  const base = cfg.endpoint.replace(/\/$/, '');
   const brand = resolveBrandId(cfg);
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (brand) headers['X-AdsOS-Brand-ID'] = brand;
-  const resp = await cfg.fetchImpl(`${base}/v1/events/batch`, {
+  const resp = await cfg.fetchImpl(resolveEventsBatchUrl(cfg), {
     method: 'POST',
     headers,
     body: JSON.stringify({ events }),

@@ -234,11 +234,136 @@ async function testCocosAdapter(endpoint) {
   await runNodeCmd('Cocos Adapter (AdsosCocosAdapter.ts)', ['--experimental-strip-types', '--input-type=module', '-e', code]);
 }
 
+async function testTwoBrandEventsOriginRouting() {
+  const websdk = require(path.join(repoRoot, 'v4', 'websdk', 'assets', 'adsos.js'));
+  const { AdsosWeChatClient } = require(path.join(sdksRoot, 'wechat', 'index.js'));
+  const uni = require(path.join(sdksRoot, 'uni-app', 'src', 'adsos.js'));
+
+  const seen = [];
+  const makeDecision = (rid) => ({
+    requestId: rid,
+    trackers: {
+      impression: `https://display.example.com/v1/imp?rid=${rid}&exp=1999999999&sig=sigimp`,
+      viewability: `https://display.example.com/v1/view?rid=${rid}&exp=1999999999&sig=sigview`,
+      click: `https://display.example.com/v1/click?rid=${rid}&exp=1999999999&sig=sigclk`,
+    },
+  });
+  const mockFetch = async (url, init) => {
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    seen.push({ url, method: (init && init.method) || 'GET' });
+    if (String(url).endsWith('/v1/sdk/config')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          events_origin: 'https://events-cfg.example.com',
+          endpoints: { events_batch: 'https://events-cfg.example.com/v1/events/batch' },
+        }),
+      };
+    }
+    if (String(url).endsWith('/v1/ad/request')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ok: true, decision: makeDecision((body && body.requestId) || 'req_p26') }),
+      };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, results: [{ ok: true }] }) };
+  };
+
+  // WebSDK Brand A vs Brand B vs default fallback vs sdkConfig auto-routing
+  const brandA = websdk.createPublisherSdk({
+    endpoint: 'https://display.example.com',
+    eventsOrigin: 'https://events-a.example.com',
+    brandId: 'br_a',
+    siteId: 's_a',
+    zoneId: 'z_a',
+    fetchImpl: mockFetch,
+  });
+  const brandB = websdk.createPublisherSdk({
+    endpoint: 'https://display.example.com',
+    eventsOrigin: 'https://events-b.example.com',
+    brandId: 'br_b',
+    siteId: 's_b',
+    zoneId: 'z_b',
+    fetchImpl: mockFetch,
+  });
+  const brandDef = websdk.createPublisherSdk({
+    endpoint: 'https://display.example.com',
+    siteId: 's_d',
+    zoneId: 'z_d',
+    fetchImpl: mockFetch,
+  });
+  const brandAutoCfg = websdk.createPublisherSdk({
+    endpoint: 'https://display.example.com',
+    siteId: 's_c',
+    zoneId: 'z_c',
+    fetchImpl: mockFetch,
+  });
+
+  await brandA.requestAd({ requestId: 'req_a' });
+  await brandA.trackImpression({ rendered: true });
+  await brandB.requestAd({ requestId: 'req_b' });
+  await brandB.trackImpression({ rendered: true });
+  await brandDef.requestAd({ requestId: 'req_d' });
+  await brandDef.trackImpression({ rendered: true });
+  await brandAutoCfg.fetchConfig();
+  await brandAutoCfg.requestAd({ requestId: 'req_c' });
+  await brandAutoCfg.trackImpression({ rendered: true });
+
+  assert.deepEqual(seen.map((s) => s.url), [
+    'https://display.example.com/v1/ad/request',
+    'https://events-a.example.com/v1/events/batch',
+    'https://display.example.com/v1/ad/request',
+    'https://events-b.example.com/v1/events/batch',
+    'https://display.example.com/v1/ad/request',
+    'https://display.example.com/v1/events/batch',
+    'https://display.example.com/v1/sdk/config',
+    'https://display.example.com/v1/ad/request',
+    'https://events-cfg.example.com/v1/events/batch',
+  ]);
+
+  // WeChat & uni-app two-brand routing verification
+  const wxUrls = [];
+  const wxTransport = (opts) => {
+    wxUrls.push(opts.url);
+    if (opts.url.endsWith('/v1/ad/request')) {
+      opts.success({ statusCode: 200, data: { ok: true, decision: makeDecision('req_wx_p26') } });
+      return;
+    }
+    opts.success({ statusCode: 200, data: { ok: true } });
+  };
+  const wxA = new AdsosWeChatClient({ endpoint: 'https://display.example.com', eventsOrigin: 'https://events-a.example.com', brandId: 'br_a', transport: wxTransport });
+  const wxB = new AdsosWeChatClient({ endpoint: 'https://display.example.com', eventsOrigin: 'https://events-b.example.com', brandId: 'br_b', transport: wxTransport });
+  const wxD = new AdsosWeChatClient('https://display.example.com', wxTransport);
+  const resWxA = await wxA.requestAd({ siteId: 's_a', zoneId: 'z_a' });
+  await wxA.trackImpression(resWxA.body.decision, 'app_a', true);
+  const resWxB = await wxB.requestAd({ siteId: 's_b', zoneId: 'z_b' });
+  await wxB.trackImpression(resWxB.body.decision, 'app_b', true);
+  const resWxD = await wxD.requestAd({ siteId: 's_d', zoneId: 'z_d' });
+  await wxD.trackImpression(resWxD.body.decision, 'app_d', true);
+  assert.deepEqual(wxUrls, [
+    'https://display.example.com/v1/ad/request',
+    'https://events-a.example.com/v1/events/batch',
+    'https://display.example.com/v1/ad/request',
+    'https://events-b.example.com/v1/events/batch',
+    'https://display.example.com/v1/ad/request',
+    'https://display.example.com/v1/events/batch',
+  ]);
+
+  assert.equal(uni.resolveEventsBatchUrl({ endpoint: 'https://display.example.com', eventsOrigin: 'https://events-a.example.com' }), 'https://events-a.example.com/v1/events/batch');
+  assert.equal(uni.resolveEventsBatchUrl({ endpoint: 'https://display.example.com', eventsOrigin: 'https://events-b.example.com' }), 'https://events-b.example.com/v1/events/batch');
+  assert.equal(uni.resolveEventsBatchUrl({ endpoint: 'https://display.example.com' }), 'https://display.example.com/v1/events/batch');
+
+  console.log('[PASS] P2-6 two-brand eventsOrigin + sdkConfig + fallback routing (WebSDK, WeChat, uni-app)');
+}
+
 async function main() {
-  // 1. Run built-in Mini-Program unit suites
+  // 1. Run built-in Mini-Program & uni-app unit suites
   await runNodeCmd('Mini-Program WeChat unit tests', ['--test', path.join(sdksRoot, 'miniprogram', 'wechat', 'test', 'wechat.test.js')]);
   await runNodeCmd('Mini-Program Alipay unit tests', ['--test', path.join(sdksRoot, 'miniprogram', 'alipay', 'test', 'alipay.test.js')]);
   await runNodeCmd('Mini-Program Douyin unit tests', ['--test', path.join(sdksRoot, 'miniprogram', 'douyin', 'test', 'douyin.test.js')]);
+  await runNodeCmd('uni-app JS unit tests', ['--test', path.join(sdksRoot, 'uni-app', 'test', 'adsos.test.js')]);
 
   // 2. Run Cocos-Creator TypeScript unit suite
   await runNodeCmd('Cocos-Creator TypeScript unit tests', ['--experimental-strip-types', '--test', path.join(sdksRoot, 'cocos-creator', 'test', 'client.test.ts')]);
@@ -253,7 +378,10 @@ async function main() {
     await new Promise((resolve) => srv.close(resolve));
   }
 
-  // 4. Run All-10-Host-SDK offline smoke harness
+  // 4. Two-brand eventsOrigin / sdkConfig / fallback routing check (P2-6)
+  await testTwoBrandEventsOriginRouting();
+
+  // 5. Run All-10-Host-SDK offline smoke harness
   await runNodeCmd('All-10-Host-SDK smoke harness (--offline)', [path.join(sdksRoot, 'smoke', 'run_sdk_smoke.mjs'), '--offline']);
 
   console.log('ALL MINI-PROGRAM / COCOS / OFFERWALL / 10-SDK SMOKE CHECKS PASSED');

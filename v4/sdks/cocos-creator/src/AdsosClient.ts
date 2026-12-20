@@ -129,12 +129,64 @@ export interface ViewAnchorState {
   firstViewableAt: string;
 }
 
+export interface SdkConfigResponse {
+  events_origin?: string;
+  eventsOrigin?: string;
+  endpoints?: {
+    events_batch?: string;
+    eventsBatch?: string;
+    [key: string]: string | undefined;
+  };
+  [key: string]: unknown;
+}
+
 export interface CocosClientConfig {
   endpoint: string;
+  eventsOrigin?: string;
+  events_origin?: string;
+  eventsBatchUrl?: string;
+  sdkConfig?: SdkConfigResponse | null;
   brandId?: string;
   fetchImpl?: typeof fetch;
   requestIdPrefix?: string;
   now?: () => number;
+}
+
+function normalizeEventsBatchTarget(raw: string | undefined, fallbackEndpoint: string): string {
+  const val = String(raw || '').trim();
+  if (!val || /[\u0000-\u001F\u007F]/.test(val)) return '';
+  const base = String(fallbackEndpoint || '').replace(/\/+$/, '');
+  if (val.startsWith('/')) {
+    if (val.startsWith('//') || val.startsWith('/\\')) return '';
+    if (/\/v1\/events\/batch(?:[/?#]|$)/i.test(val)) return `${base}${val}`;
+    return `${base}${val.replace(/\/+$/, '')}/v1/events/batch`;
+  }
+  if (!/^https?:\/\//i.test(val)) return '';
+  const noHash = val.split('#')[0];
+  const pathPart = noHash.split('?')[0].replace(/\/+$/, '');
+  if (/\/v1\/events\/batch$/i.test(pathPart)) return noHash;
+  return `${pathPart}/v1/events/batch`;
+}
+
+export function resolveEventsBatchUrl(
+  endpoint: string,
+  eventsOrigin?: string,
+  sdkConfig?: SdkConfigResponse | null,
+): string {
+  const base = String(endpoint || '').replace(/\/+$/, '');
+  if (eventsOrigin) {
+    const normExplicit = normalizeEventsBatchTarget(eventsOrigin, base);
+    if (normExplicit) return normExplicit;
+  }
+  if (sdkConfig && typeof sdkConfig === 'object') {
+    const epMap = sdkConfig.endpoints && typeof sdkConfig.endpoints === 'object' ? sdkConfig.endpoints : null;
+    const fromCfg = (epMap && (epMap.events_batch || epMap.eventsBatch)) || sdkConfig.events_origin || sdkConfig.eventsOrigin || '';
+    if (fromCfg) {
+      const normCfg = normalizeEventsBatchTarget(fromCfg, base);
+      if (normCfg) return normCfg;
+    }
+  }
+  return `${base}/v1/events/batch`;
 }
 
 export function sanitizePassbackHtml(html: string): string {
@@ -215,17 +267,37 @@ export function resolveDualTrackClick(decision: Decision): DualTrackClickResolut
 
 export class AdsosClient {
   readonly endpoint: string;
+  readonly eventsOrigin: string;
   readonly brandId: string;
   readonly fetchImpl: typeof fetch;
   readonly requestIdPrefix: string;
   readonly now: () => number;
+  private sdkConfig: SdkConfigResponse | null;
 
   constructor(cfg: CocosClientConfig) {
     this.endpoint = cfg.endpoint.replace(/\/$/, '');
+    this.eventsOrigin = String(cfg.eventsBatchUrl || cfg.eventsOrigin || cfg.events_origin || '').trim();
+    this.sdkConfig = cfg.sdkConfig && typeof cfg.sdkConfig === 'object' ? cfg.sdkConfig : null;
     this.brandId = String(cfg.brandId || '').trim();
     this.fetchImpl = cfg.fetchImpl || globalThis.fetch;
     this.requestIdPrefix = cfg.requestIdPrefix || 'cc';
     this.now = cfg.now || Date.now;
+  }
+
+  getEventsBatchUrl(): string {
+    return resolveEventsBatchUrl(this.endpoint, this.eventsOrigin, this.sdkConfig);
+  }
+
+  async fetchConfig(): Promise<{ status: number; body: SdkConfigResponse | null }> {
+    const resp = await this.fetchImpl(`${this.endpoint}/v1/sdk/config`, {
+      method: 'GET',
+      headers: this.buildHeaders(),
+    });
+    const body = (await resp.json().catch(() => null)) as SdkConfigResponse | null;
+    if (resp.status >= 200 && resp.status < 300 && body && typeof body === 'object') {
+      this.sdkConfig = body;
+    }
+    return { status: resp.status, body };
   }
 
   private resolveBrand(override?: string): string {
@@ -321,7 +393,7 @@ export class AdsosClient {
     if (seedToken && !this.anchorByRequest.has(decision.requestId)) {
       this.anchorByRequest.set(decision.requestId, { viewAnchorSig: seedToken, firstViewableAt: '' });
     }
-    const resp = await this.fetchImpl(`${this.endpoint}/v1/events/batch`, {
+    const resp = await this.fetchImpl(this.getEventsBatchUrl(), {
       method: 'POST',
       headers: this.buildHeaders(),
       body: JSON.stringify({
@@ -360,7 +432,7 @@ export class AdsosClient {
     };
     if (viewAnchorSig) ev.view_anchor_sig = viewAnchorSig;
     if (firstViewableAt) ev.first_viewable_at = firstViewableAt;
-    const resp = await this.fetchImpl(`${this.endpoint}/v1/events/batch`, {
+    const resp = await this.fetchImpl(this.getEventsBatchUrl(), {
       method: 'POST',
       headers: this.buildHeaders(),
       body: JSON.stringify({ events: [ev] }),
@@ -375,7 +447,7 @@ export class AdsosClient {
     const proof = parseTrackerProof(
       decision.trackers.progress || decision.trackers.complete || decision.trackers.viewability || decision.trackers.impression,
     );
-    const resp = await this.fetchImpl(`${this.endpoint}/v1/events/batch`, {
+    const resp = await this.fetchImpl(this.getEventsBatchUrl(), {
       method: 'POST',
       headers: this.buildHeaders(),
       body: JSON.stringify({
@@ -411,7 +483,7 @@ export class AdsosClient {
       page_visible: opts?.pageVisible ?? true,
     };
     if (clickId) ev.event_id = clickId;
-    const resp = await this.fetchImpl(`${this.endpoint}/v1/events/batch`, {
+    const resp = await this.fetchImpl(this.getEventsBatchUrl(), {
       method: 'POST',
       headers: this.buildHeaders(),
       body: JSON.stringify({ events: [ev] }),

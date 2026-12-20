@@ -19,6 +19,7 @@ const FEEDBACK_REASONS = [
 Component({
   props: {
     endpoint: '',
+    eventsOrigin: '',
     brandId: '',
     siteId: '',
     zoneId: '',
@@ -51,7 +52,7 @@ Component({
   },
   methods: {
     buildCfg() {
-      return { endpoint: this.props.endpoint, brandId: this.props.brandId };
+      return { endpoint: this.props.endpoint, eventsOrigin: this.props.eventsOrigin, brandId: this.props.brandId };
     },
     async loadAd() {
       if (!this.props.endpoint || !this.props.zoneId) return;

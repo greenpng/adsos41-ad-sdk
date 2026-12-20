@@ -4,9 +4,11 @@ import {
   COMPLIANCE_I18N_LABELS,
   computeRectVisibilityBps,
   parseTrackerProof,
+  resolveEventsBatchUrl,
   resolveSafeLanding,
   sanitizePassbackHtml,
 } from '../../cocos-creator/src/AdsosClient.ts';
+import type { SdkConfigResponse } from '../../cocos-creator/src/AdsosClient.ts';
 import { AdsosBannerView } from '../../cocos-creator/src/AdsosBannerView.ts';
 import { AdsosRewardedAd } from '../../cocos-creator/src/AdsosRewardedAd.ts';
 
@@ -17,6 +19,7 @@ export {
   COMPLIANCE_I18N_LABELS,
   computeRectVisibilityBps,
   parseTrackerProof,
+  resolveEventsBatchUrl,
   resolveSafeLanding,
   sanitizePassbackHtml,
 };
@@ -37,10 +40,28 @@ export class AdsosCocosAdapter {
   private readonly brandId: string;
   private readonly client: AdsosClient;
 
-  constructor(endpoint: string, brandId = '') {
+  constructor(
+    endpoint: string,
+    brandId = '',
+    opts?: { eventsOrigin?: string; sdkConfig?: SdkConfigResponse | null; fetchImpl?: typeof fetch },
+  ) {
     this.endpoint = String(endpoint || '').replace(/\/+$/, '');
     this.brandId = String(brandId || '').trim();
-    this.client = new AdsosClient({ endpoint: this.endpoint, brandId: this.brandId });
+    this.client = new AdsosClient({
+      endpoint: this.endpoint,
+      brandId: this.brandId,
+      eventsOrigin: opts?.eventsOrigin,
+      sdkConfig: opts?.sdkConfig,
+      fetchImpl: opts?.fetchImpl,
+    });
+  }
+
+  getEventsBatchUrl(): string {
+    return this.client.getEventsBatchUrl();
+  }
+
+  async fetchConfig() {
+    return this.client.fetchConfig();
   }
 
   async requestRewardedAd(req: CocosAdRequest): Promise<{ status: number; body: any }> {

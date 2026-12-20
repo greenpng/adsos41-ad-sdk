@@ -247,6 +247,57 @@
     return ep.replace(/\/+$/, '') + normPath;
   }
 
+  function normalizeEventsBatchTarget(raw, fallbackEndpoint) {
+    var val = String(raw || '').trim();
+    if (!val || /[\u0000-\u001F\u007F]/.test(val)) return '';
+    if (val.charAt(0) === '/') {
+      if (val.charAt(1) === '/' || val.charAt(1) === '\\') return '';
+      if (/\/v1\/events\/batch(?:[/?#]|$)/i.test(val)) {
+        return buildEndpointUrl(fallbackEndpoint, val);
+      }
+      return buildEndpointUrl(fallbackEndpoint, val.replace(/\/+$/, '') + SDK_PATHS.eventsBatch);
+    }
+    if (!/^https?:\/\//i.test(val)) return '';
+    var qIdx = val.indexOf('?');
+    if (qIdx >= 0 && /(?:^|&)path(?:=|$|&)/.test(val.slice(qIdx + 1))) {
+      return buildEndpointUrl(val, SDK_PATHS.eventsBatch);
+    }
+    var noHash = val.split('#')[0];
+    var pathPart = noHash.split('?')[0].replace(/\/+$/, '');
+    if (/\/v1\/events\/batch$/i.test(pathPart)) {
+      return noHash;
+    }
+    return buildEndpointUrl(noHash, SDK_PATHS.eventsBatch);
+  }
+
+  function resolveEventsBatchOverride(config, sdkConfig, fallbackEndpoint) {
+    var cfg = config || {};
+    var ep = fallbackEndpoint !== undefined ? fallbackEndpoint : (cfg.endpoint || '');
+    var explicit = cfg.eventsBatchUrl || cfg.events_batch_url || cfg.eventsOrigin || cfg.events_origin || '';
+    if (explicit) {
+      var normExplicit = normalizeEventsBatchTarget(explicit, ep);
+      if (normExplicit) return normExplicit;
+    }
+    var sc = sdkConfig || cfg.sdkConfig || null;
+    if (sc && typeof sc === 'object') {
+      var epMap = sc.endpoints && typeof sc.endpoints === 'object' ? sc.endpoints : null;
+      var fromConfig = (epMap && (epMap.events_batch || epMap.eventsBatch)) || sc.events_origin || sc.eventsOrigin || '';
+      if (fromConfig) {
+        var normCfg = normalizeEventsBatchTarget(fromConfig, ep);
+        if (normCfg) return normCfg;
+      }
+    }
+    return '';
+  }
+
+  function resolveEventsBatchUrl(config, sdkConfig, fallbackEndpoint) {
+    var cfg = config || {};
+    var ep = fallbackEndpoint !== undefined ? fallbackEndpoint : (cfg.endpoint || '');
+    var override = resolveEventsBatchOverride(cfg, sdkConfig, ep);
+    if (override) return override;
+    return buildEndpointUrl(ep, SDK_PATHS.eventsBatch);
+  }
+
   function buildSandboxFrameUrl(sandboxOrigin, decision, parentOrigin) {
     if (!sandboxOrigin || !decision || !decision.trackers || !decision.trackers.impression) {
       return '';
@@ -972,7 +1023,7 @@
 
     return async function send(path, payload, method, reqOptions) {
       if (!fetchImpl) return { ok: false, error: 'fetch_unavailable' };
-      var url = path.indexOf('http') === 0 ? path : buildEndpointUrl(endpoint, path);
+      var url = /^https?:\/\//i.test(String(path || '')) ? path : buildEndpointUrl(endpoint, path);
       var httpMethod = method || (payload === undefined ? 'GET' : 'POST');
       var timeoutMs = reqOptions && typeof reqOptions.timeoutMs === 'number' && reqOptions.timeoutMs > 0
         ? reqOptions.timeoutMs
@@ -1268,7 +1319,11 @@
       var encodedEv = encodeURIComponent(String(sealedEvidence));
       if (encodedEv.length > 1800) {
         var proof = sess.clickProof && sess.clickProof.sig ? sess.clickProof : parseProofFromUrl(parsed.toString());
-        var batchUrl = endpoint ? buildEndpointUrl(endpoint, SDK_PATHS.eventsBatch) : (parsed.origin + SDK_PATHS.eventsBatch);
+        var batchUrl = resolveEventsBatchUrl(
+          Object.assign({}, cfg, o),
+          o.sdkConfig || sess.sdkConfig || cfg.sdkConfig,
+          endpoint || parsed.origin
+        );
         var evObj = {
           request_id: proof.rid || sess.requestId || '',
           event_id: eid,
@@ -2164,6 +2219,7 @@
     }
     var send = transport || createBrowserTransport(config.endpoint, { timeoutMs: config.timeoutMs, fetchImpl: config.fetchImpl });
     var session = {};
+    var resolvedSdkConfig = (config.sdkConfig && typeof config.sdkConfig === 'object') ? config.sdkConfig : null;
     var domSampleSeq = 0;
     var domSampleRateBps = typeof config.domSampleRateBps === 'number'
       ? config.domSampleRateBps
@@ -2197,6 +2253,8 @@
     async function fetchConfig() {
       var res = await send(SDK_PATHS.sdkConfig, undefined, 'GET');
       if (res && res.ok && res.data && typeof res.data === 'object') {
+        resolvedSdkConfig = res.data;
+        session.sdkConfig = res.data;
         var rBps = typeof res.data.dom_sample_rate_bps === 'number'
           ? res.data.dom_sample_rate_bps
           : (res.data.telemetry && typeof res.data.telemetry.dom_sample_rate_bps === 'number' ? res.data.telemetry.dom_sample_rate_bps : null);
@@ -2205,6 +2263,10 @@
         }
       }
       return res;
+    }
+
+    function getEventsBatchUrl() {
+      return resolveEventsBatchUrl(config, resolvedSdkConfig, config.endpoint);
     }
 
     async function requestAd(ctx) {
@@ -2260,9 +2322,16 @@
       if (res.ok && res.data && res.data.decision) {
         var d = res.data.decision;
         var trk = d.trackers || {};
+        if (!resolvedSdkConfig && (res.data.events_origin || res.data.eventsOrigin || (res.data.endpoints && (res.data.endpoints.events_batch || res.data.endpoints.eventsBatch)))) {
+          resolvedSdkConfig = {
+            events_origin: res.data.events_origin || res.data.eventsOrigin || '',
+            endpoints: res.data.endpoints || undefined,
+          };
+        }
         session = {
           requestId: d.requestId || requestId,
           decision: d,
+          sdkConfig: resolvedSdkConfig,
           probeSessionId: probe.probe_session_id || '',
           sealedEvidence: probe.sealed_evidence || '',
           impProof: parseProofFromUrl(trk.impression || ''),
@@ -2306,7 +2375,7 @@
       return Object.assign({ sampled: true, dom_sample_rate_bps: effectiveRate, diagnostics: diag }, res);
     }
 
-    async function trackBatch(items) {
+    async function trackBatch(items, trackOpts) {
       var probe = await collectProbeEvidence(config, {
         probe_session_id: session.probeSessionId,
         sealed_evidence: session.sealedEvidence,
@@ -2335,10 +2404,25 @@
         }
         return merged;
       });
+      var optsObj = trackOpts || {};
+      var batchOverride = resolveEventsBatchOverride(
+        Object.assign({}, config, optsObj),
+        optsObj.sdkConfig || resolvedSdkConfig,
+        config.endpoint
+      );
+      if (optsObj.beacon === true && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        var beaconUrl = batchOverride || buildEndpointUrl(config.endpoint, SDK_PATHS.eventsBatch);
+        var payloadStr = JSON.stringify({ events: events });
+        var beaconBody = typeof Blob === 'function' ? new Blob([payloadStr], { type: 'application/json' }) : payloadStr;
+        var sent = navigator.sendBeacon(beaconUrl, beaconBody) === true;
+        return { ok: sent, beacon: true, url: beaconUrl };
+      }
       var reqHeaders = {};
+      var brandId = config.brandId || config.brand_id || '';
+      if (brandId) reqHeaders['X-AdsOS-Brand-ID'] = brandId;
       if (probe.probe_session_id) reqHeaders['X-Adsos-Probe-Session'] = probe.probe_session_id;
       if (probe.sealed_evidence) reqHeaders['X-Adsos-Sealed-Evidence'] = probe.sealed_evidence;
-      return send(SDK_PATHS.eventsBatch, { events: events }, 'POST', { headers: reqHeaders });
+      return send(batchOverride || SDK_PATHS.eventsBatch, { events: events }, 'POST', { headers: reqHeaders });
     }
 
     async function trackImpression(extra) {
@@ -2532,6 +2616,10 @@
       setDomSampleRateBps: function (bps) {
         if (typeof bps === 'number' && !isNaN(bps)) domSampleRateBps = Math.max(0, Math.min(10000, Math.floor(bps)));
       },
+      getEventsBatchUrl: getEventsBatchUrl,
+      getSdkConfig: function () {
+        return resolvedSdkConfig;
+      },
       getSession: function () {
         return session;
       },
@@ -2548,7 +2636,14 @@
         slot = document.querySelector((config && config.slot) || '[data-adsos-zone="' + (config && config.zoneId) + '"], [data-zone="' + (config && config.zoneId) + '"]');
       }
       if (!slot) return Promise.resolve({ ok: false, error: 'slot_not_found' });
-      var sdk = createPublisherSdk(config);
+      var effectiveConfig = config;
+      if (config && !config.eventsOrigin && !config.events_origin && typeof slot.getAttribute === 'function') {
+        var attrEventsOrigin = slot.getAttribute('data-adsos-events-origin') || slot.getAttribute('data-events-origin') || '';
+        if (attrEventsOrigin) {
+          effectiveConfig = Object.assign({}, config, { eventsOrigin: attrEventsOrigin });
+        }
+      }
+      var sdk = createPublisherSdk(effectiveConfig);
       return sdk.requestAd().then(function (res) {
         var topGam = Boolean(res && res.ok && res.data && (res.data.passback_type === 'gam_passback' || res.data.passbackType === 'gam_passback' || res.data.gam_passback || res.data.gamPassback));
         var topPassback = Boolean(res && res.ok && res.data && (res.data.passback === true || res.data.passback_html || topGam));
@@ -2581,8 +2676,8 @@
           fetchImpl: config.fetchImpl,
           enableFeedback: true,
           session: sdk.getSession(),
-          config: config,
-        }, config.renderOptions || {}, { deferVerification: true });
+          config: effectiveConfig,
+        }, effectiveConfig.renderOptions || {}, { deferVerification: true });
         var node = sdk.renderAd(slot, d, renderOpts);
         slot.setAttribute('data-campaign-id', d.campaignId || '');
         observeAdRender(node, {
@@ -2664,6 +2759,7 @@
     resolveVerificationConfig: resolveVerificationConfig,
     buildFormatTemplate: buildFormatTemplate,
     buildEndpointUrl: buildEndpointUrl,
+    resolveEventsBatchUrl: resolveEventsBatchUrl,
     buildSandboxFrameUrl: buildSandboxFrameUrl,
     verifySandboxMessage: verifySandboxMessage,
     collectContextualSignals: collectContextualSignals,

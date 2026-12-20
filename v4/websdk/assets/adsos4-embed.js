@@ -64,12 +64,19 @@
       ''
     ).replace(/\/+$/, '');
     var proxyBase = String(cfg.proxyBase || cfg.proxy_base || (sc && sc.getAttribute && sc.getAttribute('data-proxy-base')) || '').replace(/\/+$/, '');
+    var eventsOrigin = String(
+      cfg.eventsOrigin ||
+      cfg.events_origin ||
+      (sc && sc.getAttribute && (sc.getAttribute('data-adsos-events-origin') || sc.getAttribute('data-events-origin'))) ||
+      ''
+    ).trim();
     var brandId = String(cfg.brandId || cfg.brand_id || (sc && sc.getAttribute && sc.getAttribute('data-brand')) || '').trim();
     var siteId = String(cfg.siteId || cfg.site_id || (sc && sc.getAttribute && sc.getAttribute('data-site')) || '').trim();
     var zoneId = String(cfg.zoneId || cfg.zone_id || (sc && sc.getAttribute && sc.getAttribute('data-zone')) || '').trim();
     var locale = String(cfg.locale || (sc && sc.getAttribute && sc.getAttribute('data-locale')) || 'auto').trim();
     return {
       displayOrigin: origin,
+      eventsOrigin: eventsOrigin,
       publisherApiOrigin: String(cfg.publisherApiOrigin || cfg.publisher_api_origin || '').replace(/\/+$/, ''),
       proxyBase: proxyBase,
       antiAdblockProxy: Boolean(cfg.antiAdblockProxy !== false && proxyBase),
@@ -113,6 +120,8 @@
       };
       var b = node.getAttribute('data-brand') || norm.brandId;
       if (b) cfg.brandId = b;
+      var evOrig = node.getAttribute('data-adsos-events-origin') || node.getAttribute('data-events-origin') || norm.eventsOrigin;
+      if (evOrig) cfg.eventsOrigin = evOrig;
       void root.AdsOS.init(cfg);
     }
     if (!initialized && norm.zoneId) {
@@ -129,6 +138,7 @@
         consent: consent
       };
       if (norm.brandId) singleCfg.brandId = norm.brandId;
+      if (norm.eventsOrigin) singleCfg.eventsOrigin = norm.eventsOrigin;
       void root.AdsOS.init(singleCfg);
     }
   }
