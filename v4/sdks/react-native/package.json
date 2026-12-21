@@ -1,19 +1,20 @@
 {
   "name": "@adsos/react-native-sdk",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "license": "MIT",
-  "description": "AdsOS 4.0 React Native host SDK",
+  "description": "AdsOS 4.1 React Native host SDK",
   "main": "src/index.ts",
   "private": true,
+  "packageManager": "pnpm@10.34.7",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "tsc --noEmit && node --experimental-strip-types --test test/client.test.ts"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0",
-    "@types/react": "^18.3.12",
-    "react": "^18.3.1",
-    "react-native": "^0.76.5",
-    "typescript": "^5.7.2"
+    "@types/node": "22.15.0",
+    "@types/react": "18.3.12",
+    "react": "18.3.1",
+    "react-native": "0.76.5",
+    "typescript": "5.7.2"
   }
 }

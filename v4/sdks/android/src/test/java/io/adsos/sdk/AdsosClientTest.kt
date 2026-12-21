@@ -321,9 +321,19 @@ class AdsosClientTest {
         // Rich-media html5/mraid creatives inject sandboxed MRAID 3.0 bridge when opted in.
         assertTrue(AdsosMraidBridge.shouldEnableMraid(html5Rich, allowRichMediaMraid = true))
         assertFalse(AdsosMraidBridge.shouldEnableMraid(html5Rich, allowRichMediaMraid = false))
-        val richDoc = AdsosMraidBridge.buildCreativeDocument(html5Rich, allowRichMediaMraid = true)
+        val richDoc = AdsosMraidBridge.buildCreativeDocument(
+            decision = html5Rich,
+            allowRichMediaMraid = true,
+            env = AdsosMraidBridge.MraidEnv(appId = "io.adsos.demo", coppa = true),
+            metrics = AdsosMraidBridge.MraidMetrics(width = 320, height = 50, defaultX = 12, defaultY = 24, screenWidth = 412, screenHeight = 915, maxWidth = 412, maxHeight = 860, appOrientation = "portrait"),
+        )
         assertTrue(richDoc.mraidEnabled)
         assertEquals(AdsosMraidBridge.MRAID_CSP, richDoc.csp)
+        assertTrue(richDoc.csp.contains("script-src 'unsafe-inline' https:"))
+        assertTrue(richDoc.csp.contains("connect-src https:"))
+        assertFalse(richDoc.csp.contains("http:"))
+        assertTrue(richDoc.html.contains("MRAID_ENV"))
+        assertTrue(richDoc.html.contains("io.adsos.demo"))
         assertTrue(richDoc.html.contains("return '3.0'"))
         assertTrue(richDoc.html.contains("getVersion"))
         assertTrue(richDoc.html.contains("getState"))
@@ -332,6 +342,17 @@ class AdsosClientTest {
         assertTrue(richDoc.html.contains("addEventListener"))
         assertTrue(richDoc.html.contains("removeEventListener"))
         assertTrue(richDoc.html.contains("useCustomClose"))
+        assertTrue(richDoc.html.contains("exposureChange"))
+        assertTrue(richDoc.html.contains("audioVolumeChange"))
+        assertTrue(richDoc.html.contains("unload:"))
+        assertTrue(richDoc.html.contains("getCurrentAppOrientation"))
+        assertTrue(richDoc.html.contains("getResizeProperties"))
+        assertTrue(richDoc.html.contains("setResizeProperties"))
+        assertTrue(richDoc.html.contains("getDefaultPosition"))
+        assertTrue(richDoc.html.contains("getOrientationProperties"))
+        assertTrue(richDoc.html.contains("setOrientationProperties"))
+        assertTrue(richDoc.html.contains("screenW = 412"))
+        assertTrue(richDoc.html.contains("maxH = 860"))
         assertTrue(richDoc.html.contains("placementType = 'inline'"))
 
         val interDoc = AdsosMraidBridge.buildCreativeDocument(mraidInterstitial, allowRichMediaMraid = true)
@@ -350,17 +371,34 @@ class AdsosClientTest {
         assertFalse(AdsosMraidBridge.isValidHttpsUrl(""))
         assertFalse(AdsosMraidBridge.isValidHttpsUrl(null))
 
-        // Banner view MRAID open/expand/close/useCustomClose callback guards.
+        // G09: Non-loopback http:// platform endpoint rejected; https:// and loopback allowed.
+        assertTrue(AdsosClient.isSecurePlatformUrl("https://ads.example.com"))
+        assertTrue(AdsosClient.isSecurePlatformUrl("http://127.0.0.1:8080"))
+        assertTrue(AdsosClient.isSecurePlatformUrl("http://localhost:8080"))
+        assertFalse(AdsosClient.isSecurePlatformUrl("http://ads.example.com"))
+        var threwInsecure = false
+        try {
+            AdsosClient("http://ads.example.com")
+        } catch (_: IllegalArgumentException) {
+            threwInsecure = true
+        }
+        assertTrue(threwInsecure)
+
+        // Banner view MRAID 3.0 resize/unload/orientation callbacks.
         val app = RuntimeEnvironment.getApplication()
         val banner = AdsosBannerView(app)
         banner.configure("https://ads.example.com")
         val opened = mutableListOf<String>()
         val states = mutableListOf<String>()
         var expandedUrl: String? = null
+        var resizedProps: AdsosMraidBridge.ResizeProperties? = null
+        var unloadedCount = 0
         var closedCount = 0
         banner.onOpenLanding = { opened.add(it) }
         banner.onMraidStateChange = { states.add(it) }
         banner.onMraidExpand = { expandedUrl = it }
+        banner.onMraidResize = { resizedProps = it }
+        banner.onMraidUnload = { unloadedCount++ }
         banner.onClose = { closedCount++ }
 
         assertFalse(banner.handleMraidOpenUrl("http://insecure.example/x"))
@@ -368,6 +406,16 @@ class AdsosClientTest {
         assertTrue(opened.isEmpty())
         assertTrue(banner.handleMraidOpenUrl("https://secure.example/landing?k=1"))
         assertEquals(listOf("https://secure.example/landing?k=1"), opened)
+
+        assertTrue(banner.handleMraidResize(300, 250, 10, 20, true))
+        assertEquals("resized", banner.mraidState)
+        assertEquals(300, resizedProps?.width)
+        banner.handleMraidClose() // resized -> default
+        assertEquals("default", banner.mraidState)
+
+        banner.handleMraidOrientationProperties(false, "landscape")
+        assertFalse(banner.mraidOrientationProperties.allowOrientationChange)
+        assertEquals("landscape", banner.mraidOrientationProperties.forceOrientation)
 
         assertFalse(banner.handleMraidExpand("http://bad.example/exp"))
         assertTrue(banner.handleMraidExpand("https://secure.example/expanded"))
@@ -378,10 +426,11 @@ class AdsosClientTest {
         banner.handleMraidClose() // collapses expanded -> default
         assertEquals("default", banner.mraidState)
         assertEquals(0, closedCount)
-        banner.handleMraidClose() // default -> hidden + onClose
+        banner.handleMraidUnload() // unload -> hidden + onMraidUnload + onClose
         assertEquals("hidden", banner.mraidState)
+        assertEquals(1, unloadedCount)
         assertEquals(1, closedCount)
-        assertTrue(states.containsAll(listOf("expanded", "default", "hidden")))
+        assertTrue(states.containsAll(listOf("resized", "expanded", "default", "hidden")))
         banner.onDestroy()
     }
 }

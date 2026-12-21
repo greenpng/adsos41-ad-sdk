@@ -24,7 +24,11 @@ Component({
     siteId: { type: String, value: '' },
     zoneId: { type: String, value: '' },
     publisherId: { type: String, value: '' },
-    locale: { type: String, value: 'zh-CN' }
+    locale: { type: String, value: 'zh-CN' },
+    consent: {
+      type: Object,
+      value: { region: 'PIPL', piplConsent: false, piplCrossBorderConsent: false }
+    }
   },
   data: {
     visible: true,
@@ -35,6 +39,7 @@ Component({
     feedbackSubmitted: false,
     showFeedbackSheet: false,
     visibleRatioBps: 0,
+    localConsentOverride: null,
     adLabel: COMPLIANCE_I18N_LABELS['zh-CN'].adLabel,
     whyThisAdLabel: COMPLIANCE_I18N_LABELS['zh-CN'].whyThisAd,
     doNotSellLabel: COMPLIANCE_I18N_LABELS['zh-CN'].doNotSell,
@@ -54,6 +59,12 @@ Component({
     buildCfg() {
       return { endpoint: this.data.endpoint, eventsOrigin: this.data.eventsOrigin, brandId: this.data.brandId };
     },
+    resolveConsent() {
+      const defaults = { region: 'PIPL', piplConsent: false, piplCrossBorderConsent: false };
+      const propConsent = (this.data && this.data.consent && typeof this.data.consent === 'object') ? this.data.consent : {};
+      const override = (this.data && this.data.localConsentOverride && typeof this.data.localConsentOverride === 'object') ? this.data.localConsentOverride : {};
+      return Object.assign({}, defaults, propConsent, override);
+    },
     async loadAd() {
       if (!this.data.endpoint || !this.data.zoneId) return;
       this._renderedAtMs = 0;
@@ -64,7 +75,7 @@ Component({
         siteId: this.data.siteId,
         zoneId: this.data.zoneId,
         publisherId: this.data.publisherId,
-        consent: { region: 'PIPL', piplConsent: true, piplCrossBorderConsent: false }
+        consent: this.resolveConsent()
       });
       if (res.passback) {
         this.setData({ decision: null, passbackHtml: res.passbackHtml || '' });
@@ -191,7 +202,13 @@ Component({
       }
     },
     onDoNotSell() {
-      if (this.data.decision) this.triggerEvent('donotsell', { decision: this.data.decision });
+      const nextConsent = Object.assign({}, this.resolveConsent(), {
+        doNotSell: true,
+        piplConsent: false,
+        piplCrossBorderConsent: false
+      });
+      this.setData({ localConsentOverride: nextConsent, consent: nextConsent });
+      if (this.data.decision) this.triggerEvent('donotsell', { decision: this.data.decision, consent: nextConsent });
     },
     onOpenFeedback() {
       if (typeof tt !== 'undefined' && typeof tt.showActionSheet === 'function') {

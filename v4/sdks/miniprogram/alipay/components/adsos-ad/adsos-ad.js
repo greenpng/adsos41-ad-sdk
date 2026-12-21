@@ -24,7 +24,8 @@ Component({
     siteId: '',
     zoneId: '',
     publisherId: '',
-    locale: 'zh-CN'
+    locale: 'zh-CN',
+    consent: { region: 'PIPL', piplConsent: false, piplCrossBorderConsent: false }
   },
   data: {
     visible: true,
@@ -35,6 +36,7 @@ Component({
     feedbackSubmitted: false,
     showFeedbackSheet: false,
     visibleRatioBps: 0,
+    localConsentOverride: null,
     adLabel: COMPLIANCE_I18N_LABELS['zh-CN'].adLabel,
     whyThisAdLabel: COMPLIANCE_I18N_LABELS['zh-CN'].whyThisAd,
     doNotSellLabel: COMPLIANCE_I18N_LABELS['zh-CN'].doNotSell,
@@ -54,6 +56,12 @@ Component({
     buildCfg() {
       return { endpoint: this.props.endpoint, eventsOrigin: this.props.eventsOrigin, brandId: this.props.brandId };
     },
+    resolveConsent() {
+      const defaults = { region: 'PIPL', piplConsent: false, piplCrossBorderConsent: false };
+      const propConsent = (this.props && this.props.consent && typeof this.props.consent === 'object') ? this.props.consent : {};
+      const override = (this.data && this.data.localConsentOverride && typeof this.data.localConsentOverride === 'object') ? this.data.localConsentOverride : {};
+      return Object.assign({}, defaults, propConsent, override);
+    },
     async loadAd() {
       if (!this.props.endpoint || !this.props.zoneId) return;
       this._renderedAtMs = 0;
@@ -64,7 +72,7 @@ Component({
         siteId: this.props.siteId,
         zoneId: this.props.zoneId,
         publisherId: this.props.publisherId,
-        consent: { region: 'PIPL', piplConsent: true, piplCrossBorderConsent: false }
+        consent: this.resolveConsent()
       });
       if (res.passback) {
         this.setData({ decision: null, passbackHtml: res.passbackHtml || '' });
@@ -191,8 +199,14 @@ Component({
       }
     },
     onDoNotSell() {
+      const nextConsent = Object.assign({}, this.resolveConsent(), {
+        doNotSell: true,
+        piplConsent: false,
+        piplCrossBorderConsent: false
+      });
+      this.setData({ localConsentOverride: nextConsent });
       if (this.data.decision && typeof this.props.onDoNotSell === 'function') {
-        this.props.onDoNotSell(this.data.decision);
+        this.props.onDoNotSell(this.data.decision, nextConsent);
       }
     },
     onOpenFeedback() {

@@ -18,14 +18,29 @@
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function () {
   'use strict';
 
+  function isSecurePlatformEndpoint(ep) {
+    if (typeof ep !== 'string') return false;
+    var s = ep.trim();
+    if (s.indexOf('https://') === 0) return true;
+    if (s.indexOf('http://') === 0) {
+      try {
+        var u = new URL(s);
+        var host = String(u.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+        return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
   function isBidRequestValid(bid) {
     var p = bid && bid.params;
     var siteId = p && (p.siteId || p.site_id);
     var zoneId = p && (p.zoneId || p.zone_id);
     return Boolean(
       p &&
-        typeof p.endpoint === 'string' &&
-        (p.endpoint.indexOf('https://') === 0 || p.endpoint.indexOf('http://') === 0) &&
+        isSecurePlatformEndpoint(p.endpoint) &&
         typeof siteId === 'string' &&
         siteId !== '' &&
         typeof zoneId === 'string' &&

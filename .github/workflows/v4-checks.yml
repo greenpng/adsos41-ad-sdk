@@ -80,7 +80,7 @@ jobs:
         run: |
           PW_DIR="$RUNNER_TEMP/pw-runner"
           mkdir -p "$PW_DIR"
-          npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright
+          npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright@1.52.0
           for B in ${{ matrix.browsers }}; do
             "$PW_DIR/node_modules/.bin/playwright" install "$B"
           done
@@ -214,7 +214,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - run: pnpm install --no-frozen-lockfile --ignore-scripts
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run test
 
   uni-app:
@@ -303,7 +303,7 @@ jobs:
         run: |
           PW_DIR="$RUNNER_TEMP/pw-runner"
           mkdir -p "$PW_DIR"
-          npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright
+          npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright@1.52.0
           "$PW_DIR/node_modules/.bin/playwright" install "${{ matrix.browser }}"
       - name: Run Live Cluster cross-origin real-browser E2E (${{ matrix.os }} / ${{ matrix.browser }})
         shell: bash

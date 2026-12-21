@@ -4,13 +4,128 @@ import Foundation
 /// Static banner/image/HTML/text creatives remain strictly scriptless (`allowsContentJavaScript = false`, no-script CSP).
 public enum AdsosMraidBridge {
     public static let version = "3.0"
+    public static let sdkName = "AdsOS-iOS"
+    public static let sdkVersion = "4.1.0"
     public static let staticCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'"
-    public static let mraidCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:; media-src https:; base-uri 'none'; form-action 'none'"
+    // IR-15: Blocks http:/unsafe schemes while permitting https: creative scripts, styles, images, media, and connect beacons.
+    public static let mraidCSP = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src https: data:; media-src https:; connect-src https:; font-src https: data:; base-uri 'none'; form-action 'none'"
+
+    public struct MraidEnv {
+        public let version: String
+        public let sdk: String
+        public let sdkVersion: String
+        public let appId: String
+        public let ifa: String
+        public let limitAdTracking: Bool
+        public let coppa: Bool
+
+        public init(
+            version: String = AdsosMraidBridge.version,
+            sdk: String = AdsosMraidBridge.sdkName,
+            sdkVersion: String = AdsosMraidBridge.sdkVersion,
+            appId: String = "",
+            ifa: String = "",
+            limitAdTracking: Bool = true,
+            coppa: Bool = false
+        ) {
+            self.version = version
+            self.sdk = sdk
+            self.sdkVersion = sdkVersion
+            self.appId = appId
+            self.ifa = ifa
+            self.limitAdTracking = limitAdTracking
+            self.coppa = coppa
+        }
+    }
+
+    public struct MraidMetrics {
+        public let width: Int
+        public let height: Int
+        public let defaultX: Int
+        public let defaultY: Int
+        public let screenWidth: Int
+        public let screenHeight: Int
+        public let maxWidth: Int
+        public let maxHeight: Int
+        public let appOrientation: String
+        public let orientationLocked: Bool
+        public let audioVolumePercentage: Double?
+
+        public init(
+            width: Int = 320,
+            height: Int = 50,
+            defaultX: Int = 0,
+            defaultY: Int = 0,
+            screenWidth: Int = 390,
+            screenHeight: Int = 844,
+            maxWidth: Int = 390,
+            maxHeight: Int = 844,
+            appOrientation: String = "portrait",
+            orientationLocked: Bool = false,
+            audioVolumePercentage: Double? = nil
+        ) {
+            self.width = width
+            self.height = height
+            self.defaultX = defaultX
+            self.defaultY = defaultY
+            self.screenWidth = screenWidth
+            self.screenHeight = screenHeight
+            self.maxWidth = maxWidth
+            self.maxHeight = maxHeight
+            self.appOrientation = appOrientation
+            self.orientationLocked = orientationLocked
+            self.audioVolumePercentage = audioVolumePercentage
+        }
+    }
+
+    public struct ResizeProperties: Equatable {
+        public let width: Int
+        public let height: Int
+        public let offsetX: Int
+        public let offsetY: Int
+        public let allowOffscreen: Bool
+
+        public init(width: Int, height: Int, offsetX: Int = 0, offsetY: Int = 0, allowOffscreen: Bool = true) {
+            self.width = width
+            self.height = height
+            self.offsetX = offsetX
+            self.offsetY = offsetY
+            self.allowOffscreen = allowOffscreen
+        }
+    }
+
+    public struct OrientationProperties: Equatable {
+        public let allowOrientationChange: Bool
+        public let forceOrientation: String
+
+        public init(allowOrientationChange: Bool = true, forceOrientation: String = "none") {
+            self.allowOrientationChange = allowOrientationChange
+            self.forceOrientation = forceOrientation
+        }
+    }
 
     public struct CreativeDocument {
         public let html: String
         public let mraidEnabled: Bool
         public let csp: String
+    }
+
+    private static func jsQuote(_ raw: String) -> String {
+        var out = "'"
+        for ch in raw {
+            switch ch {
+            case "\\": out += "\\\\"
+            case "'": out += "\\'"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "<": out += "\\u003c"
+            case ">": out += "\\u003e"
+            case "&": out += "\\u0026"
+            default: out.append(ch)
+            }
+        }
+        out += "'"
+        return out
     }
 
     public static func isRichMediaKind(_ kind: String?) -> Bool {
@@ -52,25 +167,86 @@ public enum AdsosMraidBridge {
         placementType: String,
         width: Int = 320,
         height: Int = 50,
-        initiallyViewable: Bool = false
+        initiallyViewable: Bool = false,
+        env: MraidEnv = MraidEnv(),
+        metrics: MraidMetrics? = nil
     ) -> String {
         let safePlacement = (placementType == "interstitial") ? "interstitial" : "inline"
-        let safeW = max(0, width)
-        let safeH = max(0, height)
+        let safeW = max(0, metrics?.width ?? width)
+        let safeH = max(0, metrics?.height ?? height)
+        let defX = max(0, metrics?.defaultX ?? 0)
+        let defY = max(0, metrics?.defaultY ?? 0)
+        let screenW = max(safeW, metrics?.screenWidth ?? max(390, safeW))
+        let screenH = max(safeH, metrics?.screenHeight ?? max(844, safeH))
+        let maxW = max(safeW, metrics?.maxWidth ?? screenW)
+        let maxH = max(safeH, metrics?.maxHeight ?? screenH)
+        let orientRaw = (metrics?.appOrientation ?? (screenW > screenH ? "landscape" : "portrait")).lowercased()
+        let safeOrient = (orientRaw == "landscape" || orientRaw == "portrait" || orientRaw == "none") ? orientRaw : "portrait"
+        let initLocked = (metrics?.orientationLocked ?? false) ? "true" : "false"
         let initVis = initiallyViewable ? "true" : "false"
+        let initVol: String = metrics?.audioVolumePercentage.map { String(format: "%.1f", max(0.0, min(100.0, $0))) } ?? "null"
         return """
         (function(){
           'use strict';
+          if (!window.MRAID_ENV) {
+            Object.defineProperty(window, 'MRAID_ENV', {
+              value: Object.freeze({
+                version: \(jsQuote(env.version)),
+                sdk: \(jsQuote(env.sdk)),
+                sdkVersion: \(jsQuote(env.sdkVersion)),
+                appId: \(jsQuote(env.appId)),
+                ifa: \(jsQuote(env.ifa)),
+                limitAdTracking: \(env.limitAdTracking ? "true" : "false"),
+                coppa: \(env.coppa ? "true" : "false")
+              }),
+              writable: false,
+              configurable: false
+            });
+          }
           if (window.mraid) return;
-          var VALID_EVENTS = { ready: true, viewableChange: true, stateChange: true, sizeChange: true, error: true };
+          var VALID_EVENTS = {
+            ready: true,
+            viewableChange: true,
+            exposureChange: true,
+            audioVolumeChange: true,
+            stateChange: true,
+            sizeChange: true,
+            error: true
+          };
           var state = 'loading';
           var placementType = '\(safePlacement)';
           var viewable = \(initVis);
           var customClose = false;
-          var curW = \(safeW);
-          var curH = \(safeH);
-          var expandProps = { width: curW, height: curH, useCustomClose: false, isModal: true };
-          var listeners = { ready: [], viewableChange: [], stateChange: [], sizeChange: [], error: [] };
+          var defaultX = \(defX);
+          var defaultY = \(defY);
+          var defaultW = \(safeW);
+          var defaultH = \(safeH);
+          var curX = defaultX;
+          var curY = defaultY;
+          var curW = defaultW;
+          var curH = defaultH;
+          var screenW = \(screenW);
+          var screenH = \(screenH);
+          var maxW = \(maxW);
+          var maxH = \(maxH);
+          var appOrientation = '\(safeOrient)';
+          var appOrientationLocked = \(initLocked);
+          var lastExposedPct = viewable ? 100.0 : 0.0;
+          var lastVisibleRect = viewable ? { x: curX, y: curY, width: curW, height: curH } : null;
+          var lastAudioVol = \(initVol);
+          var expandProps = { width: maxW, height: maxH, useCustomClose: false, isModal: true };
+          var resizeProps = { width: 0, height: 0, offsetX: 0, offsetY: 0, customClosePosition: 'top-right', allowOffscreen: true };
+          var resizePropsSet = false;
+          var orientationProps = { allowOrientationChange: true, forceOrientation: 'none' };
+          var listeners = {
+            ready: [],
+            viewableChange: [],
+            exposureChange: [],
+            audioVolumeChange: [],
+            stateChange: [],
+            sizeChange: [],
+            error: []
+          };
 
           function emit(ev) {
             var list = listeners[ev];
@@ -113,6 +289,10 @@ public enum AdsosMraidBridge {
               if (list.indexOf(listener) === -1) list.push(listener);
               if (event === 'ready' && state !== 'loading') {
                 try { listener(); } catch (_) {}
+              } else if (event === 'exposureChange' && state !== 'loading') {
+                try { listener(lastExposedPct, lastVisibleRect, null); } catch (_) {}
+              } else if (event === 'audioVolumeChange' && state !== 'loading') {
+                try { listener(lastAudioVol); } catch (_) {}
               }
             },
             removeEventListener: function(event, listener) {
@@ -132,13 +312,27 @@ public enum AdsosMraidBridge {
               return true;
             },
             close: function() {
-              var next = state === 'expanded' ? 'default' : (state === 'default' ? 'hidden' : state);
+              var next = (state === 'expanded' || state === 'resized') ? 'default' : (state === 'default' ? 'hidden' : state);
               if (next !== state) {
                 state = next;
+                if (state === 'default') {
+                  curX = defaultX;
+                  curY = defaultY;
+                  curW = defaultW;
+                  curH = defaultH;
+                }
                 emit('stateChange', state);
                 if (state === 'default') emit('sizeChange', curW, curH);
               }
               postNative({ action: 'close' });
+            },
+            unload: function() {
+              if (state !== 'hidden') {
+                state = 'hidden';
+                emit('stateChange', state);
+              }
+              postNative({ action: 'unload' });
+              return true;
             },
             expand: function(url) {
               if (url !== undefined && url !== null && String(url).trim() !== '') {
@@ -147,14 +341,52 @@ public enum AdsosMraidBridge {
                   return false;
                 }
               }
-              if (state !== 'default') {
-                emit('error', 'MRAID expand only allowed from default state', 'expand');
+              if (state !== 'default' && state !== 'resized') {
+                emit('error', 'MRAID expand only allowed from default or resized state', 'expand');
                 return false;
               }
               state = 'expanded';
+              curX = 0;
+              curY = 0;
+              curW = expandProps.width || maxW;
+              curH = expandProps.height || maxH;
               emit('stateChange', state);
-              emit('sizeChange', expandProps.width || curW, expandProps.height || curH);
+              emit('sizeChange', curW, curH);
               postNative({ action: 'expand', url: url ? String(url).trim() : '' });
+              return true;
+            },
+            resize: function() {
+              if (placementType === 'interstitial') {
+                emit('error', 'MRAID resize not allowed for interstitial placement', 'resize');
+                return false;
+              }
+              if (state !== 'default' && state !== 'resized') {
+                emit('error', 'MRAID resize only allowed from default or resized state', 'resize');
+                return false;
+              }
+              if (!resizePropsSet || resizeProps.width <= 0 || resizeProps.height <= 0) {
+                emit('error', 'MRAID resizeProperties must be set with positive width and height before resize()', 'resize');
+                return false;
+              }
+              if (!resizeProps.allowOffscreen && (resizeProps.width > maxW || resizeProps.height > maxH)) {
+                emit('error', 'MRAID resize exceeds maxSize with allowOffscreen=false', 'resize');
+                return false;
+              }
+              state = 'resized';
+              curX = defaultX + resizeProps.offsetX;
+              curY = defaultY + resizeProps.offsetY;
+              curW = resizeProps.width;
+              curH = resizeProps.height;
+              emit('stateChange', state);
+              emit('sizeChange', curW, curH);
+              postNative({
+                action: 'resize',
+                width: curW,
+                height: curH,
+                offsetX: resizeProps.offsetX,
+                offsetY: resizeProps.offsetY,
+                allowOffscreen: Boolean(resizeProps.allowOffscreen)
+              });
               return true;
             },
             useCustomClose: function(flag) {
@@ -174,9 +406,73 @@ public enum AdsosMraidBridge {
                 expandProps.useCustomClose = customClose;
               }
             },
-            getCurrentPosition: function() { return { x: 0, y: 0, width: curW, height: curH }; },
-            getMaxSize: function() { return { width: curW, height: curH }; },
-            getScreenSize: function() { return { width: curW, height: curH }; },
+            getResizeProperties: function() {
+              return {
+                width: resizeProps.width,
+                height: resizeProps.height,
+                offsetX: resizeProps.offsetX,
+                offsetY: resizeProps.offsetY,
+                customClosePosition: resizeProps.customClosePosition,
+                allowOffscreen: resizeProps.allowOffscreen
+              };
+            },
+            setResizeProperties: function(props) {
+              if (!props || typeof props !== 'object') {
+                emit('error', 'Invalid resizeProperties', 'setResizeProperties');
+                return false;
+              }
+              var w = Number(props.width);
+              var h = Number(props.height);
+              var ox = Number(props.offsetX || 0);
+              var oy = Number(props.offsetY || 0);
+              if (!isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) {
+                emit('error', 'resizeProperties requires positive width and height', 'setResizeProperties');
+                return false;
+              }
+              resizeProps.width = Math.floor(w);
+              resizeProps.height = Math.floor(h);
+              resizeProps.offsetX = isFinite(ox) ? Math.floor(ox) : 0;
+              resizeProps.offsetY = isFinite(oy) ? Math.floor(oy) : 0;
+              if (typeof props.customClosePosition === 'string' && props.customClosePosition) {
+                resizeProps.customClosePosition = props.customClosePosition;
+              }
+              if (typeof props.allowOffscreen === 'boolean') {
+                resizeProps.allowOffscreen = props.allowOffscreen;
+              }
+              resizePropsSet = true;
+              return true;
+            },
+            getOrientationProperties: function() {
+              return {
+                allowOrientationChange: orientationProps.allowOrientationChange,
+                forceOrientation: orientationProps.forceOrientation
+              };
+            },
+            setOrientationProperties: function(props) {
+              if (!props || typeof props !== 'object') return;
+              if (typeof props.allowOrientationChange === 'boolean') {
+                orientationProps.allowOrientationChange = props.allowOrientationChange;
+              }
+              if (props.forceOrientation === 'portrait' || props.forceOrientation === 'landscape' || props.forceOrientation === 'none') {
+                orientationProps.forceOrientation = props.forceOrientation;
+              }
+              postNative({
+                action: 'setOrientationProperties',
+                allowOrientationChange: orientationProps.allowOrientationChange,
+                forceOrientation: orientationProps.forceOrientation
+              });
+            },
+            getCurrentAppOrientation: function() {
+              return {
+                orientation: appOrientation,
+                locked: Boolean(appOrientationLocked || orientationProps.allowOrientationChange === false)
+              };
+            },
+            getCurrentPosition: function() { return { x: curX, y: curY, width: curW, height: curH }; },
+            getDefaultPosition: function() { return { x: defaultX, y: defaultY, width: defaultW, height: defaultH }; },
+            getMaxSize: function() { return { width: maxW, height: maxH }; },
+            getScreenSize: function() { return { width: screenW, height: screenH }; },
+            getLocation: function() { return -1; },
             supports: function(feature) { return feature === 'inlineVideo'; }
           };
 
@@ -196,8 +492,51 @@ public enum AdsosMraidBridge {
                 emit('viewableChange', viewable);
               }
             },
+            setExposure: function(exposedPct, visibleRect, occlusionRects) {
+              var pct = Math.max(0, Math.min(100, Number(exposedPct) || 0));
+              var rect = (pct > 0 && visibleRect && typeof visibleRect === 'object') ? {
+                x: Math.floor(Number(visibleRect.x) || 0),
+                y: Math.floor(Number(visibleRect.y) || 0),
+                width: Math.max(0, Math.floor(Number(visibleRect.width) || 0)),
+                height: Math.max(0, Math.floor(Number(visibleRect.height) || 0))
+              } : null;
+              var occ = Array.isArray(occlusionRects) && occlusionRects.length ? occlusionRects : null;
+              var changed = pct !== lastExposedPct || JSON.stringify(rect) !== JSON.stringify(lastVisibleRect);
+              lastExposedPct = pct;
+              lastVisibleRect = rect;
+              if (changed) {
+                emit('exposureChange', lastExposedPct, lastVisibleRect, occ);
+              }
+              var nv = pct >= 50;
+              if (nv !== viewable) {
+                viewable = nv;
+                emit('viewableChange', viewable);
+              }
+            },
+            setAudioVolume: function(volPct) {
+              var nv = (volPct === null || volPct === undefined) ? null : Math.max(0, Math.min(100, Number(volPct) || 0));
+              if (nv !== lastAudioVol) {
+                lastAudioVol = nv;
+                emit('audioVolumeChange', lastAudioVol);
+              }
+            },
+            setMetrics: function(m) {
+              if (!m || typeof m !== 'object') return;
+              if (typeof m.screenWidth === 'number' && m.screenWidth > 0) screenW = Math.floor(m.screenWidth);
+              if (typeof m.screenHeight === 'number' && m.screenHeight > 0) screenH = Math.floor(m.screenHeight);
+              if (typeof m.maxWidth === 'number' && m.maxWidth > 0) maxW = Math.floor(m.maxWidth);
+              if (typeof m.maxHeight === 'number' && m.maxHeight > 0) maxH = Math.floor(m.maxHeight);
+              if (typeof m.defaultX === 'number') defaultX = Math.floor(m.defaultX);
+              if (typeof m.defaultY === 'number') defaultY = Math.floor(m.defaultY);
+              if (typeof m.defaultWidth === 'number' && m.defaultWidth > 0) defaultW = Math.floor(m.defaultWidth);
+              if (typeof m.defaultHeight === 'number' && m.defaultHeight > 0) defaultH = Math.floor(m.defaultHeight);
+              if (m.orientation === 'portrait' || m.orientation === 'landscape' || m.orientation === 'none') {
+                appOrientation = m.orientation;
+              }
+              if (typeof m.locked === 'boolean') appOrientationLocked = m.locked;
+            },
             setState: function(next) {
-              if ((next === 'loading' || next === 'default' || next === 'expanded' || next === 'hidden') && next !== state) {
+              if ((next === 'loading' || next === 'default' || next === 'expanded' || next === 'resized' || next === 'hidden') && next !== state) {
                 state = next;
                 emit('stateChange', state);
               }
@@ -225,13 +564,15 @@ public enum AdsosMraidBridge {
         _ decision: AdsosClient.Decision,
         allowRichMediaMraid: Bool,
         width: Int = 320,
-        height: Int = 50
+        height: Int = 50,
+        env: MraidEnv = MraidEnv(),
+        metrics: MraidMetrics? = nil
     ) -> CreativeDocument {
         let mraidEnabled = shouldEnableMraid(decision, allowRichMediaMraid: allowRichMediaMraid)
         let csp = mraidEnabled ? mraidCSP : staticCSP
         let bodyHtml = decision.html ?? (decision.imageUrl.map { "<img src=\"\($0)\" style=\"width:100%;height:100%;object-fit:contain;display:block\"/>" } ?? "")
         let bridgeTag = mraidEnabled
-            ? "<script>\(buildBridgeScript(placementType: resolvePlacementType(decision), width: width, height: height))</script>"
+            ? "<script>\(buildBridgeScript(placementType: resolvePlacementType(decision), width: width, height: height, env: env, metrics: metrics))</script>"
             : ""
         let doc = """
         <!DOCTYPE html><html><head><meta charset="utf-8">
@@ -287,7 +628,10 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     public private(set) var mraidEnabledForActiveCreative: Bool = false
     public private(set) var mraidState: String = "loading"
     public private(set) var useCustomClose: Bool = false
+    public private(set) var mraidResizeProperties: AdsosMraidBridge.ResizeProperties?
+    public private(set) var mraidOrientationProperties: AdsosMraidBridge.OrientationProperties = AdsosMraidBridge.OrientationProperties()
     private var lastMraidViewable: Bool?
+    private var lastMraidExposedPct: Double?
     private var viewabilityTimer: Timer?
     private var observers: [NSObjectProtocol] = []
     private let complianceBar = UIStackView()
@@ -309,6 +653,9 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     public var onReportFeedback: ((AdsosClient.Decision, String, String) -> Void)?
     public var onClose: (() -> Void)?
     public var onMraidExpand: ((URL?) -> Void)?
+    public var onMraidResize: ((AdsosMraidBridge.ResizeProperties) -> Void)?
+    public var onMraidUnload: (() -> Void)?
+    public var onMraidOrientationChange: ((AdsosMraidBridge.OrientationProperties) -> Void)?
     public var onMraidStateChange: ((String) -> Void)?
 
     public init(client: AdsosClient, frame: CGRect = .zero) {
@@ -575,7 +922,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             onMraidExpand?(expandURL)
             return true
         case "close":
-            if mraidState == "expanded" {
+            if mraidState == "expanded" || mraidState == "resized" {
                 mraidState = "default"
                 onMraidStateChange?(mraidState)
                 return true
@@ -584,12 +931,85 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             onMraidStateChange?(mraidState)
             handleCloseTap()
             return true
+        case "unload":
+            mraidState = "hidden"
+            onMraidStateChange?(mraidState)
+            viewabilityTimer?.invalidate()
+            viewabilityTimer = nil
+            isHidden = true
+            webView.loadHTMLString("", baseURL: nil)
+            if let decision = activeDecision, !rendered, !renderFailed, !passbackActive {
+                Task { [client] in
+                    _ = try? await client.releaseOnNoRender(decision, reason: "mraid_unload")
+                }
+            }
+            onMraidUnload?()
+            onClose?()
+            return true
+        case "resize":
+            guard let rw = body["width"] as? Int, let rh = body["height"] as? Int, rw > 0, rh > 0 else {
+                return false
+            }
+            let ox = (body["offsetX"] as? Int) ?? 0
+            let oy = (body["offsetY"] as? Int) ?? 0
+            let allowOff = (body["allowOffscreen"] as? Bool) ?? true
+            let props = AdsosMraidBridge.ResizeProperties(width: rw, height: rh, offsetX: ox, offsetY: oy, allowOffscreen: allowOff)
+            mraidResizeProperties = props
+            mraidState = "resized"
+            onMraidStateChange?(mraidState)
+            onMraidResize?(props)
+            return true
+        case "setOrientationProperties":
+            let allowChange = (body["allowOrientationChange"] as? Bool) ?? true
+            let rawForce = (body["forceOrientation"] as? String ?? "none").lowercased()
+            let safeForce = (rawForce == "portrait" || rawForce == "landscape" || rawForce == "none") ? rawForce : "none"
+            let props = AdsosMraidBridge.OrientationProperties(allowOrientationChange: allowChange, forceOrientation: safeForce)
+            mraidOrientationProperties = props
+            onMraidOrientationChange?(props)
+            return true
         case "useCustomClose":
             useCustomClose = (body["useCustom"] as? Bool) ?? false
             return true
         default:
             return false
         }
+    }
+
+    public func notifyAudioVolumeChange(_ volumePercentage: Double?) {
+        guard mraidEnabledForActiveCreative else { return }
+        let jsArg = volumePercentage.map { String(format: "%.1f", max(0.0, min(100.0, $0))) } ?? "null"
+        webView.evaluateJavaScript("window.__adsosMraidHost && window.__adsosMraidHost.setAudioVolume(\(jsArg));", completionHandler: nil)
+    }
+
+    private func buildMraidMetrics() -> AdsosMraidBridge.MraidMetrics {
+        let screenBounds = UIScreen.main.bounds
+        let winBounds = window?.bounds ?? screenBounds
+        let w = Int(bounds.width > 0 ? bounds.width : 320)
+        let h = Int(bounds.height > 0 ? bounds.height : 50)
+        let inWin = window != nil ? convert(bounds, to: window) : frame
+        let orient = screenBounds.width > screenBounds.height ? "landscape" : "portrait"
+        return AdsosMraidBridge.MraidMetrics(
+            width: w,
+            height: h,
+            defaultX: max(0, Int(inWin.origin.x.rounded())),
+            defaultY: max(0, Int(inWin.origin.y.rounded())),
+            screenWidth: max(w, Int(screenBounds.width.rounded())),
+            screenHeight: max(h, Int(screenBounds.height.rounded())),
+            maxWidth: max(w, Int(winBounds.width.rounded())),
+            maxHeight: max(h, Int(winBounds.height.rounded())),
+            appOrientation: orient,
+            orientationLocked: !mraidOrientationProperties.allowOrientationChange,
+            audioVolumePercentage: nil
+        )
+    }
+
+    private func buildMraidEnv() -> AdsosMraidBridge.MraidEnv {
+        return AdsosMraidBridge.MraidEnv(
+            appId: Bundle.main.bundleIdentifier ?? "",
+            ifa: "",
+            limitAdTracking: true,
+            coppa: activeInput?.consent.coppaChildDirected ?? false
+        )
     }
 
     private func renderPassbackHTML(_ html: String) {
@@ -606,12 +1026,20 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
 
     private func renderDecision(_ decision: AdsosClient.Decision) {
         applyComplianceUI(decision)
-        let w = Int(bounds.width > 0 ? bounds.width : 320)
-        let h = Int(bounds.height > 0 ? bounds.height : 50)
-        let doc = AdsosMraidBridge.buildCreativeDocument(decision, allowRichMediaMraid: allowRichMediaMraid, width: w, height: h)
+        let metrics = buildMraidMetrics()
+        let doc = AdsosMraidBridge.buildCreativeDocument(
+            decision,
+            allowRichMediaMraid: allowRichMediaMraid,
+            width: metrics.width,
+            height: metrics.height,
+            env: buildMraidEnv(),
+            metrics: metrics
+        )
         mraidEnabledForActiveCreative = doc.mraidEnabled
         lastMraidViewable = nil
+        lastMraidExposedPct = nil
         useCustomClose = false
+        mraidResizeProperties = nil
         mraidState = doc.mraidEnabled ? "loading" : "default"
         webView.loadHTMLString(doc.html, baseURL: nil)
     }
@@ -703,12 +1131,24 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             }
             let now = Date()
             let visibleNow = self.foreground && ratioBps >= 5000
-            if self.mraidEnabledForActiveCreative, self.lastMraidViewable != visibleNow {
-                self.lastMraidViewable = visibleNow
-                self.webView.evaluateJavaScript(
-                    "window.__adsosMraidHost && window.__adsosMraidHost.setViewable(\(visibleNow ? "true" : "false"));",
-                    completionHandler: nil
-                )
+            if self.mraidEnabledForActiveCreative {
+                let exposedPct = self.foreground ? Double(ratioBps) / 100.0 : 0.0
+                if self.lastMraidExposedPct != exposedPct || self.lastMraidViewable != visibleNow {
+                    self.lastMraidExposedPct = exposedPct
+                    self.lastMraidViewable = visibleNow
+                    var visRectJs = "null"
+                    if exposedPct > 0, let win = self.window {
+                        let clipped = self.convert(self.bounds, to: win).intersection(win.bounds)
+                        if !clipped.isNull {
+                            visRectJs = "{x:\(Int(clipped.origin.x.rounded())),y:\(Int(clipped.origin.y.rounded())),width:\(Int(clipped.width.rounded())),height:\(Int(clipped.height.rounded()))}"
+                        }
+                    }
+                    let pctStr = String(format: "%.2f", exposedPct)
+                    self.webView.evaluateJavaScript(
+                        "window.__adsosMraidHost && (window.__adsosMraidHost.setExposure(\(pctStr), \(visRectJs), null), window.__adsosMraidHost.setViewable(\(visibleNow ? "true" : "false")));",
+                        completionHandler: nil
+                    )
+                }
             }
             if visibleNow {
                 if !self.anchored {

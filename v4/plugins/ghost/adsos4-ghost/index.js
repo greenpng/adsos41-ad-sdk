@@ -84,9 +84,24 @@ function escapeAttr(val) {
     .replace(/>/g, '&gt;');
 }
 
+function isSecureOrigin(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:') {
+      const h = String(u.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+      return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
 function renderHeadSnippet(cfg) {
   const norm = normalizeConfig(cfg);
   if (!norm.displayOrigin || !norm.zoneId) return '';
+  if (!norm.antiAdblockProxy && !isSecureOrigin(norm.displayOrigin)) return '';
   const srcBase = norm.antiAdblockProxy ? '/adsos4-proxy' : norm.displayOrigin;
   const brandAttr = norm.brandId ? ` data-brand="${escapeAttr(norm.brandId)}"` : '';
   return `<script async src="${escapeAttr(srcBase)}/sdk/adsos4-universal.js" data-endpoint="${escapeAttr(srcBase)}"${brandAttr} data-site="${escapeAttr(norm.siteId)}" data-zone="${escapeAttr(norm.zoneId)}" data-cmp="${escapeAttr(norm.cmpMode)}" data-locale="${escapeAttr(norm.locale)}" data-format="${escapeAttr(norm.format)}"></script>`;
@@ -167,7 +182,7 @@ function strictTLSProxyRequest(displayOrigin, brandId, method, pathAndQuery, bod
       {
         method: normMethod,
         rejectUnauthorized: true,
-        minVersion: 'TLSv1.2',
+        minVersion: 'TLSv1.3',
         timeout: 5000,
         headers
       },
@@ -194,7 +209,7 @@ function fetchStrictHttpsText(urlObj, headers) {
       {
         method: 'GET',
         rejectUnauthorized: true,
-        minVersion: 'TLSv1.2',
+        minVersion: 'TLSv1.3',
         timeout: 5000,
         headers
       },

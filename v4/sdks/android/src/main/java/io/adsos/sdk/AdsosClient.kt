@@ -4,8 +4,15 @@ import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.Socket
+import java.net.URI
 import java.net.URL
 import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * AdsOS 4.0 Android host SDK client.
@@ -19,7 +26,42 @@ class AdsosClient(
     private val requestIdPrefix: String = "and",
     private val brandId: String = "",
 ) {
-    private val base = endpoint.trimEnd('/')
+    private val base = requireSecurePlatformUrl(endpoint).trimEnd('/')
+
+    private class Tls13SocketFactory(private val delegate: SSLSocketFactory) : SSLSocketFactory() {
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+        override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+            enforceTls13(delegate.createSocket(s, host, port, autoClose))
+        override fun createSocket(host: String, port: Int): Socket =
+            enforceTls13(delegate.createSocket(host, port))
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+            enforceTls13(delegate.createSocket(host, port, localHost, localPort))
+        override fun createSocket(host: InetAddress, port: Int): Socket =
+            enforceTls13(delegate.createSocket(host, port))
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+            enforceTls13(delegate.createSocket(address, port, localAddress, localPort))
+
+        private fun enforceTls13(sock: Socket): Socket {
+            if (sock is SSLSocket) {
+                val supported = sock.supportedProtocols.toSet()
+                if (supported.contains("TLSv1.3")) {
+                    sock.enabledProtocols = arrayOf("TLSv1.3")
+                }
+            }
+            return sock
+        }
+    }
+
+    private fun openSecureConnection(urlString: String): HttpURLConnection {
+        val safe = requireSecurePlatformUrl(urlString)
+        val conn = URL(safe).openConnection() as HttpURLConnection
+        if (conn is HttpsURLConnection) {
+            val sslCtx = SSLContext.getInstance("TLSv1.3").apply { init(null, null, null) }
+            conn.sslSocketFactory = Tls13SocketFactory(sslCtx.socketFactory)
+        }
+        return conn
+    }
 
     data class DeviceAttestation(
         val kind: String,
@@ -44,6 +86,7 @@ class AdsosClient(
         val doNotSellLink: Boolean = false,
         val dataResidencyRegion: String = "",
         val crossBorderConsentRequired: Boolean = false,
+        val allowHttpLandingUrls: Boolean = false,
     )
 
     data class Consent(
@@ -104,6 +147,34 @@ class AdsosClient(
             s = INLINE_HANDLER_REGEX.replace(s, "")
             s = UNSAFE_URI_REGEX.replace(s, "about:blank#")
             return s
+        }
+
+        fun isLoopbackHost(host: String?): Boolean {
+            val h = host?.trim()?.lowercase()?.removePrefix("[")?.removeSuffix("]").orEmpty()
+            return h == "localhost" || h == "127.0.0.1" || h == "::1"
+        }
+
+        fun isSecurePlatformUrl(rawUrl: String?): Boolean {
+            val trimmed = rawUrl?.trim().orEmpty()
+            if (trimmed.isEmpty()) return false
+            return runCatching {
+                val uri = URI(trimmed)
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                val host = uri.host
+                when (scheme) {
+                    "https" -> !host.isNullOrBlank()
+                    "http" -> !host.isNullOrBlank() && isLoopbackHost(host)
+                    else -> false
+                }
+            }.getOrDefault(false)
+        }
+
+        fun requireSecurePlatformUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (!isSecurePlatformUrl(trimmed)) {
+                throw IllegalArgumentException("AdsOS platform endpoint requires https:// (loopback http:// allowed only for localhost tests): $rawUrl")
+            }
+            return trimmed
         }
     }
 
@@ -231,7 +302,7 @@ class AdsosClient(
             }
         }
 
-        val conn = URL("$base/v1/ad/request").openConnection() as HttpURLConnection
+        val conn = openSecureConnection("$base/v1/ad/request")
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.connectTimeout = 5_000
@@ -333,6 +404,7 @@ class AdsosClient(
         doNotSellLink = obj.optBoolean("do_not_sell_link", false),
         dataResidencyRegion = obj.optString("data_residency_region", ""),
         crossBorderConsentRequired = obj.optBoolean("cross_border_consent_required", false),
+        allowHttpLandingUrls = obj.optBoolean("allow_http_landing_urls", false),
     )
 
     fun resolveComplianceUiStrings(decision: Decision, locale: String = "en"): Map<String, String> {
@@ -378,7 +450,7 @@ class AdsosClient(
 
     fun postEventsBatchWithResult(events: List<JSONObject>, overrideBrandId: String? = null): BatchTrackResult {
         val payload = JSONObject().apply { put("events", JSONArray(events)) }
-        val conn = URL("$base/v1/events/batch").openConnection() as HttpURLConnection
+        val conn = openSecureConnection("$base/v1/events/batch")
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.connectTimeout = 5_000
@@ -517,7 +589,7 @@ class AdsosClient(
             if (pageUrl.isNotEmpty()) put("page_url", pageUrl)
             if (userKey.isNotEmpty()) put("user_key", userKey)
         }
-        val conn = URL("$base/v1/public/ad-feedback").openConnection() as HttpURLConnection
+        val conn = openSecureConnection("$base/v1/public/ad-feedback")
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.connectTimeout = 5_000
@@ -561,7 +633,7 @@ class AdsosClient(
             if (usPrivacy.isNotEmpty()) put("us_privacy", usPrivacy)
             if (gppString.isNotEmpty()) put("gpp_string", gppString)
         }
-        val conn = URL("$base/v1/public/cmp/receipt").openConnection() as HttpURLConnection
+        val conn = openSecureConnection("$base/v1/public/cmp/receipt")
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.connectTimeout = 5_000
@@ -585,7 +657,7 @@ class AdsosClient(
             put("sig", proof.sig)
             put("reason", reason)
         }
-        val conn = URL("$base/v1/reservations/release").openConnection() as HttpURLConnection
+        val conn = openSecureConnection("$base/v1/reservations/release")
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
@@ -613,10 +685,12 @@ class AdsosClient(
         val deepLink = (decision.resolvedDeepLinkUrl ?: decision.deepLinkUrl)?.trim().orEmpty()
         val landing = (decision.resolvedLandingUrl ?: decision.landingUrl).trim()
         val redirectUrl = decision.clickRedirectUrl?.trim().orEmpty()
-        val isHttpLanding = landing.startsWith("https://") || landing.startsWith("http://")
+        val allowHttpLanding = decision.compliance?.allowHttpLandingUrls == true
+        val isHttpLanding = landing.startsWith("https://", ignoreCase = true) ||
+            (allowHttpLanding && landing.startsWith("http://", ignoreCase = true))
 
         if (mode == "redirect" || (mode.isEmpty() && deepLink.isEmpty() && redirectUrl.isNotEmpty() && isHttpLanding)) {
-            if (redirectUrl.startsWith("https://") || redirectUrl.startsWith("http://")) {
+            if (isSecurePlatformUrl(redirectUrl)) {
                 return DualTrackClickResolution(mode = "redirect", url = redirectUrl, shouldPostAsyncClick = false, clickId = cid)
             }
         }
@@ -630,13 +704,22 @@ class AdsosClient(
     }
 
     fun resolveSafeLanding(decision: Decision): String? {
-        val target = decision.resolvedDeepLinkUrl ?: decision.deepLinkUrl ?: decision.resolvedLandingUrl ?: decision.landingUrl
-        val low = target.trim().lowercase()
-        if (low.startsWith("javascript:") || low.startsWith("data:") || low.startsWith("vbscript:") || low.startsWith("//")) {
-            val fb = decision.resolvedLandingUrl ?: decision.landingUrl
-            return fb.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        val allowHttpLanding = decision.compliance?.allowHttpLandingUrls == true
+        fun isAllowedLanding(raw: String): Boolean {
+            val s = raw.trim()
+            if (s.isEmpty()) return false
+            val low = s.lowercase()
+            if (low.startsWith("javascript:") || low.startsWith("data:") || low.startsWith("vbscript:") || low.startsWith("//") || low.startsWith("file:")) {
+                return false
+            }
+            if (low.startsWith("https://")) return true
+            if (low.startsWith("http://")) return allowHttpLanding
+            return true // non-web app deep link scheme (e.g. myapp://)
         }
-        return target.takeIf { it.isNotBlank() }
+        val target = decision.resolvedDeepLinkUrl ?: decision.deepLinkUrl ?: decision.resolvedLandingUrl ?: decision.landingUrl
+        if (isAllowedLanding(target)) return target.trim()
+        val fb = (decision.resolvedLandingUrl ?: decision.landingUrl).trim()
+        return fb.takeIf { it.startsWith("https://", ignoreCase = true) || (allowHttpLanding && it.startsWith("http://", ignoreCase = true)) }
     }
 
     fun attestAndBuildDeviceAttestation(
@@ -662,7 +745,7 @@ class AdsosClient(
             put("publisher_id", publisherId)
             put("app_id", appId)
         }
-        val conn = URL("$base/v1/attestation/challenge").openConnection() as HttpURLConnection
+        val conn = openSecureConnection("$base/v1/attestation/challenge")
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
@@ -687,7 +770,7 @@ class AdsosClient(
             put("token", token)
             put("device_verdicts", JSONArray(deviceVerdicts))
         }
-        val conn = URL("$base/v1/attestation/verify").openConnection() as HttpURLConnection
+        val conn = openSecureConnection("$base/v1/attestation/verify")
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
@@ -729,6 +812,11 @@ class AdsosClient(
         )
     }
 
-    fun absolute(path: String): String =
-        if (path.startsWith("http://") || path.startsWith("https://")) path else base + path
+    fun absolute(path: String): String {
+        val trimmed = path.trim()
+        if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+            return requireSecurePlatformUrl(trimmed)
+        }
+        return base + trimmed
+    }
 }

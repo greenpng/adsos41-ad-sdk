@@ -278,9 +278,19 @@ final class AdsosSDKTests: XCTestCase {
         // Rich-media html5/mraid creatives inject sandboxed MRAID 3.0 bridge when opted in.
         XCTAssertTrue(AdsosMraidBridge.shouldEnableMraid(html5Rich, allowRichMediaMraid: true))
         XCTAssertFalse(AdsosMraidBridge.shouldEnableMraid(html5Rich, allowRichMediaMraid: false))
-        let richDoc = AdsosMraidBridge.buildCreativeDocument(html5Rich, allowRichMediaMraid: true)
+        let richDoc = AdsosMraidBridge.buildCreativeDocument(
+            html5Rich,
+            allowRichMediaMraid: true,
+            env: AdsosMraidBridge.MraidEnv(appId: "io.adsos.ios.demo", coppa: true),
+            metrics: AdsosMraidBridge.MraidMetrics(width: 320, height: 50, defaultX: 8, defaultY: 16, screenWidth: 393, screenHeight: 852, maxWidth: 393, maxHeight: 790, appOrientation: "portrait")
+        )
         XCTAssertTrue(richDoc.mraidEnabled)
         XCTAssertEqual(richDoc.csp, AdsosMraidBridge.mraidCSP)
+        XCTAssertTrue(richDoc.csp.contains("script-src 'unsafe-inline' https:"))
+        XCTAssertTrue(richDoc.csp.contains("connect-src https:"))
+        XCTAssertFalse(richDoc.csp.contains("http:"))
+        XCTAssertTrue(richDoc.html.contains("MRAID_ENV"))
+        XCTAssertTrue(richDoc.html.contains("io.adsos.ios.demo"))
         XCTAssertTrue(richDoc.html.contains("return '3.0'"))
         XCTAssertTrue(richDoc.html.contains("getVersion"))
         XCTAssertTrue(richDoc.html.contains("getState"))
@@ -289,6 +299,17 @@ final class AdsosSDKTests: XCTestCase {
         XCTAssertTrue(richDoc.html.contains("addEventListener"))
         XCTAssertTrue(richDoc.html.contains("removeEventListener"))
         XCTAssertTrue(richDoc.html.contains("useCustomClose"))
+        XCTAssertTrue(richDoc.html.contains("exposureChange"))
+        XCTAssertTrue(richDoc.html.contains("audioVolumeChange"))
+        XCTAssertTrue(richDoc.html.contains("unload:"))
+        XCTAssertTrue(richDoc.html.contains("getCurrentAppOrientation"))
+        XCTAssertTrue(richDoc.html.contains("getResizeProperties"))
+        XCTAssertTrue(richDoc.html.contains("setResizeProperties"))
+        XCTAssertTrue(richDoc.html.contains("getDefaultPosition"))
+        XCTAssertTrue(richDoc.html.contains("getOrientationProperties"))
+        XCTAssertTrue(richDoc.html.contains("setOrientationProperties"))
+        XCTAssertTrue(richDoc.html.contains("screenW = 393"))
+        XCTAssertTrue(richDoc.html.contains("maxH = 790"))
         XCTAssertTrue(richDoc.html.contains("placementType = 'inline'"))
 
         let interDoc = AdsosMraidBridge.buildCreativeDocument(mraidInterstitial, allowRichMediaMraid: true)

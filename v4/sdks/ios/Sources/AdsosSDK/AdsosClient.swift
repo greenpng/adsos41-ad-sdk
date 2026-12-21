@@ -74,6 +74,7 @@ public final class AdsosClient {
         public let do_not_sell_link: Bool?
         public let data_residency_region: String?
         public let cross_border_consent_required: Bool?
+        public let allow_http_landing_urls: Bool?
     }
 
     public static let complianceI18nLabels: [String: [String: String]] = [

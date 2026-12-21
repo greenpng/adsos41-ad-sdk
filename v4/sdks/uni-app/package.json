@@ -1,8 +1,8 @@
 {
   "name": "adsos-uni-app-sdk",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "license": "MIT",
-  "description": "AdsOS 4.0 uni-app host SDK",
+  "description": "AdsOS 4.1 uni-app host SDK",
   "private": true,
   "scripts": {
     "test": "node --test"

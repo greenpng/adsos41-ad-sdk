@@ -386,7 +386,36 @@
 
   var VERIFY_WRAPPER_PATH = '/sdk/adsos-verify-wrapper.js';
 
-  function sanitizeSafeHref(raw) {
+  function isLoopbackHost(hostname) {
+    var h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+    return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+  }
+
+  function isSecurePlatformUrl(raw) {
+    var s = String(raw || '').trim();
+    if (!s || /[\u0000-\u001F\u007F]/.test(s)) return false;
+    if (s.charAt(0) === '/' && s.charAt(1) !== '/' && s.charAt(1) !== '\\') return true;
+    try {
+      var u = new URL(s);
+      if (u.protocol === 'https:') return Boolean(u.host);
+      if (u.protocol === 'http:') return Boolean(u.host) && isLoopbackHost(u.hostname);
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function sanitizeSafeCssColor(raw) {
+    var s = String(raw || '').trim();
+    if (!s || s.length > 48) return '';
+    if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)) return s;
+    if (/^rgba?\(\s*(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\s*,\s*(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\s*,\s*(?:0|1|0?\.\d{1,4}))?\s*\)$/.test(s)) return s;
+    var low = s.toLowerCase();
+    var allowedNames = { transparent: 1, black: 1, white: 1, gray: 1, grey: 1, silver: 1, red: 1, maroon: 1, yellow: 1, olive: 1, lime: 1, green: 1, aqua: 1, teal: 1, blue: 1, navy: 1, fuchsia: 1, purple: 1, orange: 1, gold: 1 };
+    return allowedNames[low] ? low : '';
+  }
+
+  function sanitizeSafeHref(raw, opts) {
     if (raw === null || raw === undefined) return '';
     var s = String(raw).trim();
     if (!s) return '';
@@ -396,17 +425,27 @@
       return s;
     }
     if (!/^https?:\/\//i.test(s)) return '';
+    var allowHttp = Boolean(opts && opts.allowHttp);
     if (typeof URL === 'function') {
       try {
         var parsed = new URL(s);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-        if (!parsed.host) return '';
-        return parsed.toString();
+        if (parsed.protocol === 'https:') {
+          if (!parsed.host) return '';
+          return parsed.toString();
+        }
+        if (parsed.protocol === 'http:') {
+          if (!parsed.host) return '';
+          if (allowHttp || isLoopbackHost(parsed.hostname)) {
+            return parsed.toString();
+          }
+          return '';
+        }
+        return '';
       } catch (_) {
         return '';
       }
     }
-    return s;
+    return /^https:\/\//i.test(s) || allowHttp ? s : '';
   }
 
   function stripEventAttrsInTag(attrs) {
@@ -504,7 +543,7 @@
     var val = String(pathOrUrl || '').trim();
     if (/[\u0000-\u001F\u007F]/.test(val)) return '';
     if (val && /^https?:\/\//i.test(val)) {
-      return sanitizeSafeHref(val);
+      return isSecurePlatformUrl(val) ? sanitizeSafeHref(val) : '';
     }
     if (val && val.charAt(0) !== '/') {
       if (/^[a-z][a-z0-9+.-]*:/i.test(val)) return '';
@@ -517,8 +556,9 @@
         var built = buildEndpointUrl(endpoint, val || '/');
         if (/^https?:\/\//i.test(built)) {
           var resolved = new URL(built);
-          if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return '';
-          return resolved.toString();
+          if (resolved.protocol === 'https:') return resolved.toString();
+          if (resolved.protocol === 'http:' && isLoopbackHost(resolved.hostname)) return resolved.toString();
+          return '';
         }
         return sanitizeSafeHref(built);
       } catch (_) {}
@@ -536,7 +576,7 @@
     if (!requestId) return null;
     var vendors = Array.isArray(v.vendors) && v.vendors.length ? v.vendors.slice() : ['omid'];
     var epFallback = v.endpoint || SDK_PATHS.verificationEvents;
-    if (!v.endpoint && v.script_url && (v.script_url.indexOf('http://') === 0 || v.script_url.indexOf('https://') === 0)) {
+    if (!v.endpoint && v.script_url && isSecurePlatformUrl(v.script_url) && /^https?:\/\//i.test(v.script_url)) {
       try {
         epFallback = new URL(v.script_url).origin + SDK_PATHS.verificationEvents;
       } catch (_) {}
@@ -554,14 +594,17 @@
 
   function wrapSandboxDocument(html, width, height, requestId, docOpts) {
     var externalDsp = Boolean(docOpts && docOpts.externalDsp);
+    var allowHttpLanding = Boolean(docOpts && docOpts.allowHttpLandingUrls);
     var csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:; media-src https: data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'";
     var bridgeOrigin = typeof location !== 'undefined' && location.origin && location.origin !== 'null' ? location.origin : '*';
     var ridLit = JSON.stringify(String(requestId || ''));
     var extLit = externalDsp ? 'true' : 'false';
+    var httpLandingLit = allowHttpLanding ? 'true' : 'false';
     var sanitizedHtml = stripInlineScripts(stripExternalScripts(html));
     var bridge =
       '<script>(function(){' +
       'var isExternal=' + extLit + ';' +
+      'var allowHttpLanding=' + httpLandingLit + ';' +
       'function post(msg){try{parent.postMessage(Object.assign({schema:"' + SANDBOX_MSG_SCHEMA + '",requestId:' + ridLit + ',ts:Date.now()},msg),"' + bridgeOrigin + '");}catch(e){}}' +
       'document.addEventListener("click",function(ev){' +
       'var expBtn=ev.target&&ev.target.closest?ev.target.closest(".adsos-rm-expand-btn"):null;' +
@@ -572,7 +615,8 @@
       'expBtn.textContent=isExp?"Collapse":"Expand";post({type:"adsos-sandbox-interaction",interaction:isExp?"expand":"collapse",height:nh});}return;}' +
       'var a=ev.target&&ev.target.closest?ev.target.closest("a"):null;if(!a)return;' +
       'var href=a.getAttribute("href")||"";' +
-      'if(isExternal&&/^https?:\\/\\//i.test(href)){if(!a.getAttribute("target")){a.setAttribute("target","_blank");a.setAttribute("rel","noopener noreferrer");}post({type:"adsos-sandbox-click",href:href,external:true});return;}' +
+      'var extSchemeOk=allowHttpLanding?/^https?:\\/\\//i.test(href):/^https:\\/\\//i.test(href);' +
+      'if(isExternal&&extSchemeOk){a.setAttribute("target","_blank");a.setAttribute("rel","noopener noreferrer");post({type:"adsos-sandbox-click",href:href,external:true});return;}' +
       'ev.preventDefault();ev.stopPropagation();' +
       'post({type:"adsos-sandbox-click",href:href});},true);' +
       'var carTrack=document.querySelector(".adsos-rm-carousel-track");' +
@@ -1315,7 +1359,29 @@
         }
       }
 
+      if (!pathAllowed && opts && opts.externalClick === true && isExternalDspDecision(decision, opts)) {
+        var allowHttpExt = Boolean(
+          (decision && decision.compliance && decision.compliance.allow_http_landing_urls === true) ||
+          (opts && opts.allowHttpLandingUrls === true)
+        );
+        if (!target.username && !target.password && (target.protocol === 'https:' || (target.protocol === 'http:' && allowHttpExt))) {
+          var isSelfEndpoint = false;
+          if (endpoint) {
+            try {
+              var epSelf = new URL(String(endpoint), baseHref);
+              if (epSelf.origin === target.origin) isSelfEndpoint = true;
+            } catch (_) {}
+          }
+          if (!isSelfEndpoint) {
+            return { ok: true, url: target.toString(), external: true };
+          }
+        }
+      }
+
       if (!pathAllowed) {
+        return { ok: false, url: '' };
+      }
+      if (!isSecurePlatformUrl(target.toString())) {
         return { ok: false, url: '' };
       }
       return { ok: true, url: target.toString() };
@@ -1846,7 +1912,7 @@
     iframe.width = String(width);
     iframe.height = String(height);
     iframe.style.cssText = 'border:0;display:block;width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';position:relative;z-index:1;';
-    iframe.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation');
+    iframe.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     iframe.setAttribute('data-testid', 'adsos-sandbox-frame');
 
@@ -1917,7 +1983,14 @@
     } else {
       var sandboxHtml = d.html ? String(d.html) : effectiveHtml;
       iframe.setAttribute('data-isolation', 'srcdoc');
-      iframe.srcdoc = wrapSandboxDocument(sandboxHtml, width, height, d.requestId || '', { externalDsp: externalDsp });
+      var allowHttpLandingUrls = Boolean(
+        (d && d.compliance && d.compliance.allow_http_landing_urls === true) ||
+        (opts && opts.allowHttpLandingUrls === true)
+      );
+      iframe.srcdoc = wrapSandboxDocument(sandboxHtml, width, height, d.requestId || '', {
+        externalDsp: externalDsp,
+        allowHttpLandingUrls: allowHttpLandingUrls,
+      });
       expectedMsgOrigin = 'null';
     }
     mount.appendChild(iframe);
@@ -1957,7 +2030,8 @@
             if (container.style) container.style.minHeight = nh + 'px';
           }
           if (check.data.interaction === 'skin_wallpaper_apply' && typeof document !== 'undefined' && document.body) {
-            if (check.data.wallpaperColor) document.body.style.backgroundColor = String(check.data.wallpaperColor);
+            var safeWpColor = sanitizeSafeCssColor(check.data.wallpaperColor);
+            if (safeWpColor) document.body.style.backgroundColor = safeWpColor;
             var safeWp = sanitizeSafeHref(check.data.wallpaperImage);
             if (safeWp) {
               document.body.style.backgroundImage = 'url("' + safeWp + '")';
@@ -1970,17 +2044,19 @@
         }
         if (check.data.type !== 'adsos-sandbox-click') return;
         if (externalDsp && check.data.external === true) {
-          var safeExtLanding = sanitizeSafeHref(String(check.data.href || ''));
-          if (safeExtLanding) {
+          var extTargetCheck = isAllowedSandboxClickTarget(
+            String(check.data.href || ''),
+            d,
+            endpoint,
+            Object.assign({}, opts, { externalClick: true })
+          );
+          if (extTargetCheck.ok) {
             fireExternalClickBeacon(d, endpoint, opts);
           }
           return;
         }
         var targetCheck = isAllowedSandboxClickTarget(String(check.data.href || ''), d, endpoint, opts);
         if (!targetCheck.ok) {
-          if (externalDsp && sanitizeSafeHref(String(check.data.href || ''))) {
-            fireExternalClickBeacon(d, endpoint, opts);
-          }
           return;
         }
         dispatchTrackedClick(targetCheck.url, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint }));

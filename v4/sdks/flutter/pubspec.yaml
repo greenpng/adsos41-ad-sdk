@@ -1,6 +1,6 @@
 name: adsos_sdk
-description: AdsOS 4.0 Flutter host SDK
-version: 4.0.0
+description: AdsOS 4.1 Flutter host SDK
+version: 4.1.0
 environment:
   sdk: ">=3.0.0 <4.0.0"
 
