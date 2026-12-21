@@ -362,6 +362,7 @@
   var state = loadStoredState({});
   var cmpConfig = {
     endpoint: '',
+    dsarEndpoint: '',
     brandId: '',
     siteId: '',
     zoneId: '',
@@ -595,7 +596,7 @@
 
   function submitVisitorDsar(opts) {
     var o = opts || {};
-    var ep = String(o.endpoint || cmpConfig.endpoint || '').trim();
+    var ep = String(o.dsarEndpoint || o.dsar_endpoint || cmpConfig.dsarEndpoint || o.endpoint || cmpConfig.endpoint || '').trim();
     var fetchFn = o.fetchImpl || cmpConfig.fetchImpl || (typeof fetch === 'function' ? fetch : null);
     var rawAction = String(o.action || o.requestType || o.request_type || 'export').toLowerCase().trim();
     var reqType = (rawAction === 'erase' || rawAction === 'erasure') ? 'delete' : rawAction;
@@ -1013,6 +1014,7 @@
         cmp_receipt_id: String(latestCreds.receipt_id || storedReceiptId || '').trim(),
         receipt_token: String(latestCreds.receipt_token || storedReceiptToken || '').trim()
       };
+      if (opts && (opts.dsarEndpoint || opts.dsar_endpoint)) reqOpts.dsarEndpoint = opts.dsarEndpoint || opts.dsar_endpoint;
       if (opts && opts.endpoint) reqOpts.endpoint = opts.endpoint;
       if (opts && opts.brandId) reqOpts.brandId = opts.brandId;
       if (opts && typeof opts.fetchImpl === 'function') reqOpts.fetchImpl = opts.fetchImpl;
@@ -1098,6 +1100,9 @@
   function init(opts) {
     var o = opts || {};
     if (o.endpoint !== undefined) cmpConfig.endpoint = String(o.endpoint || '');
+    if (o.dsarEndpoint !== undefined || o.dsar_endpoint !== undefined) {
+      cmpConfig.dsarEndpoint = String(o.dsarEndpoint || o.dsar_endpoint || '');
+    }
     if (o.brandId !== undefined || o.brand_id !== undefined) cmpConfig.brandId = String(o.brandId || o.brand_id || '');
     if (o.siteId !== undefined || o.site_id !== undefined) cmpConfig.siteId = String(o.siteId || o.site_id || '');
     if (o.zoneId !== undefined || o.zone_id !== undefined) cmpConfig.zoneId = String(o.zoneId || o.zone_id || '');

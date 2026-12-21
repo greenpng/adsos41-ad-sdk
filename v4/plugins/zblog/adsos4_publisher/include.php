@@ -29,8 +29,9 @@ const ADSOS4_ZBLOG_ALLOWED_PATHS = [
     '/v1/verification/events'     => 'application/json',
     '/v1/spc'                     => 'application/json',
     '/v1/why-this-ad'             => 'text/html; charset=utf-8',
-    '/v1/public/ad-feedback'      => 'application/json',
-    '/v1/public/cmp/receipt'      => 'application/json',
+    '/v1/public/ad-feedback'          => 'application/json',
+    '/v1/public/cmp/receipt'          => 'application/json',
+    '/v1/public/privacy/visitor-dsar' => 'application/json',
 ];
 
 function ActivePlugin_adsos4_publisher(): void

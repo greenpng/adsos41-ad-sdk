@@ -431,8 +431,9 @@ function adsos4_allowed_proxy_spec( string $method, string $path ): array {
 		'/v1/verification/events'     => 'application/json',
 		'/v1/spc'                     => 'application/json',
 		'/v1/why-this-ad'             => 'text/html; charset=utf-8',
-		'/v1/public/ad-feedback'      => 'application/json',
-		'/v1/public/cmp/receipt'      => 'application/json',
+		'/v1/public/ad-feedback'          => 'application/json',
+		'/v1/public/cmp/receipt'          => 'application/json',
+		'/v1/public/privacy/visitor-dsar' => 'application/json',
 	);
 	if ( ! isset( $types[ $norm_path ] ) ) {
 		return array();

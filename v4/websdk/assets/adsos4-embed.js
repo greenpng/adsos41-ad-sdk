@@ -11,7 +11,7 @@
     '/sdk/adsos-rt.js', '/sdk/adsos-cmp.js', '/sdk/adsos-verify-wrapper.js',
     '/v1/vast', '/v1/ad/vast', '/v1/reservations/release', '/v1/verification/events',
     '/v1/spc', '/v1/why-this-ad', '/v1/public/ad-feedback', '/v1/public/cmp/receipt',
-    '/v1/retargeting/event'
+    '/v1/public/privacy/visitor-dsar', '/v1/retargeting/event'
   ];
 
   function loadScript(src, onload) {

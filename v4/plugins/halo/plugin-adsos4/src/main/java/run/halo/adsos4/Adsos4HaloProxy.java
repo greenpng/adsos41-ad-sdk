@@ -67,7 +67,8 @@ public class Adsos4HaloProxy {
       Map.entry("/v1/spc", "application/json"),
       Map.entry("/v1/why-this-ad", "text/html; charset=utf-8"),
       Map.entry("/v1/public/ad-feedback", "application/json"),
-      Map.entry("/v1/public/cmp/receipt", "application/json"));
+      Map.entry("/v1/public/cmp/receipt", "application/json"),
+      Map.entry("/v1/public/privacy/visitor-dsar", "application/json"));
   private static final Set<String> ALLOWED_PATHS = ALLOWED_CONTENT_TYPES.keySet();
 
   private static final ObjectMapper JSON = new ObjectMapper();

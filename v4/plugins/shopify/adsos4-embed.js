@@ -8,7 +8,8 @@
     '/sdk/adsos.js', '/sdk/adsos-vast.js', '/sdk/adsos4-universal.js',
     '/sdk/adsos-rt.js', '/sdk/adsos-cmp.js', '/sdk/adsos-verify-wrapper.js',
     '/v1/vast', '/v1/ad/vast', '/v1/reservations/release', '/v1/verification/events',
-    '/v1/spc', '/v1/why-this-ad', '/v1/public/ad-feedback', '/v1/public/cmp/receipt'
+    '/v1/spc', '/v1/why-this-ad', '/v1/public/ad-feedback', '/v1/public/cmp/receipt',
+    '/v1/public/privacy/visitor-dsar'
   ];
 
   var SHOPIFY_WEBHOOK_PATH = '/v1/public/integrations/shopify/orders-webhook';

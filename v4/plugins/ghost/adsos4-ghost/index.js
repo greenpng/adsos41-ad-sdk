@@ -31,7 +31,8 @@ const ALLOWED_PROXY_PATHS = new Set([
   '/v1/spc',
   '/v1/why-this-ad',
   '/v1/public/ad-feedback',
-  '/v1/public/cmp/receipt'
+  '/v1/public/cmp/receipt',
+  '/v1/public/privacy/visitor-dsar'
 ]);
 
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'OPTIONS']);

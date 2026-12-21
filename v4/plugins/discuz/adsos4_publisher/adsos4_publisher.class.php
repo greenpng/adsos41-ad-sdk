@@ -35,8 +35,9 @@ class plugin_adsos4_publisher
         '/v1/verification/events'     => 'application/json',
         '/v1/spc'                     => 'application/json',
         '/v1/why-this-ad'             => 'text/html; charset=utf-8',
-        '/v1/public/ad-feedback'      => 'application/json',
-        '/v1/public/cmp/receipt'      => 'application/json',
+        '/v1/public/ad-feedback'          => 'application/json',
+        '/v1/public/cmp/receipt'          => 'application/json',
+        '/v1/public/privacy/visitor-dsar' => 'application/json',
     ];
 
     private static function bundledConfig(): array

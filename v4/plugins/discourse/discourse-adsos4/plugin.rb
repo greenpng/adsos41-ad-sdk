@@ -39,6 +39,7 @@ after_initialize do
       /v1/why-this-ad
       /v1/public/ad-feedback
       /v1/public/cmp/receipt
+      /v1/public/privacy/visitor-dsar
     ].freeze
 
     def self.bundled_config
