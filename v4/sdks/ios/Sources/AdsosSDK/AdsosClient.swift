@@ -6,6 +6,60 @@ import Foundation
 /// server-signed tracker proofs (rid, exp, sig), strict consent propagation,
 /// lifecycle state, passback rendering, and guarded deep-link fallback.
 public final class AdsosClient {
+    public enum AdsosError: Error, Equatable {
+        case insecureEndpoint(String)
+    }
+
+    public struct CmpReceiptResult: Equatable {
+        public let status: Int
+        public let receiptId: String
+        public let receiptToken: String
+
+        public init(status: Int, receiptId: String = "", receiptToken: String = "") {
+            self.status = status
+            self.receiptId = receiptId
+            self.receiptToken = receiptToken
+        }
+    }
+
+    public static func isLoopbackHost(_ host: String?) -> Bool {
+        guard var h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !h.isEmpty else {
+            return false
+        }
+        if h.hasPrefix("[") && h.hasSuffix("]") {
+            h.removeFirst()
+            h.removeLast()
+        }
+        return h == "localhost" || h == "127.0.0.1" || h == "::1"
+    }
+
+    public static func isSecurePlatformURL(_ url: URL) -> Bool {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = comps.scheme?.lowercased(),
+              let host = comps.host, !host.isEmpty,
+              comps.user == nil, comps.password == nil else {
+            return false
+        }
+        switch scheme {
+        case "https":
+            return true
+        case "http":
+            return isLoopbackHost(host)
+        default:
+            return false
+        }
+    }
+
+    public static func makeDefaultSecureConfiguration(ephemeral: Bool = false) -> URLSessionConfiguration {
+        let cfg = ephemeral ? URLSessionConfiguration.ephemeral : URLSessionConfiguration.default
+        cfg.tlsMinimumSupportedProtocolVersion = .TLSv13
+        return cfg
+    }
+
+    public static func makeDefaultSecureSession(ephemeral: Bool = false) -> URLSession {
+        return URLSession(configuration: makeDefaultSecureConfiguration(ephemeral: ephemeral))
+    }
+
     public struct Consent: Codable {
         public var region: String
         public var tcf: String?
@@ -220,10 +274,15 @@ public final class AdsosClient {
     private let session: URLSession
     private var isForeground: Bool = true
 
-    public init(endpoint: URL, brandId: String = "", session: URLSession = .shared) {
+    public init(endpoint: URL, brandId: String = "", session: URLSession? = nil) throws {
+        guard Self.isSecurePlatformURL(endpoint) else {
+            throw AdsosError.insecureEndpoint(
+                "AdsOS platform endpoint requires https:// (loopback http:// allowed only for localhost tests): \(endpoint.absoluteString)"
+            )
+        }
         self.endpoint = endpoint
         self.brandId = brandId.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.session = session
+        self.session = session ?? Self.makeDefaultSecureSession()
     }
 
     public func onForeground() { isForeground = true }
@@ -479,8 +538,9 @@ public final class AdsosClient {
         zoneId: String = "",
         cmpVendor: String = "",
         receiptId: String = "",
+        receiptToken: String = "",
         overrideBrandId: String? = nil
-    ) async throws -> Int {
+    ) async throws -> CmpReceiptResult {
         let effectiveBrand = resolveEffectiveBrand(overrideBrandId)
         var payload: [String: Any] = [
             "site_id": siteId,
@@ -490,6 +550,7 @@ public final class AdsosClient {
         ]
         if !effectiveBrand.isEmpty { payload["brand_id"] = effectiveBrand }
         if !receiptId.isEmpty { payload["receipt_id"] = receiptId }
+        if !receiptToken.isEmpty { payload["receipt_token"] = receiptToken }
         if !zoneId.isEmpty { payload["zone_id"] = zoneId }
         if !userKey.isEmpty { payload["user_key"] = userKey }
         if !cmpVendor.isEmpty { payload["cmp_vendor"] = cmpVendor }
@@ -504,8 +565,20 @@ public final class AdsosClient {
             req.setValue(effectiveBrand, forHTTPHeaderField: "X-AdsOS-Brand-ID")
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        let (_, response) = try await session.data(for: req)
-        return (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, response) = try await session.data(for: req)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        var rId = receiptId
+        var rTok = receiptToken
+        if !data.isEmpty,
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            if let rid = (obj["receipt_id"] as? String) ?? (obj["receiptId"] as? String), !rid.isEmpty {
+                rId = rid
+            }
+            if let rtok = (obj["receipt_token"] as? String) ?? (obj["receiptToken"] as? String), !rtok.isEmpty {
+                rTok = rtok
+            }
+        }
+        return CmpReceiptResult(status: code, receiptId: rId, receiptToken: rTok)
     }
 
     public func releaseOnNoRender(_ decision: Decision, reason: String = "no_render") async throws -> Int {
@@ -545,10 +618,13 @@ public final class AdsosClient {
         let deepLink = (decision.resolvedDeepLinkUrl ?? decision.deepLinkUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let landing = (decision.resolvedLandingUrl ?? decision.landingUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let redirectRaw = (decision.clickRedirectUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let isHttpLanding = landing.hasPrefix("https://") || landing.hasPrefix("http://")
+        let allowHttpLanding = decision.compliance?.allow_http_landing_urls == true
+        let lowerLanding = landing.lowercased()
+        let isHttpLanding = lowerLanding.hasPrefix("https://") ||
+            (allowHttpLanding && lowerLanding.hasPrefix("http://"))
 
         if mode == "redirect" || (mode.isEmpty && deepLink.isEmpty && !redirectRaw.isEmpty && isHttpLanding) {
-            if let redirURL = URL(string: redirectRaw), redirURL.scheme == "https" || redirURL.scheme == "http" {
+            if let redirURL = URL(string: redirectRaw), Self.isSecurePlatformURL(redirURL) {
                 return DualTrackClickResolution(mode: "redirect", url: redirURL, shouldPostAsyncClick: false, clickId: cid)
             }
         }
@@ -562,16 +638,41 @@ public final class AdsosClient {
     }
 
     public func resolveSafeLanding(_ decision: Decision) -> URL? {
-        let candidate = decision.resolvedDeepLinkUrl ?? decision.deepLinkUrl ?? decision.resolvedLandingUrl ?? decision.landingUrl ?? ""
-        let lower = candidate.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower.hasPrefix("javascript:") || lower.hasPrefix("data:") || lower.hasPrefix("vbscript:") || lower.hasPrefix("//") {
-            let fallback = decision.resolvedLandingUrl ?? decision.landingUrl ?? ""
-            if fallback.hasPrefix("https://") || fallback.hasPrefix("http://") {
-                return URL(string: fallback)
+        let allowHttpLanding = decision.compliance?.allow_http_landing_urls == true
+        func parseAllowedLanding(_ raw: String) -> URL? {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+                  trimmed.rangeOfCharacter(from: .controlCharacters) == nil else {
+                return nil
             }
-            return nil
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("javascript:") || lower.hasPrefix("data:") || lower.hasPrefix("vbscript:") ||
+               lower.hasPrefix("file:") || lower.hasPrefix("//") {
+                return nil
+            }
+            guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(), !scheme.isEmpty else {
+                return nil
+            }
+            if scheme == "https" {
+                return (url.host?.isEmpty == false) ? url : nil
+            }
+            if scheme == "http" {
+                return (allowHttpLanding && url.host?.isEmpty == false) ? url : nil
+            }
+            return url
         }
-        return URL(string: candidate)
+
+        let candidate = decision.resolvedDeepLinkUrl ?? decision.deepLinkUrl ?? decision.resolvedLandingUrl ?? decision.landingUrl ?? ""
+        if let allowed = parseAllowedLanding(candidate) {
+            return allowed
+        }
+        let fallback = (decision.resolvedLandingUrl ?? decision.landingUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerFb = fallback.lowercased()
+        if lowerFb.hasPrefix("https://") || (allowHttpLanding && lowerFb.hasPrefix("http://")) {
+            return parseAllowedLanding(fallback)
+        }
+        return nil
     }
 
     public func attestAndBuildDeviceAttestation(

@@ -1,6 +1,7 @@
 package io.adsos.sdk
 
 import android.net.Uri
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -8,9 +9,11 @@ import java.net.InetAddress
 import java.net.Socket
 import java.net.URI
 import java.net.URL
+import java.security.NoSuchAlgorithmException
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -28,37 +31,45 @@ class AdsosClient(
 ) {
     private val base = requireSecurePlatformUrl(endpoint).trimEnd('/')
 
-    private class Tls13SocketFactory(private val delegate: SSLSocketFactory) : SSLSocketFactory() {
+    private class TlsHardenedSocketFactory(
+        private val delegate: SSLSocketFactory,
+        private val sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT },
+    ) : SSLSocketFactory() {
         override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
         override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
         override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
-            enforceTls13(delegate.createSocket(s, host, port, autoClose))
+            hardenSocket(delegate.createSocket(s, host, port, autoClose))
         override fun createSocket(host: String, port: Int): Socket =
-            enforceTls13(delegate.createSocket(host, port))
+            hardenSocket(delegate.createSocket(host, port))
         override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
-            enforceTls13(delegate.createSocket(host, port, localHost, localPort))
+            hardenSocket(delegate.createSocket(host, port, localHost, localPort))
         override fun createSocket(host: InetAddress, port: Int): Socket =
-            enforceTls13(delegate.createSocket(host, port))
+            hardenSocket(delegate.createSocket(host, port))
         override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
-            enforceTls13(delegate.createSocket(address, port, localAddress, localPort))
+            hardenSocket(delegate.createSocket(address, port, localAddress, localPort))
 
-        private fun enforceTls13(sock: Socket): Socket {
+        private fun hardenSocket(sock: Socket): Socket {
             if (sock is SSLSocket) {
-                val supported = sock.supportedProtocols.toSet()
-                if (supported.contains("TLSv1.3")) {
-                    sock.enabledProtocols = arrayOf("TLSv1.3")
+                try {
+                    sock.enabledProtocols = selectEnabledTlsProtocols(sock.supportedProtocols, sdkIntProvider())
+                } catch (e: SSLHandshakeException) {
+                    runCatching { sock.close() }
+                    throw e
                 }
             }
             return sock
         }
     }
 
+    internal val sslSocketFactory: SSLSocketFactory by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        buildCachedSslSocketFactory()
+    }
+
     private fun openSecureConnection(urlString: String): HttpURLConnection {
         val safe = requireSecurePlatformUrl(urlString)
         val conn = URL(safe).openConnection() as HttpURLConnection
         if (conn is HttpsURLConnection) {
-            val sslCtx = SSLContext.getInstance("TLSv1.3").apply { init(null, null, null) }
-            conn.sslSocketFactory = Tls13SocketFactory(sslCtx.socketFactory)
+            conn.sslSocketFactory = sslSocketFactory
         }
         return conn
     }
@@ -169,6 +180,58 @@ class AdsosClient(
             }.getOrDefault(false)
         }
 
+        private val FORBIDDEN_LEGACY_TLS_PROTOCOLS = setOf("SSLv2Hello", "SSLv3", "TLSv1", "TLSv1.1")
+
+        /**
+         * Selects hardened TLS protocols for an [SSLSocket]:
+         *  - Always strips SSLv3 / TLSv1 / TLSv1.1.
+         *  - Always enables TLSv1.3 whenever supported by the provider.
+         *  - On API >= 29, requires TLSv1.3 strictly (fails closed otherwise).
+         *  - On API 21-28, prefers TLSv1.3 when present and falls back cleanly to TLSv1.2;
+         *    fails closed if neither TLSv1.3 nor TLSv1.2 is supported.
+         */
+        @JvmStatic
+        fun selectEnabledTlsProtocols(
+            supportedProtocols: Array<String>?,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+        ): Array<String> {
+            val supported = supportedProtocols
+                ?.filter { it.isNotBlank() && it !in FORBIDDEN_LEGACY_TLS_PROTOCOLS }
+                ?.toSet()
+                .orEmpty()
+            val hasTls13 = "TLSv1.3" in supported
+            val hasTls12 = "TLSv1.2" in supported
+            return when {
+                sdkInt >= 29 -> {
+                    if (!hasTls13) {
+                        throw SSLHandshakeException("AdsOS requires TLSv1.3 on Android API $sdkInt+")
+                    }
+                    arrayOf("TLSv1.3")
+                }
+                hasTls13 && hasTls12 -> arrayOf("TLSv1.3", "TLSv1.2")
+                hasTls13 -> arrayOf("TLSv1.3")
+                hasTls12 -> arrayOf("TLSv1.2")
+                else -> throw SSLHandshakeException("AdsOS requires TLSv1.3 or TLSv1.2 (supported=$supported)")
+            }
+        }
+
+        internal fun buildCachedSslSocketFactory(
+            sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT },
+            preferTls13Context: Boolean = true,
+        ): SSLSocketFactory {
+            val sslCtx = if (preferTls13Context) {
+                try {
+                    SSLContext.getInstance("TLSv1.3")
+                } catch (_: NoSuchAlgorithmException) {
+                    SSLContext.getInstance("TLS")
+                }
+            } else {
+                SSLContext.getInstance("TLS")
+            }
+            sslCtx.init(null, null, null)
+            return TlsHardenedSocketFactory(sslCtx.socketFactory, sdkIntProvider)
+        }
+
         fun requireSecurePlatformUrl(rawUrl: String): String {
             val trimmed = rawUrl.trim()
             if (!isSecurePlatformUrl(trimmed)) {
@@ -230,6 +293,12 @@ class AdsosClient(
         val status: Int,
         val viewAnchorSig: String = "",
         val firstViewableAt: String = "",
+    )
+
+    data class CmpReceiptResult(
+        val status: Int,
+        val receiptId: String = "",
+        val receiptToken: String = "",
     )
 
     sealed class AdResult {
@@ -616,12 +685,14 @@ class AdsosClient(
         zoneId: String = "",
         cmpVendor: String = "",
         receiptId: String = "",
+        receiptToken: String = "",
         overrideBrandId: String? = null,
-    ): Int {
+    ): CmpReceiptResult {
         val effectiveBrand = resolveEffectiveBrand(overrideBrandId)
         val payload = JSONObject().apply {
             if (effectiveBrand.isNotEmpty()) put("brand_id", effectiveBrand)
             if (receiptId.isNotEmpty()) put("receipt_id", receiptId)
+            if (receiptToken.isNotEmpty()) put("receipt_token", receiptToken)
             put("site_id", siteId)
             if (zoneId.isNotEmpty()) put("zone_id", zoneId)
             if (userKey.isNotEmpty()) put("user_key", userKey)
@@ -644,8 +715,25 @@ class AdsosClient(
         }
         conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
         conn.disconnect()
-        return code
+        var rId = receiptId
+        var rTok = receiptToken
+        if (text.isNotBlank()) {
+            runCatching {
+                val obj = JSONObject(text)
+                val rid = obj.optString("receipt_id").ifEmpty { obj.optString("receiptId") }
+                val rtok = obj.optString("receipt_token").ifEmpty { obj.optString("receiptToken") }
+                if (rid.isNotEmpty()) rId = rid
+                if (rtok.isNotEmpty()) rTok = rtok
+            }
+        }
+        return CmpReceiptResult(
+            status = code,
+            receiptId = rId,
+            receiptToken = rTok,
+        )
     }
 
     fun releaseOnNoRender(decision: Decision, reason: String = "no_render"): Int {

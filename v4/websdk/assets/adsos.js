@@ -360,9 +360,12 @@
   function normalizeConsent(input) {
     var c = input || { region: 'NONE' };
     var rawSid = c.gppSid !== undefined ? c.gppSid : c.gpp_sid;
-    var gppSid = Array.isArray(rawSid)
-      ? rawSid.join(',')
-      : (rawSid !== undefined && rawSid !== null && String(rawSid) !== '' ? String(rawSid) : undefined);
+    var filteredSidArr = Array.isArray(rawSid)
+      ? rawSid.filter(function (x) { var n = Number(x); return Number.isFinite(n) ? n > 0 : String(x).trim() !== ''; })
+      : null;
+    var gppSid = filteredSidArr
+      ? (filteredSidArr.length ? filteredSidArr.join(',') : undefined)
+      : (rawSid !== undefined && rawSid !== null && String(rawSid) !== '' && String(rawSid) !== '0' && String(rawSid) !== '-1' ? String(rawSid) : undefined);
     var navGpc = typeof navigator !== 'undefined' && navigator.globalPrivacyControl === true;
     var gpc = Boolean(c.gpc || navGpc);
     var out = {
@@ -646,9 +649,21 @@
     var safeTag = sanitizeSafeHref(clickTagUrl);
     var lit = JSON.stringify(safeTag || '');
     return (
-      '<script>(function(){' +
-      'window.clickTag=' + lit + ';' +
-      'window.adsosTriggerClick=function(href){try{parent.postMessage({type:"adsos:click",href:href||window.clickTag||""},"*");}catch(e){}};' +
+      '<base target="_blank">' +
+      '<script data-adsos-bundle-bridge="1">(function(){' +
+      'if(window.__adsosBundleBridgeInstalled)return;' +
+      'window.__adsosBundleBridgeInstalled=true;' +
+      'var ct=' + lit + '||(typeof window.clickTag==="string"&&window.clickTag?window.clickTag:"");' +
+      'var rid="";' +
+      'try{if(window.name&&window.name.charAt(0)==="{"){var wn=JSON.parse(window.name);if(wn&&typeof wn==="object"){if(!ct&&typeof wn.clickTag==="string")ct=wn.clickTag;if(typeof wn.requestId==="string")rid=wn.requestId;}}}catch(_){}' +
+      'try{var hp=new URLSearchParams((location.hash||"").replace(/^#/,""));if(!ct)ct=hp.get("adsos_click")||hp.get("clickTag")||"";if(!rid)rid=hp.get("rid")||hp.get("requestId")||"";}catch(_){}' +
+      'try{var sp=new URLSearchParams(location.search||"");if(!ct)ct=sp.get("clickTag")||sp.get("adsos_click")||"";if(!rid)rid=sp.get("rid")||sp.get("requestId")||"";}catch(_){}' +
+      'if(ct&&/^https?:\\/\\//i.test(ct)){window.clickTag=ct;window.CLICKTAG=ct;}' +
+      'function isTrackedClickHref(u){return typeof u==="string"&&/\\/v1\\/(?:track\\/)?click(?:\\?|$)/i.test(u);}' +
+      'function postClick(href){var raw=String(href||"");var chosen=isTrackedClickHref(raw)?raw:(window.clickTag||ct||raw);if(!chosen)return;try{parent.postMessage({schema:"' + SANDBOX_MSG_SCHEMA + '",type:"adsos:sandbox-click",requestId:rid,href:chosen,rawHref:raw,clickTag:window.clickTag||ct||"",ts:Date.now()},"*");}catch(e){}}' +
+      'window.adsosTriggerClick=postClick;' +
+      'window.open=function(u){postClick(u||window.clickTag||ct);return null;};' +
+      'document.addEventListener("click",function(ev){var a=ev.target&&ev.target.closest?ev.target.closest("a"):null;if(!a)return;var rawHref=a.getAttribute("href")||"";ev.preventDefault();ev.stopPropagation();postClick(rawHref||window.clickTag||ct);},true);' +
       '})();<\/script>'
     );
   }
@@ -1080,12 +1095,18 @@
             }
           });
           if (gppData && typeof gppData === 'object') {
-            if (gppData.gppString) merged.gpp = String(gppData.gppString);
-            if (Array.isArray(gppData.applicableSections) && gppData.applicableSections.length) {
-              merged.gppSid = gppData.applicableSections.join(',');
-            }
-            if ((merged.gpp || merged.gppSid) && (!merged.region || merged.region === 'NONE')) {
-              merged.region = 'GPP';
+            var gppStr = gppData.gppString ? String(gppData.gppString).trim() : '';
+            var validSids = Array.isArray(gppData.applicableSections)
+              ? gppData.applicableSections.map(Number).filter(function (n) { return Number.isFinite(n) && n > 0; })
+              : [];
+            if (gppStr) {
+              merged.gpp = gppStr;
+              if (validSids.length) {
+                merged.gppSid = validSids.join(',');
+              }
+              if (!merged.region || merged.region === 'NONE') {
+                merged.region = 'GPP';
+              }
             }
           }
         } catch (_) {}
@@ -1478,18 +1499,21 @@
     } else if (typeof window !== 'undefined') {
       if (o.sameTabClick === true) {
         if (window.location) window.location.href = navUrl;
-      } else {
-        var opened = null;
-        if (typeof window.open === 'function') {
-          try {
-            opened = window.open(navUrl, '_blank', 'noopener,noreferrer');
-          } catch (_) {
-            opened = null;
+      } else if (typeof window.open === 'function') {
+        try {
+          var opened = window.open(navUrl, '_blank');
+          if (opened) {
+            try { opened.opener = null; } catch (_) {}
           }
-        }
-        if (!opened && window.location) {
-          window.location.href = navUrl;
-        }
+        } catch (_) {}
+      } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        try {
+          var clickLink = document.createElement('a');
+          clickLink.href = navUrl;
+          clickLink.target = '_blank';
+          clickLink.rel = 'noopener noreferrer';
+          if (typeof clickLink.click === 'function') clickLink.click();
+        } catch (_) {}
       }
     }
     return { ok: true, url: navUrl, eid: eid };
@@ -1933,22 +1957,32 @@
       if (bundleParsed.protocol !== 'http:' && bundleParsed.protocol !== 'https:') {
         throw new Error('adsos: unsafe bundleUrl scheme');
       }
-      // [P0-SDK-03] Inject clickTag query param + click postMessage bridge for html5_bundle creatives.
+      // [P0-SDK-03 / F01] Pass clickTag via iframe.name JSON + ?clickTag query + #adsos_click hash
+      // and listen for postMessage from html5_bundle iframe.contentWindow.
       var bundleClickTarget = sanitizeSafeHref(
         d.clickRedirectUrl || d.click_redirect_url || (d.trackers && d.trackers.click) || buildEndpointUrl(endpoint, '/v1/click')
       );
-      if (bundleClickTarget && !bundleParsed.searchParams.has('clickTag')) {
-        bundleParsed.searchParams.set('clickTag', bundleClickTarget);
+      if (bundleClickTarget) {
+        if (!bundleParsed.searchParams.has('clickTag')) {
+          bundleParsed.searchParams.set('clickTag', bundleClickTarget);
+        }
+        var bundleHashParams = new URLSearchParams((bundleParsed.hash || '').replace(/^#/, ''));
+        if (!bundleHashParams.has('adsos_click')) {
+          bundleHashParams.set('adsos_click', bundleClickTarget);
+        }
+        if (d.requestId && !bundleHashParams.has('rid')) {
+          bundleHashParams.set('rid', String(d.requestId));
+        }
+        bundleParsed.hash = bundleHashParams.toString();
+        iframe.name = JSON.stringify({
+          clickTag: bundleClickTarget,
+          requestId: String(d.requestId || ''),
+        });
       }
       iframe.setAttribute('data-isolation', 'html5-bundle');
       iframe.setAttribute('data-adsos-bundle', '1');
       iframe.src = bundleParsed.toString();
       mount.appendChild(iframe);
-      try {
-        if (iframe.contentWindow && bundleClickTarget) {
-          iframe.contentWindow.clickTag = bundleClickTarget;
-        }
-      } catch (_) {}
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         var bundleBridgeKey = '__adsosSandboxBridge__';
         if (typeof container[bundleBridgeKey] === 'function') {
@@ -1960,13 +1994,21 @@
           if (iframe.contentWindow && ev.source && ev.source !== iframe.contentWindow) return;
           if (ev.origin && ev.origin !== bundleOrigin && ev.origin !== 'null') return;
           var msg = ev.data;
-          var isBundleClick = msg.type === 'adsos:click' || (msg.schema === SANDBOX_MSG_SCHEMA && msg.type === 'adsos-sandbox-click');
+          var isBundleClick =
+            msg.type === 'adsos:sandbox-click' ||
+            msg.type === 'adsos:click' ||
+            (msg.schema === SANDBOX_MSG_SCHEMA && (msg.type === 'adsos-sandbox-click' || msg.type === 'adsos:sandbox-click'));
           if (!isBundleClick) return;
+          if (d.requestId && msg.requestId && String(msg.requestId) !== String(d.requestId)) return;
           var rawHref = msg.href || msg.clickTag || bundleClickTarget;
           var checkTarget = isAllowedSandboxClickTarget(String(rawHref || ''), d, endpoint, opts);
-          var finalHref = checkTarget.ok ? checkTarget.url : bundleClickTarget;
-          if (!finalHref) return;
-          dispatchTrackedClick(finalHref, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint }));
+          if (!checkTarget.ok || !checkTarget.url) return;
+          dispatchTrackedClick(
+            checkTarget.url,
+            opts.session,
+            opts.config,
+            Object.assign({}, opts, { endpoint: endpoint, sameTabClick: false })
+          );
         };
         window.addEventListener('message', bundleHandler);
         container[bundleBridgeKey] = bundleHandler;

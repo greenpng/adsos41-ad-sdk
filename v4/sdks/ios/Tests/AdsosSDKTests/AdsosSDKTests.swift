@@ -80,11 +80,11 @@ private final class MockURLProtocol: URLProtocol {
 }
 
 final class AdsosSDKTests: XCTestCase {
-    private func makeClient() -> AdsosClient {
-        let cfg = URLSessionConfiguration.ephemeral
+    private func makeClient(endpoint: String = "https://ads.example.com") -> AdsosClient {
+        let cfg = AdsosClient.makeDefaultSecureConfiguration(ephemeral: true)
         cfg.protocolClasses = [MockURLProtocol.self]
         let session = URLSession(configuration: cfg)
-        return AdsosClient(endpoint: URL(string: "https://ads.example.com")!, session: session)
+        return try! AdsosClient(endpoint: URL(string: endpoint)!, session: session)
     }
 
     func testRequestAdTrackImpressionViewabilityAndRelease() async throws {
@@ -113,7 +113,9 @@ final class AdsosSDKTests: XCTestCase {
                     ],
                 ]
                 return (200, try! JSONSerialization.data(withJSONObject: payload))
-            case "/v1/events/batch", "/v1/reservations/release", "/v1/public/ad-feedback", "/v1/public/cmp/receipt":
+            case "/v1/public/cmp/receipt":
+                return (200, Data("{\"ok\":true,\"receipt_id\":\"cmp_ios_01\",\"receipt_token\":\"cmptok_ios_secret_01\"}".utf8))
+            case "/v1/events/batch", "/v1/reservations/release", "/v1/public/ad-feedback":
                 return (200, Data("{\"ok\":true}".utf8))
             default:
                 return (404, Data())
@@ -181,8 +183,10 @@ final class AdsosSDKTests: XCTestCase {
         XCTAssertEqual(clkStatus, 200)
         let fbStatus = try await client.reportAdFeedback(decision: decision, reasonCode: "misleading", action: "report")
         XCTAssertEqual(fbStatus, 200)
-        let cmpStatus = try await client.submitCmpReceipt(siteId: "site_1", consentMode: "tcf_v2", region: "GDPR", gdprApplies: true)
-        XCTAssertEqual(cmpStatus, 200)
+        let cmpRes = try await client.submitCmpReceipt(siteId: "site_1", consentMode: "tcf_v2", region: "GDPR", gdprApplies: true)
+        XCTAssertEqual(cmpRes.status, 200)
+        XCTAssertEqual(cmpRes.receiptId, "cmp_ios_01")
+        XCTAssertEqual(cmpRes.receiptToken, "cmptok_ios_secret_01")
     }
 
     func testNoFillAndServerError() async throws {
@@ -230,6 +234,50 @@ final class AdsosSDKTests: XCTestCase {
             trackers: trackers, landingUrl: "data:text/html,xss", deepLinkUrl: "vbscript:x"
         )
         XCTAssertNil(client.resolveSafeLanding(bothUnsafe))
+
+        // G09: TLS 1.3 minimum protocol, non-loopback http:// endpoint rejection, and allow_http_landing_urls enforcement.
+        XCTAssertEqual(AdsosClient.makeDefaultSecureConfiguration().tlsMinimumSupportedProtocolVersion, .TLSv13)
+        XCTAssertTrue(AdsosClient.isSecurePlatformURL(URL(string: "https://ads.example.com")!))
+        XCTAssertTrue(AdsosClient.isSecurePlatformURL(URL(string: "http://127.0.0.1:8080")!))
+        XCTAssertTrue(AdsosClient.isSecurePlatformURL(URL(string: "http://localhost:8080")!))
+        XCTAssertFalse(AdsosClient.isSecurePlatformURL(URL(string: "http://ads.example.com")!))
+        XCTAssertThrowsError(try AdsosClient(endpoint: URL(string: "http://ads.example.com")!))
+
+        let httpLandingDisallowed = AdsosClient.Decision(
+            requestId: "r_http_no", auctionId: "a1", campaignId: "c1", creativeId: "cr1",
+            billingModel: "CPC", format: "banner", kind: "html",
+            html: nil, imageUrl: nil, videoUrl: nil, bundleUrl: nil,
+            trackers: trackers, landingUrl: "http://legacy.advertiser.example/offer",
+            clickRedirectUrl: "http://insecure.click.example/v1/click?rid=r_http_no"
+        )
+        XCTAssertNil(client.resolveSafeLanding(httpLandingDisallowed))
+        XCTAssertNil(client.resolveDualTrackClick(httpLandingDisallowed))
+
+        let allowHttpCompliance = try! JSONDecoder().decode(
+            AdsosClient.ComplianceDecision.self,
+            from: Data("{\"allow_http_landing_urls\":true}".utf8)
+        )
+        let httpLandingAllowed = AdsosClient.Decision(
+            requestId: "r_http_yes", auctionId: "a1", campaignId: "c1", creativeId: "cr1",
+            billingModel: "CPC", format: "banner", kind: "html",
+            html: nil, imageUrl: nil, videoUrl: nil, bundleUrl: nil,
+            trackers: trackers, landingUrl: "http://legacy.advertiser.example/offer",
+            clickId: "cid_http_1",
+            clickRedirectUrl: "https://ads.example.com/v1/click?rid=r_http_yes&redirect=1",
+            compliance: allowHttpCompliance
+        )
+        XCTAssertEqual(client.resolveSafeLanding(httpLandingAllowed)?.absoluteString, "http://legacy.advertiser.example/offer")
+        XCTAssertEqual(client.resolveDualTrackClick(httpLandingAllowed)?.mode, "redirect")
+
+        // html5_bundle URL resolution & validation
+        let resolvedBundle = AdsosMraidBridge.resolveBundleEntryURL(
+            "https://cdn.example.com/bundle/0123456789abcdef0123456789abcdef/",
+            clickTargetURL: "https://ads.example.com/v1/click?rid=r1&sig=s1&redirect=1"
+        )
+        XCTAssertNotNil(resolvedBundle)
+        XCTAssertTrue(resolvedBundle!.absoluteString.hasPrefix("https://cdn.example.com/bundle/0123456789abcdef0123456789abcdef/index.html?clickTag="))
+        XCTAssertTrue(resolvedBundle!.absoluteString.contains("#adsos_click="))
+        XCTAssertNil(AdsosMraidBridge.resolveBundleEntryURL("http://insecure-cdn.example.com/bundle/abc/"))
     }
 
     func testMraidBridgeGatingScriptGenerationAndHttpsValidation() {
@@ -381,10 +429,49 @@ final class AdsosSDKTests: XCTestCase {
         XCTAssertEqual(banner.mraidState, "default")
         XCTAssertEqual(closedCount, 0)
 
+        // Verify NSNumber-bridged resize updates banner frame and renders 50x50 close control.
+        banner.frame = CGRect(x: 10, y: 20, width: 320, height: 50)
+        XCTAssertTrue(banner.handleMraidMessage([
+            "action": "resize",
+            "width": NSNumber(value: 300.0),
+            "height": NSNumber(value: 250.0),
+            "offsetX": NSNumber(value: 5),
+            "offsetY": NSNumber(value: 15),
+            "allowOffscreen": true,
+        ]))
+        XCTAssertEqual(banner.mraidState, "resized")
+        XCTAssertEqual(banner.frame, CGRect(x: 15, y: 35, width: 300, height: 250))
+        XCTAssertTrue(banner.isMraidResizeCloseControlVisible)
+        XCTAssertEqual(banner.mraidResizeCloseControlSize, CGSize(width: 50, height: 50))
+
+        XCTAssertTrue(banner.handleMraidMessage(["action": "close"])) // resized -> default + restore frame
+        XCTAssertEqual(banner.mraidState, "default")
+        XCTAssertEqual(banner.frame, CGRect(x: 10, y: 20, width: 320, height: 50))
+        XCTAssertFalse(banner.isMraidResizeCloseControlVisible)
+
+        // Verify full-banner UITapGestureRecognizer is disabled for MRAID creatives and missing html5_bundle fails closed.
+        let trackers = AdsosClient.Decision.Trackers(impression: "", viewability: "", click: "")
+        let mraidDec = AdsosClient.Decision(
+            requestId: "r_mraid_tap", campaignId: "c1", creativeId: "cr1",
+            kind: "mraid", html: "<div>Interactive</div>", trackers: trackers
+        )
+        banner.renderDecision(mraidDec)
+        XCTAssertTrue(banner.mraidEnabledForActiveCreative)
+        XCTAssertFalse(banner.isCreativeTapGestureEnabled)
+
+        let badBundleBanner = AdsosBannerView(client: client, frame: CGRect(x: 0, y: 0, width: 300, height: 250))
+        let missingBundleDec = AdsosClient.Decision(
+            requestId: "r_bad_bundle", campaignId: "c1", creativeId: "cr_bnd",
+            kind: "html5_bundle", html: nil, bundleUrl: nil, trackers: trackers
+        )
+        badBundleBanner.renderDecision(missingBundleDec)
+        XCTAssertTrue(badBundleBanner.hasRenderFailed)
+        XCTAssertFalse(badBundleBanner.hasRenderedImpression)
+
         XCTAssertTrue(banner.handleMraidMessage(["action": "close"])) // default -> hidden + onClose
         XCTAssertEqual(banner.mraidState, "hidden")
         XCTAssertEqual(closedCount, 1)
-        XCTAssertEqual(states, ["expanded", "default", "hidden"])
+        XCTAssertTrue(states.contains("resized") && states.contains("expanded") && states.contains("default") && states.contains("hidden"))
 
         banner.onBackground()
         banner.onForeground()

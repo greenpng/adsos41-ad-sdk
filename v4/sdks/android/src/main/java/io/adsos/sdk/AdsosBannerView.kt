@@ -525,6 +525,52 @@ object AdsosMraidBridge {
         """.trimIndent()
     }
 
+    /**
+     * Resolves and validates a safe `html5_bundle` entry URL (`https://` or loopback `http://`),
+     * appending `/index.html` when needed and injecting `clickTag` + `#adsos_click` parameters.
+     */
+    fun resolveBundleEntryUrl(rawBundleUrl: String?, clickTargetUrl: String? = null): String? {
+        val trimmed = rawBundleUrl?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > 2048) return null
+        for (ch in trimmed) {
+            if (ch <= ' ' || ch == '\u007f') return null
+        }
+        if (!AdsosClient.isSecurePlatformUrl(trimmed)) return null
+        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (parsed.userInfo != null) return null
+        val pathPart = parsed.path.orEmpty()
+        val baseEntry = if (pathPart.endsWith(".html", ignoreCase = true) || pathPart.endsWith(".htm", ignoreCase = true)) {
+            trimmed
+        } else {
+            val qIdx = trimmed.indexOf('?')
+            val hIdx = trimmed.indexOf('#')
+            val cutIdx = listOf(qIdx, hIdx).filter { it >= 0 }.minOrNull() ?: trimmed.length
+            val prefix = trimmed.substring(0, cutIdx).trimEnd('/')
+            val suffix = trimmed.substring(cutIdx)
+            "$prefix/index.html$suffix"
+        }
+        val safeClick = clickTargetUrl?.trim()?.takeIf { AdsosClient.isSecurePlatformUrl(it) } ?: return baseEntry
+        val encodedClick = runCatching { java.net.URLEncoder.encode(safeClick, "UTF-8") }.getOrDefault("")
+        if (encodedClick.isEmpty()) return baseEntry
+        val hashIdx = baseEntry.indexOf('#')
+        val withoutHash = if (hashIdx >= 0) baseEntry.substring(0, hashIdx) else baseEntry
+        val existingHash = if (hashIdx >= 0) baseEntry.substring(hashIdx + 1) else ""
+        val withQuery = if (withoutHash.contains("clickTag=")) {
+            withoutHash
+        } else {
+            val sep = if (withoutHash.contains('?')) "&" else "?"
+            "${withoutHash}${sep}clickTag=$encodedClick"
+        }
+        val withHash = if (existingHash.contains("adsos_click=")) {
+            existingHash
+        } else if (existingHash.isEmpty()) {
+            "adsos_click=$encodedClick"
+        } else {
+            "$existingHash&adsos_click=$encodedClick"
+        }
+        return "$withQuery#$withHash"
+    }
+
     fun buildCreativeDocument(
         decision: AdsosClient.Decision,
         allowRichMediaMraid: Boolean,
@@ -533,8 +579,11 @@ object AdsosMraidBridge {
     ): CreativeDocument {
         val mraidEnabled = shouldEnableMraid(decision, allowRichMediaMraid)
         val csp = if (mraidEnabled) MRAID_CSP else STATIC_CSP
+        val resolvedBundle = resolveBundleEntryUrl(decision.bundleUrl, decision.clickRedirectUrl ?: decision.clickUrl)
         val bodyHtml = decision.html ?: if (!decision.imageUrl.isNullOrEmpty()) {
             "<img src=\"${decision.imageUrl}\" style=\"width:100%;height:100%;object-fit:contain;display:block\"/>"
+        } else if (resolvedBundle != null) {
+            "<iframe src=\"$resolvedBundle\" style=\"border:0;width:100%;height:100%;display:block\" sandbox=\"allow-scripts allow-popups allow-popups-to-escape-sandbox\" referrerpolicy=\"no-referrer\"></iframe>"
         } else {
             ""
         }
@@ -545,7 +594,7 @@ object AdsosMraidBridge {
         }
         val doc = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
             "<meta http-equiv=\"Content-Security-Policy\" content=\"$csp\">" +
-            "<style>html,body{margin:0;padding:0;overflow:hidden}</style>" +
+            "<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}</style>" +
             bridgeTag +
             "</head><body>" + bodyHtml + "</body></html>"
         return CreativeDocument(html = doc, mraidEnabled = mraidEnabled, csp = csp)
@@ -596,6 +645,10 @@ class AdsosBannerView @JvmOverloads constructor(
     var mraidOrientationProperties: AdsosMraidBridge.OrientationProperties = AdsosMraidBridge.OrientationProperties()
         private set
     private var lastMraidExposedPct: Double? = null
+    private var defaultLayoutWidth: Int? = null
+    private var defaultLayoutHeight: Int? = null
+    private var mraidResizeCloseView: View? = null
+    private var activeBundleEntryUrl: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var webView: WebView? = null
     private var locale: String = "en"
@@ -643,10 +696,46 @@ class AdsosBannerView @JvmOverloads constructor(
         return true
     }
 
+    internal fun getMraidResizeCloseRegion(): View? = mraidResizeCloseView
+    internal fun hasRenderedImpression(): Boolean = rendered
+    internal fun hasRenderFailed(): Boolean = renderFailed
+    internal fun getActiveBundleEntryUrl(): String? = activeBundleEntryUrl
+
+    private fun removeMraidResizeCloseRegion() {
+        val closeView = mraidResizeCloseView
+        if (closeView != null) {
+            removeView(closeView)
+            mraidResizeCloseView = null
+        }
+    }
+
+    private fun restoreDefaultMraidLayout() {
+        removeMraidResizeCloseRegion()
+        val origW = defaultLayoutWidth
+        val origH = defaultLayoutHeight
+        if (origW != null && origH != null) {
+            val lp = layoutParams ?: FrameLayout.LayoutParams(origW, origH)
+            lp.width = origW
+            lp.height = origH
+            layoutParams = lp
+        }
+        translationX = 0f
+        translationY = 0f
+        defaultLayoutWidth = null
+        defaultLayoutHeight = null
+        requestLayout()
+    }
+
     internal fun handleMraidClose() {
         if (mraidState == "expanded" || mraidState == "resized") {
+            restoreDefaultMraidLayout()
+            mraidResizeProperties = null
             mraidState = "default"
             onMraidStateChange?.invoke(mraidState)
+            webView?.evaluateJavascript(
+                "window.__adsosMraidHost && window.__adsosMraidHost.setState('default');",
+                null,
+            )
             return
         }
         mraidState = "hidden"
@@ -661,6 +750,7 @@ class AdsosBannerView @JvmOverloads constructor(
     }
 
     internal fun handleMraidUnload() {
+        restoreDefaultMraidLayout()
         mraidState = "hidden"
         onMraidStateChange?.invoke(mraidState)
         visibility = View.GONE
@@ -677,6 +767,52 @@ class AdsosBannerView @JvmOverloads constructor(
 
     internal fun handleMraidResize(width: Int, height: Int, offsetX: Int, offsetY: Int, allowOffscreen: Boolean): Boolean {
         if (width <= 0 || height <= 0) return false
+        val dm = context.resources.displayMetrics
+        val density = max(1f, dm.density)
+        val screenW = max(1, (dm.widthPixels / density).roundToInt())
+        val screenH = max(1, (dm.heightPixels / density).roundToInt())
+        if (!allowOffscreen && (width > screenW || height > screenH)) {
+            return false
+        }
+        if (defaultLayoutWidth == null && defaultLayoutHeight == null) {
+            defaultLayoutWidth = layoutParams?.width ?: if (this.width > 0) this.width else LayoutParams.WRAP_CONTENT
+            defaultLayoutHeight = layoutParams?.height ?: if (this.height > 0) this.height else LayoutParams.WRAP_CONTENT
+        }
+        val wPx = max(1, (width * density).roundToInt())
+        val hPx = max(1, (height * density).roundToInt())
+        var oxPx = (offsetX * density).roundToInt()
+        var oyPx = (offsetY * density).roundToInt()
+        if (!allowOffscreen) {
+            oxPx = oxPx.coerceIn(0, max(0, dm.widthPixels - wPx))
+            oyPx = oyPx.coerceIn(0, max(0, dm.heightPixels - hPx))
+        }
+        val lp = layoutParams ?: FrameLayout.LayoutParams(wPx, hPx)
+        lp.width = wPx
+        lp.height = hPx
+        layoutParams = lp
+        translationX = oxPx.toFloat()
+        translationY = oyPx.toFloat()
+
+        // MRAID 3.0 spec: host MUST always render an active >=50x50dp close tap target on resize().
+        removeMraidResizeCloseRegion()
+        val closeSizePx = max(50, (50f * density).roundToInt())
+        val closeRegion = Button(context).apply {
+            tag = "adsos-mraid-resize-close"
+            text = if (useCustomClose) "" else "×"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(if (useCustomClose) Color.TRANSPARENT else Color.argb(170, 15, 23, 42))
+            contentDescription = "Close resized ad"
+            minimumWidth = closeSizePx
+            minimumHeight = closeSizePx
+            setPadding(0, 0, 0, 0)
+            setOnClickListener { handleMraidClose() }
+        }
+        val closeLp = LayoutParams(closeSizePx, closeSizePx, Gravity.TOP or Gravity.END)
+        addView(closeRegion, closeLp)
+        mraidResizeCloseView = closeRegion
+        requestLayout()
+
         val props = AdsosMraidBridge.ResizeProperties(width, height, offsetX, offsetY, allowOffscreen)
         mraidResizeProperties = props
         mraidState = "resized"
@@ -985,36 +1121,84 @@ class AdsosBannerView @JvmOverloads constructor(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun renderIntoWebView(decision: AdsosClient.Decision) {
+    internal fun renderIntoWebView(decision: AdsosClient.Decision) {
         removeAllViews()
+        mraidResizeCloseView = null
+        activeBundleEntryUrl = null
         viewAnchorSig = decision.viewAnchorToken.orEmpty()
+
+        val isBundleCreative = decision.kind.equals("html5_bundle", ignoreCase = true) ||
+            (!decision.bundleUrl.isNullOrBlank() && decision.html.isNullOrBlank())
+        val resolvedBundleUrl = if (isBundleCreative) {
+            AdsosMraidBridge.resolveBundleEntryUrl(
+                decision.bundleUrl,
+                decision.clickRedirectUrl ?: decision.clickUrl,
+            )
+        } else {
+            null
+        }
+        if (isBundleCreative && resolvedBundleUrl == null && decision.html.isNullOrBlank()) {
+            // Fail closed: NEVER render a blank <body></body> and emit a billable impression!
+            failRender(decision, "missing_or_unsafe_bundle_url")
+            return
+        }
+
+        val metrics = buildMraidMetrics(decision)
+        val env = buildMraidEnv()
         val doc = AdsosMraidBridge.buildCreativeDocument(
             decision = decision,
             allowRichMediaMraid = allowRichMediaMraid,
-            env = buildMraidEnv(),
-            metrics = buildMraidMetrics(decision),
+            env = env,
+            metrics = metrics,
         )
+        val bridgeJs = if (doc.mraidEnabled) {
+            AdsosMraidBridge.buildBridgeScript(
+                AdsosMraidBridge.resolvePlacementType(decision),
+                decision.width,
+                decision.height,
+                false,
+                env,
+                metrics,
+            )
+        } else {
+            ""
+        }
         mraidEnabledForActiveCreative = doc.mraidEnabled
         lastMraidViewable = null
         lastMraidExposedPct = null
         useCustomClose = false
         mraidResizeProperties = null
         mraidState = if (doc.mraidEnabled) "loading" else "default"
+        activeBundleEntryUrl = resolvedBundleUrl
 
         val wv = WebView(context).apply {
-            settings.javaScriptEnabled = doc.mraidEnabled
+            settings.javaScriptEnabled = doc.mraidEnabled || resolvedBundleUrl != null
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.domStorageEnabled = false
             if (doc.mraidEnabled) {
                 addJavascriptInterface(MraidNativeInterface(), "__adsosMraidNative")
+            } else if (resolvedBundleUrl == null) {
+                // Only attach full-banner tap interceptor for static non-MRAID/non-bundle creatives
+                // so internal MRAID/HTML5 touches are never hijacked before mraid.open().
+                setOnClickListener { handleCreativeTap(decision) }
             }
-            setOnClickListener { handleCreativeTap(decision) }
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    if (doc.mraidEnabled && resolvedBundleUrl != null && bridgeJs.isNotEmpty()) {
+                        view?.evaluateJavascript(bridgeJs, null)
+                    }
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (renderFailed || assetLoaded || passbackActive || activeDecision != decision) return
+                    if (url == "about:blank" && resolvedBundleUrl != null) return
                     assetLoaded = true
                     if (doc.mraidEnabled) {
+                        if (resolvedBundleUrl != null && bridgeJs.isNotEmpty()) {
+                            view?.evaluateJavascript(bridgeJs, null)
+                        }
                         mraidState = "default"
                         onMraidStateChange?.invoke(mraidState)
                         view?.evaluateJavascript("window.__adsosMraidHost && window.__adsosMraidHost.setReady();", null)
@@ -1033,6 +1217,22 @@ class AdsosBannerView @JvmOverloads constructor(
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val targetUrl = request?.url?.toString().orEmpty()
+                    if (resolvedBundleUrl != null && targetUrl.isNotEmpty()) {
+                        val bundlePrefix = resolvedBundleUrl.substringBefore("?").substringBefore("#").substringBeforeLast("/")
+                        if (bundlePrefix.isNotEmpty() && targetUrl.startsWith(bundlePrefix)) {
+                            return false
+                        }
+                    }
+                    if (doc.mraidEnabled) {
+                        if (request != null && !request.isForMainFrame) {
+                            return false
+                        }
+                        if (AdsosMraidBridge.isValidHttpsUrl(targetUrl)) {
+                            handleMraidOpenUrl(targetUrl)
+                        }
+                        return true
+                    }
                     handleCreativeTap(decision)
                     return true
                 }
@@ -1041,7 +1241,11 @@ class AdsosBannerView @JvmOverloads constructor(
         webView = wv
         addView(wv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         renderComplianceOverlay(decision)
-        wv.loadDataWithBaseURL(null, doc.html, "text/html", "utf-8", null)
+        if (resolvedBundleUrl != null) {
+            wv.loadUrl(resolvedBundleUrl)
+        } else {
+            wv.loadDataWithBaseURL(null, doc.html, "text/html", "utf-8", null)
+        }
     }
 
     private fun renderComplianceOverlay(decision: AdsosClient.Decision) {

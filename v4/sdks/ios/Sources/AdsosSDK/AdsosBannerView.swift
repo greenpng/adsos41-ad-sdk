@@ -560,6 +560,45 @@ public enum AdsosMraidBridge {
         """
     }
 
+    /// Resolves and validates a safe `html5_bundle` entry URL (`https://` or loopback `http://`),
+    /// normalizing trailing directory paths to `/index.html` and injecting `clickTag` + `#adsos_click`.
+    public static func resolveBundleEntryURL(_ rawBundleURL: String?, clickTargetURL: String? = nil) -> URL? {
+        guard let raw = rawBundleURL else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 2048,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil,
+              let initialURL = URL(string: trimmed),
+              AdsosClient.isSecurePlatformURL(initialURL),
+              var comps = URLComponents(url: initialURL, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        let lowerPath = comps.path.lowercased()
+        if !lowerPath.hasSuffix(".html") && !lowerPath.hasSuffix(".htm") {
+            let basePath = comps.path.hasSuffix("/") ? String(comps.path.dropLast()) : comps.path
+            comps.path = basePath + "/index.html"
+        }
+        if let rawClick = clickTargetURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawClick.isEmpty,
+           let clickURL = URL(string: rawClick),
+           AdsosClient.isSecurePlatformURL(clickURL) {
+            var qItems = comps.queryItems ?? []
+            if !qItems.contains(where: { $0.name == "clickTag" }) {
+                qItems.append(URLQueryItem(name: "clickTag", value: rawClick))
+                comps.queryItems = qItems
+            }
+            var fragComps = URLComponents()
+            fragComps.query = comps.fragment
+            var fItems = fragComps.queryItems ?? []
+            if !fItems.contains(where: { $0.name == "adsos_click" }) {
+                fItems.append(URLQueryItem(name: "adsos_click", value: rawClick))
+                fragComps.queryItems = fItems
+                comps.fragment = fragComps.percentEncodedQuery
+            }
+        }
+        return comps.url
+    }
+
     public static func buildCreativeDocument(
         _ decision: AdsosClient.Decision,
         allowRichMediaMraid: Bool,
@@ -570,14 +609,27 @@ public enum AdsosMraidBridge {
     ) -> CreativeDocument {
         let mraidEnabled = shouldEnableMraid(decision, allowRichMediaMraid: allowRichMediaMraid)
         let csp = mraidEnabled ? mraidCSP : staticCSP
-        let bodyHtml = decision.html ?? (decision.imageUrl.map { "<img src=\"\($0)\" style=\"width:100%;height:100%;object-fit:contain;display:block\"/>" } ?? "")
+        let resolvedBundle = resolveBundleEntryURL(
+            decision.bundleUrl,
+            clickTargetURL: decision.clickRedirectUrl ?? decision.trackers.click
+        )
+        let bodyHtml: String
+        if let h = decision.html {
+            bodyHtml = h
+        } else if let img = decision.imageUrl {
+            bodyHtml = "<img src=\"\(img)\" style=\"width:100%;height:100%;object-fit:contain;display:block\"/>"
+        } else if let bUrl = resolvedBundle {
+            bodyHtml = "<iframe src=\"\(bUrl.absoluteString)\" style=\"border:0;width:100%;height:100%;display:block\" sandbox=\"allow-scripts allow-popups allow-popups-to-escape-sandbox\" referrerpolicy=\"no-referrer\"></iframe>"
+        } else {
+            bodyHtml = ""
+        }
         let bridgeTag = mraidEnabled
             ? "<script>\(buildBridgeScript(placementType: resolvePlacementType(decision), width: width, height: height, env: env, metrics: metrics))</script>"
             : ""
         let doc = """
         <!DOCTYPE html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(csp)">
-        <style>html,body{margin:0;padding:0;overflow:hidden}</style>\(bridgeTag)</head><body>\(bodyHtml)</body></html>
+        <style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden}</style>\(bridgeTag)</head><body>\(bodyHtml)</body></html>
         """
         return CreativeDocument(html: doc, mraidEnabled: mraidEnabled, csp: csp)
     }
@@ -597,15 +649,74 @@ private final class WeakMraidScriptHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// Thread-safe `nonisolated` container for Timer and NotificationCenter observer tokens so
+/// `nonisolated deinit` in Swift 6 strict-concurrency mode never touches `@MainActor`-isolated state.
+private final class BannerLifecycleCleanupBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timer: Timer?
+    private var observers: [NSObjectProtocol] = []
+
+    func hasActiveTimer() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return timer != nil
+    }
+
+    func setTimer(_ newTimer: Timer?) {
+        let old: Timer?
+        lock.lock()
+        old = timer
+        timer = newTimer
+        lock.unlock()
+        old?.invalidate()
+    }
+
+    func invalidateTimer() {
+        setTimer(nil)
+    }
+
+    func storeObservers(_ tokens: [NSObjectProtocol]) {
+        let previous: [NSObjectProtocol]
+        lock.lock()
+        previous = observers
+        observers = tokens
+        lock.unlock()
+        for obs in previous {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func removeAllObservers() {
+        storeObservers([])
+    }
+
+    func teardown() {
+        let oldTimer: Timer?
+        let oldObservers: [NSObjectProtocol]
+        lock.lock()
+        oldTimer = timer
+        timer = nil
+        oldObservers = observers
+        observers = []
+        lock.unlock()
+        oldTimer?.invalidate()
+        for obs in oldObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+}
+
 /// AdsOS 4.0 iOS lifecycle-aware banner container view.
 /// Renders ad creatives inside a sandboxed WKWebView (or sanitized passback HTML with zero
 /// billing beacons), gates impression emission on navigation finish (calling releaseOnNoRender
 /// on navigation error), measures real window-rect intersection across foreground ticks,
 /// tracks real clicks + safe landing URLs, exposes Ad / Why this ad / Do Not Sell /
 /// Report-Mute / Close controls, and releases unrendered holds via /v1/reservations/release.
+@MainActor
 public final class AdsosBannerView: UIView, WKNavigationDelegate {
     private let client: AdsosClient
     private let webView: WKWebView
+    private var creativeTapRecognizer: UITapGestureRecognizer?
     private var activeDecision: AdsosClient.Decision?
     private var activeInput: AdsosClient.AdInput?
     private var assetLoaded = false
@@ -632,8 +743,10 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     public private(set) var mraidOrientationProperties: AdsosMraidBridge.OrientationProperties = AdsosMraidBridge.OrientationProperties()
     private var lastMraidViewable: Bool?
     private var lastMraidExposedPct: Double?
-    private var viewabilityTimer: Timer?
-    private var observers: [NSObjectProtocol] = []
+    private var defaultBannerFrame: CGRect?
+    public private(set) var activeBundleEntryURL: URL?
+    private let mraidResizeCloseButton = UIButton(type: .system)
+    private nonisolated let cleanupBox = BannerLifecycleCleanupBox()
     private let complianceBar = UIStackView()
     private let adLabel = UILabel()
     private let aiLabel = UILabel()
@@ -669,6 +782,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         self.webView.scrollView.isScrollEnabled = false
         self.webView.translatesAutoresizingMaskIntoConstraints = false
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleCreativeTap))
+        self.creativeTapRecognizer = tap
         self.webView.addGestureRecognizer(tap)
         addSubview(self.webView)
         NSLayoutConstraint.activate([
@@ -678,13 +792,69 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             webView.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
         setupComplianceBar()
+        setupMraidResizeCloseControl()
+        installLifecycleObserversIfNeeded()
+    }
+
+    private func installLifecycleObserversIfNeeded() {
         let nc = NotificationCenter.default
-        observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.onBackground()
-        })
-        observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.onForeground()
-        })
+        let bgObs = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onBackground()
+            }
+        }
+        let fgObs = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.onForeground()
+            }
+        }
+        cleanupBox.storeObservers([bgObs, fgObs])
+    }
+
+    private func setupMraidResizeCloseControl() {
+        mraidResizeCloseButton.isHidden = true
+        mraidResizeCloseButton.setTitle("×", for: .normal)
+        mraidResizeCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .bold)
+        mraidResizeCloseButton.setTitleColor(.white, for: .normal)
+        mraidResizeCloseButton.backgroundColor = UIColor.black.withAlphaComponent(0.68)
+        mraidResizeCloseButton.accessibilityLabel = "Close resized ad"
+        mraidResizeCloseButton.frame = CGRect(x: max(0, bounds.width - 50), y: 0, width: 50, height: 50)
+        mraidResizeCloseButton.autoresizingMask = [.flexibleLeftMargin, .flexibleBottomMargin]
+        mraidResizeCloseButton.addTarget(self, action: #selector(handleMraidResizeCloseTap), for: .touchUpInside)
+        addSubview(mraidResizeCloseButton)
+    }
+
+    @objc private func handleMraidResizeCloseTap() {
+        _ = handleMraidMessage(["action": "close"])
+    }
+
+    public var isMraidResizeCloseControlVisible: Bool {
+        return !mraidResizeCloseButton.isHidden
+    }
+
+    public var mraidResizeCloseControlSize: CGSize {
+        return mraidResizeCloseButton.frame.size
+    }
+
+    public var isCreativeTapGestureEnabled: Bool {
+        return creativeTapRecognizer?.isEnabled ?? false
+    }
+
+    public var hasRenderedImpression: Bool {
+        return rendered
+    }
+
+    public var hasRenderFailed: Bool {
+        return renderFailed
+    }
+
+    public override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            cleanupBox.teardown()
+        } else {
+            installLifecycleObserversIfNeeded()
+        }
     }
 
     @available(*, unavailable)
@@ -696,7 +866,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         foreground = true
         client.onForeground()
         lastTickAt = Date()
-        if rendered, !renderFailed, !passbackActive, let decision = activeDecision, viewabilityTimer == nil {
+        if rendered, !renderFailed, !passbackActive, let decision = activeDecision, !cleanupBox.hasActiveTimer() {
             startViewabilityObserver(decision)
         }
     }
@@ -705,8 +875,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         foreground = false
         client.onBackground()
         continuousVisibleMs = 0
-        viewabilityTimer?.invalidate()
-        viewabilityTimer = nil
+        cleanupBox.invalidateTimer()
     }
 
     public func load(_ input: AdsosClient.AdInput) {
@@ -720,8 +889,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         firstViewableAt = ""
         continuousVisibleMs = 0
         renderedAt = nil
-        viewabilityTimer?.invalidate()
-        viewabilityTimer = nil
+        cleanupBox.invalidateTimer()
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -846,8 +1014,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         guard let decision = activeDecision else { return }
         let inp = activeInput
         isHidden = true
-        viewabilityTimer?.invalidate()
-        viewabilityTimer = nil
+        cleanupBox.invalidateTimer()
         Task { [client] in
             _ = try? await client.reportAdFeedback(
                 decision: decision,
@@ -874,7 +1041,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     }
 
     @objc private func handleCreativeTap() {
-        guard !passbackActive, let decision = activeDecision else { return }
+        guard !passbackActive, !mraidEnabledForActiveCreative, let decision = activeDecision else { return }
         let ratio = computeVisibleRatioBps()
         let elapsedMs: Int64 = renderedAt.map { Int64(max(0, Date().timeIntervalSince($0) * 1000.0)) } ?? 0
         let fg = foreground
@@ -923,8 +1090,11 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             return true
         case "close":
             if mraidState == "expanded" || mraidState == "resized" {
+                restoreDefaultBannerFrameIfNeeded()
+                mraidResizeProperties = nil
                 mraidState = "default"
                 onMraidStateChange?(mraidState)
+                webView.evaluateJavaScript("window.__adsosMraidHost && window.__adsosMraidHost.setState('default');", completionHandler: nil)
                 return true
             }
             mraidState = "hidden"
@@ -932,10 +1102,10 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             handleCloseTap()
             return true
         case "unload":
+            restoreDefaultBannerFrameIfNeeded()
             mraidState = "hidden"
             onMraidStateChange?(mraidState)
-            viewabilityTimer?.invalidate()
-            viewabilityTimer = nil
+            cleanupBox.teardown()
             isHidden = true
             webView.loadHTMLString("", baseURL: nil)
             if let decision = activeDecision, !rendered, !renderFailed, !passbackActive {
@@ -947,12 +1117,35 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             onClose?()
             return true
         case "resize":
-            guard let rw = body["width"] as? Int, let rh = body["height"] as? Int, rw > 0, rh > 0 else {
+            let rwOpt = (body["width"] as? NSNumber)?.intValue ?? (body["width"] as? Int)
+            let rhOpt = (body["height"] as? NSNumber)?.intValue ?? (body["height"] as? Int)
+            guard let rw = rwOpt, let rh = rhOpt, rw > 0, rh > 0 else {
                 return false
             }
-            let ox = (body["offsetX"] as? Int) ?? 0
-            let oy = (body["offsetY"] as? Int) ?? 0
-            let allowOff = (body["allowOffscreen"] as? Bool) ?? true
+            let ox = (body["offsetX"] as? NSNumber)?.intValue ?? (body["offsetX"] as? Int) ?? 0
+            let oy = (body["offsetY"] as? NSNumber)?.intValue ?? (body["offsetY"] as? Int) ?? 0
+            let allowOff = (body["allowOffscreen"] as? Bool) ?? ((body["allowOffscreen"] as? NSNumber)?.boolValue ?? true)
+            let maxBounds = window?.bounds ?? superview?.bounds ?? UIScreen.main.bounds
+            if !allowOff && (CGFloat(rw) > maxBounds.width || CGFloat(rh) > maxBounds.height) {
+                return false
+            }
+            if defaultBannerFrame == nil {
+                defaultBannerFrame = frame
+            }
+            let baseOrigin = defaultBannerFrame?.origin ?? frame.origin
+            var targetX = baseOrigin.x + CGFloat(ox)
+            var targetY = baseOrigin.y + CGFloat(oy)
+            if !allowOff {
+                targetX = max(maxBounds.minX, min(targetX, maxBounds.maxX - CGFloat(rw)))
+                targetY = max(maxBounds.minY, min(targetY, maxBounds.maxY - CGFloat(rh)))
+            }
+            frame = CGRect(x: targetX, y: targetY, width: CGFloat(rw), height: CGFloat(rh))
+            mraidResizeCloseButton.setTitle(useCustomClose ? "" : "×", for: .normal)
+            mraidResizeCloseButton.backgroundColor = useCustomClose ? .clear : UIColor.black.withAlphaComponent(0.68)
+            mraidResizeCloseButton.frame = CGRect(x: max(0, CGFloat(rw) - 50), y: 0, width: 50, height: 50)
+            mraidResizeCloseButton.isHidden = false
+            bringSubviewToFront(mraidResizeCloseButton)
+
             let props = AdsosMraidBridge.ResizeProperties(width: rw, height: rh, offsetX: ox, offsetY: oy, allowOffscreen: allowOff)
             mraidResizeProperties = props
             mraidState = "resized"
@@ -960,7 +1153,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             onMraidResize?(props)
             return true
         case "setOrientationProperties":
-            let allowChange = (body["allowOrientationChange"] as? Bool) ?? true
+            let allowChange = (body["allowOrientationChange"] as? Bool) ?? ((body["allowOrientationChange"] as? NSNumber)?.boolValue ?? true)
             let rawForce = (body["forceOrientation"] as? String ?? "none").lowercased()
             let safeForce = (rawForce == "portrait" || rawForce == "landscape" || rawForce == "none") ? rawForce : "none"
             let props = AdsosMraidBridge.OrientationProperties(allowOrientationChange: allowChange, forceOrientation: safeForce)
@@ -968,7 +1161,11 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             onMraidOrientationChange?(props)
             return true
         case "useCustomClose":
-            useCustomClose = (body["useCustom"] as? Bool) ?? false
+            useCustomClose = (body["useCustom"] as? Bool) ?? ((body["useCustom"] as? NSNumber)?.boolValue ?? false)
+            if !mraidResizeCloseButton.isHidden {
+                mraidResizeCloseButton.setTitle(useCustomClose ? "" : "×", for: .normal)
+                mraidResizeCloseButton.backgroundColor = useCustomClose ? .clear : UIColor.black.withAlphaComponent(0.68)
+            }
             return true
         default:
             return false
@@ -1012,10 +1209,22 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         )
     }
 
+    private func restoreDefaultBannerFrameIfNeeded() {
+        mraidResizeCloseButton.isHidden = true
+        if let orig = defaultBannerFrame {
+            frame = orig
+            defaultBannerFrame = nil
+        }
+    }
+
     private func renderPassbackHTML(_ html: String) {
+        restoreDefaultBannerFrameIfNeeded()
+        activeBundleEntryURL = nil
         mraidEnabledForActiveCreative = false
+        creativeTapRecognizer?.isEnabled = false
         lastMraidViewable = nil
         mraidState = "default"
+        webView.configuration.userContentController.removeAllUserScripts()
         let safeDoc = """
         <!DOCTYPE html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="\(AdsosMraidBridge.staticCSP)">
@@ -1024,24 +1233,65 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         webView.loadHTMLString(safeDoc, baseURL: nil)
     }
 
-    private func renderDecision(_ decision: AdsosClient.Decision) {
+    public func renderDecision(_ decision: AdsosClient.Decision) {
+        activeDecision = decision
+        restoreDefaultBannerFrameIfNeeded()
+        activeBundleEntryURL = nil
+
+        let normKind = (decision.kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isBundleCreative = normKind == "html5_bundle" ||
+            (!(decision.bundleUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+             (decision.html ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let resolvedBundleURL = isBundleCreative
+            ? AdsosMraidBridge.resolveBundleEntryURL(
+                decision.bundleUrl,
+                clickTargetURL: decision.clickRedirectUrl ?? decision.trackers.click
+            )
+            : nil
+        if isBundleCreative && resolvedBundleURL == nil && (decision.html ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Fail closed: NEVER render a blank <body></body> and bill an empty impression!
+            handleAssetLoadFailure(URLError(.badURL))
+            return
+        }
+
         applyComplianceUI(decision)
         let metrics = buildMraidMetrics()
+        let env = buildMraidEnv()
         let doc = AdsosMraidBridge.buildCreativeDocument(
             decision,
             allowRichMediaMraid: allowRichMediaMraid,
             width: metrics.width,
             height: metrics.height,
-            env: buildMraidEnv(),
+            env: env,
             metrics: metrics
         )
         mraidEnabledForActiveCreative = doc.mraidEnabled
+        // Disable full-banner UITapGestureRecognizer when MRAID/rich-media is active so creative touches are never hijacked.
+        creativeTapRecognizer?.isEnabled = !doc.mraidEnabled && resolvedBundleURL == nil
         lastMraidViewable = nil
         lastMraidExposedPct = nil
         useCustomClose = false
         mraidResizeProperties = nil
         mraidState = doc.mraidEnabled ? "loading" : "default"
-        webView.loadHTMLString(doc.html, baseURL: nil)
+        activeBundleEntryURL = resolvedBundleURL
+
+        webView.configuration.userContentController.removeAllUserScripts()
+        if let bundleURL = resolvedBundleURL {
+            if doc.mraidEnabled {
+                let bridgeJS = AdsosMraidBridge.buildBridgeScript(
+                    placementType: AdsosMraidBridge.resolvePlacementType(decision),
+                    width: metrics.width,
+                    height: metrics.height,
+                    env: env,
+                    metrics: metrics
+                )
+                let userScript = WKUserScript(source: bridgeJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+                webView.configuration.userContentController.addUserScript(userScript)
+            }
+            webView.load(URLRequest(url: bundleURL))
+        } else {
+            webView.loadHTMLString(doc.html, baseURL: nil)
+        }
     }
 
     public func computeVisibleRatioBps() -> Int {
@@ -1103,8 +1353,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     private func handleAssetLoadFailure(_ error: Error) {
         guard !passbackActive, !renderFailed, !rendered, let decision = activeDecision else { return }
         renderFailed = true
-        viewabilityTimer?.invalidate()
-        viewabilityTimer = nil
+        cleanupBox.invalidateTimer()
         Task { [client] in
             _ = try? await client.releaseOnNoRender(decision, reason: "asset_load_error")
         }
@@ -1112,87 +1361,104 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     }
 
     private func startViewabilityObserver(_ decision: AdsosClient.Decision) {
-        viewabilityTimer?.invalidate()
+        cleanupBox.invalidateTimer()
         lastTickAt = Date()
         let isVideo = (decision.kind?.lowercased() == "video") || !(decision.videoUrl ?? "").isEmpty
         let minVisibleMs: Int64 = isVideo ? 2050 : 1050
-        viewabilityTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
-            guard let self, let current = self.activeDecision, current.requestId == decision.requestId else {
-                timer.invalidate()
+        let expectedRequestId = decision.requestId
+        let scheduled = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleViewabilityTick(expectedRequestId: expectedRequestId, minVisibleMs: minVisibleMs)
+            }
+        }
+        cleanupBox.setTimer(scheduled)
+    }
+
+    private func handleViewabilityTick(expectedRequestId: String?, minVisibleMs: Int64) {
+        guard let current = self.activeDecision, current.requestId == expectedRequestId else {
+            self.cleanupBox.invalidateTimer()
+            return
+        }
+        let ratioBps = self.computeVisibleRatioBps()
+        if !self.rendered {
+            if self.foreground, ratioBps > 0 {
+                self.emitGatedImpression(current)
+            } else {
                 return
             }
-            let ratioBps = self.computeVisibleRatioBps()
-            if !self.rendered {
-                if self.foreground, ratioBps > 0 {
-                    self.emitGatedImpression(current)
-                } else {
-                    return
-                }
-            }
-            let now = Date()
-            let visibleNow = self.foreground && ratioBps >= 5000
-            if self.mraidEnabledForActiveCreative {
-                let exposedPct = self.foreground ? Double(ratioBps) / 100.0 : 0.0
-                if self.lastMraidExposedPct != exposedPct || self.lastMraidViewable != visibleNow {
-                    self.lastMraidExposedPct = exposedPct
-                    self.lastMraidViewable = visibleNow
-                    var visRectJs = "null"
-                    if exposedPct > 0, let win = self.window {
-                        let clipped = self.convert(self.bounds, to: win).intersection(win.bounds)
-                        if !clipped.isNull {
-                            visRectJs = "{x:\(Int(clipped.origin.x.rounded())),y:\(Int(clipped.origin.y.rounded())),width:\(Int(clipped.width.rounded())),height:\(Int(clipped.height.rounded()))}"
-                        }
+        }
+        let now = Date()
+        let visibleNow = self.foreground && ratioBps >= 5000
+        if self.mraidEnabledForActiveCreative {
+            let exposedPct = self.foreground ? Double(ratioBps) / 100.0 : 0.0
+            if self.lastMraidExposedPct != exposedPct || self.lastMraidViewable != visibleNow {
+                self.lastMraidExposedPct = exposedPct
+                self.lastMraidViewable = visibleNow
+                var visRectJs = "null"
+                if exposedPct > 0, let win = self.window {
+                    let clipped = self.convert(self.bounds, to: win).intersection(win.bounds)
+                    if !clipped.isNull {
+                        visRectJs = "{x:\(Int(clipped.origin.x.rounded())),y:\(Int(clipped.origin.y.rounded())),width:\(Int(clipped.width.rounded())),height:\(Int(clipped.height.rounded()))}"
                     }
-                    let pctStr = String(format: "%.2f", exposedPct)
-                    self.webView.evaluateJavaScript(
-                        "window.__adsosMraidHost && (window.__adsosMraidHost.setExposure(\(pctStr), \(visRectJs), null), window.__adsosMraidHost.setViewable(\(visibleNow ? "true" : "false")));",
-                        completionHandler: nil
-                    )
                 }
+                let pctStr = String(format: "%.2f", exposedPct)
+                self.webView.evaluateJavaScript(
+                    "window.__adsosMraidHost && (window.__adsosMraidHost.setExposure(\(pctStr), \(visRectJs), null), window.__adsosMraidHost.setViewable(\(visibleNow ? "true" : "false")));",
+                    completionHandler: nil
+                )
             }
-            if visibleNow {
-                if !self.anchored {
-                    self.anchored = true
-                    self.lastTickAt = now
+        }
+        if visibleNow {
+            if !self.anchored {
+                self.anchored = true
+                self.lastTickAt = now
+                let anchor = self.viewAnchorSig.isEmpty ? (current.viewAnchorToken ?? "") : self.viewAnchorSig
+                let firstAt = self.firstViewableAt
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let res = try? await self.client.trackViewabilityWithAnchor(
+                        current, visibleRatioBps: ratioBps, continuousVisibleMs: 0, pageVisible: true,
+                        viewAnchorSig: anchor, firstViewableAt: firstAt
+                    ), !res.viewAnchorSig.isEmpty {
+                        self.viewAnchorSig = res.viewAnchorSig
+                        self.firstViewableAt = res.firstViewableAt
+                    }
+                }
+            } else if let prev = self.lastTickAt {
+                self.continuousVisibleMs += Int64(max(0, now.timeIntervalSince(prev) * 1000.0))
+                self.lastTickAt = now
+                if self.continuousVisibleMs >= minVisibleMs {
+                    let elapsed = self.continuousVisibleMs
                     let anchor = self.viewAnchorSig.isEmpty ? (current.viewAnchorToken ?? "") : self.viewAnchorSig
                     let firstAt = self.firstViewableAt
+                    self.cleanupBox.invalidateTimer()
+                    let clientRef = self.client
                     Task {
-                        if let res = try? await self.client.trackViewabilityWithAnchor(
-                            current, visibleRatioBps: ratioBps, continuousVisibleMs: 0, pageVisible: true,
+                        _ = try? await clientRef.trackViewabilityWithAnchor(
+                            current, visibleRatioBps: ratioBps, continuousVisibleMs: Int(elapsed), pageVisible: true,
                             viewAnchorSig: anchor, firstViewableAt: firstAt
-                        ), !res.viewAnchorSig.isEmpty {
-                            self.viewAnchorSig = res.viewAnchorSig
-                            self.firstViewableAt = res.firstViewableAt
-                        }
-                    }
-                } else if let prev = self.lastTickAt {
-                    self.continuousVisibleMs += Int64(max(0, now.timeIntervalSince(prev) * 1000.0))
-                    self.lastTickAt = now
-                    if self.continuousVisibleMs >= minVisibleMs {
-                        let elapsed = self.continuousVisibleMs
-                        let anchor = self.viewAnchorSig.isEmpty ? (current.viewAnchorToken ?? "") : self.viewAnchorSig
-                        let firstAt = self.firstViewableAt
-                        timer.invalidate()
-                        self.viewabilityTimer = nil
-                        Task {
-                            _ = try? await self.client.trackViewabilityWithAnchor(
-                                current, visibleRatioBps: ratioBps, continuousVisibleMs: Int(elapsed), pageVisible: true,
-                                viewAnchorSig: anchor, firstViewableAt: firstAt
-                            )
-                        }
+                        )
                     }
                 }
-            } else {
-                self.continuousVisibleMs = 0
-                self.lastTickAt = now
             }
+        } else {
+            self.continuousVisibleMs = 0
+            self.lastTickAt = now
         }
     }
 
     public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, preferences: WKWebpagePreferences, decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
-        preferences.allowsContentJavaScript = mraidEnabledForActiveCreative
+        preferences.allowsContentJavaScript = mraidEnabledForActiveCreative || activeBundleEntryURL != nil
         guard navigationAction.navigationType == .linkActivated else {
             decisionHandler(.allow, preferences)
+            return
+        }
+        if mraidEnabledForActiveCreative {
+            if let targetStr = navigationAction.request.url?.absoluteString,
+               AdsosMraidBridge.isValidHttpsURL(targetStr) != nil {
+                _ = handleMraidMessage(["action": "open", "url": targetStr])
+            }
+            decisionHandler(.cancel, preferences)
             return
         }
         handleCreativeTap()
@@ -1200,8 +1466,9 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     }
 
     public func destroy() {
-        viewabilityTimer?.invalidate()
-        viewabilityTimer = nil
+        cleanupBox.teardown()
+        restoreDefaultBannerFrameIfNeeded()
+        webView.configuration.userContentController.removeAllUserScripts()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "adsosMraid")
         if let decision = activeDecision, !rendered, !passbackActive {
             Task { [client] in
@@ -1211,11 +1478,8 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         activeDecision = nil
     }
 
-    deinit {
-        viewabilityTimer?.invalidate()
-        for obs in observers {
-            NotificationCenter.default.removeObserver(obs)
-        }
+    nonisolated deinit {
+        cleanupBox.teardown()
     }
 }
 #endif

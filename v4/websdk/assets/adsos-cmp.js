@@ -28,6 +28,10 @@
       doNotSellLabel: '请勿出售或共享我的个人信息 (CCPA / GPC)',
       dsarTitle: '我的隐私回执与数据权利 (DSAR)',
       receiptLabel: '隐私同意回执 ID',
+      receiptTokenLabel: 'DSAR 回执凭证 (Token)',
+      receiptCredentialsTitle: '隐私回执 / DSAR 凭证',
+      copyCredentials: '复制凭证',
+      copiedCredentials: '已复制',
       receiptEmpty: '尚未生成回执（保存偏好后自动记录）',
       exportData: '导出我的数据',
       deleteData: '删除我的数据',
@@ -72,6 +76,10 @@
       doNotSellLabel: 'Do Not Sell or Share My Personal Information (CCPA / GPC)',
       dsarTitle: 'My Privacy Receipt & Data Rights (DSAR)',
       receiptLabel: 'Privacy Receipt ID',
+      receiptTokenLabel: 'DSAR Receipt Token',
+      receiptCredentialsTitle: 'Privacy Receipt / DSAR Credentials',
+      copyCredentials: 'Copy Credentials',
+      copiedCredentials: 'Copied',
       receiptEmpty: 'Not recorded yet (save preferences to generate a receipt)',
       exportData: 'Export My Data',
       deleteData: 'Delete My Data',
@@ -423,14 +431,18 @@
   }
 
   function buildGPPData() {
+    var gppStr = String(state.gpp || '').trim();
+    var validSids = gppStr && state.gppSid
+      ? String(state.gppSid).split(',').map(Number).filter(function (n) { return Number.isFinite(n) && n > 0; })
+      : [];
     return {
       gppVersion: '1.1',
       cmpStatus: 'loaded',
       cmpDisplayStatus: state.decided ? 'hidden' : 'visible',
       signalStatus: state.decided ? 'ready' : 'not ready',
       supportedAPIs: ['2:tcfeuv2', '6:uspv1', '7:usnat'],
-      gppString: state.gpp || '',
-      applicableSections: state.gppSid ? String(state.gppSid).split(',').map(Number) : [0]
+      gppString: gppStr,
+      applicableSections: validSids.length ? validSids : [-1]
     };
   }
 
@@ -565,6 +577,7 @@
             receipt_token: state.receiptToken || ''
           });
           saveStoredState(state);
+          refreshOpenModalReceiptUI();
           dispatchCmpUpdatedEvent();
         }
         return { ok: Boolean(resp.ok), status: resp.status, data: data, receipt_id: state.receiptId, receipt_token: state.receiptToken || '' };
@@ -693,6 +706,54 @@
           cb(true, true);
         }
       };
+    }
+  }
+
+  function getReceiptCredentials() {
+    var rId = String(state.receiptId || '').trim();
+    var rTok = String(state.receiptToken || '').trim();
+    if ((!rId || !rTok) && typeof localStorage !== 'undefined') {
+      try {
+        var rr = localStorage.getItem(RECEIPT_STORAGE_KEY);
+        if (rr) {
+          var parsedRR = JSON.parse(rr);
+          if (parsedRR && typeof parsedRR === 'object') {
+            if (!rId && (parsedRR.receipt_id || parsedRR.receiptId)) {
+              rId = String(parsedRR.receipt_id || parsedRR.receiptId).trim();
+              state.receiptId = rId;
+            }
+            if (!rTok && (parsedRR.receipt_token || parsedRR.receiptToken)) {
+              rTok = String(parsedRR.receipt_token || parsedRR.receiptToken).trim();
+              state.receiptToken = rTok;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    return {
+      receipt_id: rId,
+      receipt_token: rTok
+    };
+  }
+
+  function refreshOpenModalReceiptUI() {
+    if (!dialogHost || typeof dialogHost.querySelector !== 'function') return;
+    var creds = getReceiptCredentials();
+    var t = I18N[currentLocale] || I18N.en;
+    var idEl = dialogHost.querySelector('#adsos4-cmp-receipt-id');
+    if (idEl) {
+      idEl.setAttribute('data-adsos-cmp-receipt-id', creds.receipt_id);
+      idEl.textContent = (t.receiptLabel || I18N.en.receiptLabel) + ': ' + (creds.receipt_id || (t.receiptEmpty || I18N.en.receiptEmpty));
+    }
+    var credRow = dialogHost.querySelector('#adsos4-cmp-receipt-credentials');
+    if (credRow) {
+      credRow.setAttribute('data-adsos-cmp-receipt-id', creds.receipt_id);
+      credRow.setAttribute('data-adsos-cmp-receipt-token', creds.receipt_token);
+    }
+    var tokEl = dialogHost.querySelector('#adsos4-cmp-receipt-token');
+    if (tokEl) {
+      tokEl.setAttribute('data-adsos-cmp-receipt-token', creds.receipt_token);
+      tokEl.textContent = (t.receiptTokenLabel || I18N.en.receiptTokenLabel) + ': ' + (creds.receipt_token || (t.receiptEmpty || I18N.en.receiptEmpty));
     }
   }
 
@@ -869,20 +930,10 @@
     btnRow.appendChild(btnSave);
     btnRow.appendChild(btnAccept);
 
-    // Refresh receipt ID from localStorage if present.
-    var storedReceiptId = String(state.receiptId || '').trim();
-    try {
-      if (!storedReceiptId && typeof localStorage !== 'undefined') {
-        var rr = localStorage.getItem(RECEIPT_STORAGE_KEY);
-        if (rr) {
-          var parsedRR = JSON.parse(rr);
-          if (parsedRR && (parsedRR.receipt_id || parsedRR.receiptId)) {
-            storedReceiptId = String(parsedRR.receipt_id || parsedRR.receiptId).trim();
-            state.receiptId = storedReceiptId;
-          }
-        }
-      }
-    } catch (_) {}
+    // Refresh receipt ID & receipt token from localStorage if present.
+    var storedCreds = getReceiptCredentials();
+    var storedReceiptId = storedCreds.receipt_id;
+    var storedReceiptToken = storedCreds.receipt_token;
 
     var dsarSection = document.createElement('section');
     dsarSection.id = 'adsos4-cmp-dsar-section';
@@ -895,11 +946,54 @@
     dsarHeading.style.cssText = 'margin:0;font-size:14px;font-weight:700;color:#0f172a;';
     dsarHeading.textContent = t.dsarTitle || I18N.en.dsarTitle;
 
+    var credentialsBox = document.createElement('div');
+    credentialsBox.id = 'adsos4-cmp-receipt-credentials';
+    credentialsBox.setAttribute('data-adsos-cmp-receipt-credentials', '1');
+    credentialsBox.setAttribute('data-adsos-cmp-receipt-id', storedReceiptId);
+    credentialsBox.setAttribute('data-adsos-cmp-receipt-token', storedReceiptToken);
+    credentialsBox.style.cssText = 'font-size:12px;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;word-break:break-all;';
+
+    var credHeaderRow = document.createElement('div');
+    credHeaderRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    var credTitle = document.createElement('strong');
+    credTitle.style.cssText = 'font-size:11px;color:#475569;';
+    credTitle.textContent = t.receiptCredentialsTitle || I18N.en.receiptCredentialsTitle;
+    credHeaderRow.appendChild(credTitle);
+
+    var btnCopyCreds = document.createElement('button');
+    btnCopyCreds.type = 'button';
+    btnCopyCreds.id = 'adsos4-cmp-copy-credentials';
+    btnCopyCreds.setAttribute('data-adsos-cmp-copy-credentials', '1');
+    btnCopyCreds.style.cssText = 'background:#ffffff;color:#0f172a;border:1px solid #94a3b8;border-radius:4px;padding:2px 8px;font-size:11px;cursor:pointer;';
+    btnCopyCreds.textContent = t.copyCredentials || I18N.en.copyCredentials;
+    btnCopyCreds.onclick = function () {
+      var latest = getReceiptCredentials();
+      var copyPayload = JSON.stringify({ receipt_id: latest.receipt_id, receipt_token: latest.receipt_token });
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          void Promise.resolve(navigator.clipboard.writeText(copyPayload)).then(function () {
+            btnCopyCreds.textContent = t.copiedCredentials || I18N.en.copiedCredentials;
+          }).catch(function () {});
+        } catch (_) {}
+      }
+      return copyPayload;
+    };
+    credHeaderRow.appendChild(btnCopyCreds);
+
     var receiptLine = document.createElement('div');
     receiptLine.id = 'adsos4-cmp-receipt-id';
     receiptLine.setAttribute('data-adsos-cmp-receipt-id', storedReceiptId);
-    receiptLine.style.cssText = 'font-size:12px;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 10px;word-break:break-all;';
     receiptLine.textContent = (t.receiptLabel || I18N.en.receiptLabel) + ': ' + (storedReceiptId || (t.receiptEmpty || I18N.en.receiptEmpty));
+
+    var tokenLine = document.createElement('div');
+    tokenLine.id = 'adsos4-cmp-receipt-token';
+    tokenLine.setAttribute('data-adsos-cmp-receipt-token', storedReceiptToken);
+    tokenLine.style.cssText = 'font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#475569;';
+    tokenLine.textContent = (t.receiptTokenLabel || I18N.en.receiptTokenLabel) + ': ' + (storedReceiptToken || (t.receiptEmpty || I18N.en.receiptEmpty));
+
+    credentialsBox.appendChild(credHeaderRow);
+    credentialsBox.appendChild(receiptLine);
+    credentialsBox.appendChild(tokenLine);
 
     var dsarBtnRow = document.createElement('div');
     dsarBtnRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;';
@@ -912,10 +1006,12 @@
     dsarStatus.style.cssText = 'font-size:12px;color:#334155;min-height:18px;';
 
     function runModalDsar(action) {
+      var latestCreds = getReceiptCredentials();
       var reqOpts = {
         action: action,
         request_type: action === 'erase' ? 'delete' : 'export',
-        cmp_receipt_id: String(state.receiptId || storedReceiptId || '').trim()
+        cmp_receipt_id: String(latestCreds.receipt_id || storedReceiptId || '').trim(),
+        receipt_token: String(latestCreds.receipt_token || storedReceiptToken || '').trim()
       };
       if (opts && opts.endpoint) reqOpts.endpoint = opts.endpoint;
       if (opts && opts.brandId) reqOpts.brandId = opts.brandId;
@@ -963,7 +1059,7 @@
     dsarBtnRow.appendChild(btnExport);
     dsarBtnRow.appendChild(btnDelete);
     dsarSection.appendChild(dsarHeading);
-    dsarSection.appendChild(receiptLine);
+    dsarSection.appendChild(credentialsBox);
     dsarSection.appendChild(dsarBtnRow);
     dsarSection.appendChild(dsarStatus);
 
@@ -1042,6 +1138,7 @@
     getConsentPayload: getConsentPayload,
     getReceiptId: function () { return state.receiptId || ''; },
     getReceiptToken: function () { return state.receiptToken || ''; },
+    getReceiptCredentials: getReceiptCredentials,
     getLabel: function (locale) { return I18N[detectLocale(locale)] || I18N.en; }
   };
 

@@ -136,7 +136,8 @@ class AdsosClientTest {
         return MiniHttpServer { _, path, bodyStr ->
             when (path) {
                 "/v1/ad/request" -> onAdRequest(JSONObject(bodyStr))
-                "/v1/events/batch", "/v1/reservations/release", "/v1/public/ad-feedback", "/v1/public/cmp/receipt" -> 200 to """{"ok":true}"""
+                "/v1/public/cmp/receipt" -> 200 to """{"ok":true,"receipt_id":"cmp_rcpt_01","receipt_token":"cmptok_dummy_01"}"""
+                "/v1/events/batch", "/v1/reservations/release", "/v1/public/ad-feedback" -> 200 to """{"ok":true}"""
                 else -> 404 to """{"error":"not_found"}"""
             }
         }
@@ -207,8 +208,10 @@ class AdsosClientTest {
             assertEquals(200, clkStatus)
             val fbStatus = client.reportAdFeedback(decision, reasonCode = "misleading", action = "report")
             assertEquals(200, fbStatus)
-            val cmpStatus = client.submitCmpReceipt(siteId = "site_1", consentMode = "tcf_v2", region = "GDPR", gdprApplies = true)
-            assertEquals(200, cmpStatus)
+            val cmpRes = client.submitCmpReceipt(siteId = "site_1", consentMode = "tcf_v2", region = "GDPR", gdprApplies = true)
+            assertEquals(200, cmpRes.status)
+            assertEquals("cmp_rcpt_01", cmpRes.receiptId)
+            assertEquals("cmptok_dummy_01", cmpRes.receiptToken)
         } finally {
             server.close()
         }
@@ -410,8 +413,65 @@ class AdsosClientTest {
         assertTrue(banner.handleMraidResize(300, 250, 10, 20, true))
         assertEquals("resized", banner.mraidState)
         assertEquals(300, resizedProps?.width)
-        banner.handleMraidClose() // resized -> default
+        val closeRegion = banner.getMraidResizeCloseRegion()
+        assertNotNull(closeRegion)
+        assertTrue((closeRegion?.layoutParams?.width ?: 0) >= 50)
+        assertTrue((closeRegion?.layoutParams?.height ?: 0) >= 50)
+        assertTrue((banner.layoutParams?.width ?: 0) >= 300)
+        assertTrue((banner.layoutParams?.height ?: 0) >= 250)
+        closeRegion?.performClick() // 50x50 tap-to-close collapses resized -> default
         assertEquals("default", banner.mraidState)
+        assertNull(banner.getMraidResizeCloseRegion())
+
+        // TLS 1.3 / API 21-28 fallback & cached SSLSocketFactory reuse verification
+        val clientA = AdsosClient("https://ads.example.com")
+        val sf1 = clientA.sslSocketFactory
+        val sf2 = clientA.sslSocketFactory
+        assertTrue(sf1 === sf2)
+        val fallbackFactory = AdsosClient.buildCachedSslSocketFactory(sdkIntProvider = { 26 }, preferTls13Context = false)
+        assertNotNull(fallbackFactory)
+        assertEquals(
+            listOf("TLSv1.3"),
+            AdsosClient.selectEnabledTlsProtocols(arrayOf("SSLv3", "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3"), sdkInt = 30).toList(),
+        )
+        assertEquals(
+            listOf("TLSv1.3", "TLSv1.2"),
+            AdsosClient.selectEnabledTlsProtocols(arrayOf("SSLv3", "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3"), sdkInt = 26).toList(),
+        )
+        assertEquals(
+            listOf("TLSv1.2"),
+            AdsosClient.selectEnabledTlsProtocols(arrayOf("SSLv3", "TLSv1", "TLSv1.1", "TLSv1.2"), sdkInt = 26).toList(),
+        )
+        var failedClosedApi30 = false
+        try {
+            AdsosClient.selectEnabledTlsProtocols(arrayOf("TLSv1.1", "TLSv1.2"), sdkInt = 30)
+        } catch (_: javax.net.ssl.SSLHandshakeException) {
+            failedClosedApi30 = true
+        }
+        assertTrue(failedClosedApi30)
+        var failedClosedLegacyOnly = false
+        try {
+            AdsosClient.selectEnabledTlsProtocols(arrayOf("SSLv3", "TLSv1", "TLSv1.1"), sdkInt = 24)
+        } catch (_: javax.net.ssl.SSLHandshakeException) {
+            failedClosedLegacyOnly = true
+        }
+        assertTrue(failedClosedLegacyOnly)
+
+        // html5_bundle URL resolution & fail-closed blank-body prevention
+        val validBundleEntry = AdsosMraidBridge.resolveBundleEntryUrl(
+            "https://cdn.example.com/bundle/0123456789abcdef0123456789abcdef/",
+            "https://ads.example.com/v1/click?rid=r1&exp=999&sig=s1&redirect=1",
+        )
+        assertNotNull(validBundleEntry)
+        assertTrue(validBundleEntry!!.startsWith("https://cdn.example.com/bundle/0123456789abcdef0123456789abcdef/index.html?clickTag="))
+        assertTrue(validBundleEntry.contains("#adsos_click="))
+        assertNull(AdsosMraidBridge.resolveBundleEntryUrl("http://insecure-cdn.example.com/bundle/abc/", null))
+        assertNull(AdsosMraidBridge.resolveBundleEntryUrl("javascript:alert(1)", null))
+
+        val missingBundleDec = staticImage.copy(kind = "html5_bundle", html = null, imageUrl = null, bundleUrl = null)
+        banner.renderIntoWebView(missingBundleDec)
+        assertTrue(banner.hasRenderFailed())
+        assertFalse(banner.hasRenderedImpression())
 
         banner.handleMraidOrientationProperties(false, "landscape")
         assertFalse(banner.mraidOrientationProperties.allowOrientationChange)
