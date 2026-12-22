@@ -1,5 +1,60 @@
 // AdsOS 4.0 Cocos Creator 3.x Host SDK — MIT License
 
+export type PublicNoFillReason =
+  | 'NO_AD'
+  | 'NOT_ELIGIBLE'
+  | 'SLOT_CONFIG'
+  | 'CONSENT_REQUIRED'
+  | 'SERVICE_BUSY';
+
+export const PUBLIC_NO_FILL_REASONS: ReadonlySet<PublicNoFillReason> = new Set([
+  'NO_AD',
+  'NOT_ELIGIBLE',
+  'SLOT_CONFIG',
+  'CONSENT_REQUIRED',
+  'SERVICE_BUSY',
+]);
+
+export function coarsenNoFillReason(raw?: string | null): PublicNoFillReason {
+  const s = String(raw || '').trim();
+  if (!s) return 'NO_AD';
+  const upper = s.toUpperCase() as PublicNoFillReason;
+  if (PUBLIC_NO_FILL_REASONS.has(upper)) return upper;
+  const low = s.toLowerCase();
+  if (low.includes('consent')) return 'CONSENT_REQUIRED';
+  if (
+    upper === 'ZONE_NOT_FOUND' ||
+    upper === 'ZONE_NOT_ACTIVE' ||
+    upper === 'SITE_NOT_APPROVED' ||
+    upper === 'SITE_MISMATCH' ||
+    upper === 'PUBLISHER_MISMATCH'
+  ) {
+    return 'SLOT_CONFIG';
+  }
+  if (low.includes('circuit_open') || low.includes('unavailable') || low.includes('rate_limit') || low.includes('timeout')) {
+    return 'SERVICE_BUSY';
+  }
+  if (
+    low.startsWith('compliance_blocked_') ||
+    low.startsWith('rule_hook_') ||
+    low.includes('antifraud') ||
+    low.includes('fraud') ||
+    low.includes('blacklist') ||
+    low.includes('blocked') ||
+    low.includes('quarantine') ||
+    low.includes('headless') ||
+    low.includes('integrity') ||
+    low.includes('sealed_evidence') ||
+    low.includes('sanction') ||
+    low.includes('coppa') ||
+    low.includes('underage') ||
+    low.includes('forbidden')
+  ) {
+    return 'NOT_ELIGIBLE';
+  }
+  return 'NO_AD';
+}
+
 export interface ConsentSignal {
   region: 'GDPR' | 'GPP' | 'CCPA' | 'PIPL' | 'NONE';
   tcf?: string;
@@ -316,7 +371,7 @@ export class AdsosClient {
     passback?: boolean;
     passbackHtml?: string;
     decision?: Decision;
-    noFillReason?: string;
+    noFillReason?: PublicNoFillReason;
   }> {
     const nowMs = this.now();
     const requestId = `${this.requestIdPrefix}_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
@@ -344,7 +399,7 @@ export class AdsosClient {
       body: JSON.stringify(payload),
     });
     if (resp.status === 204) {
-      return { filled: false, noFillReason: resp.headers.get('X-AdsOS-No-Fill-Reason') || 'no_fill' };
+      return { filled: false, noFillReason: coarsenNoFillReason(resp.headers.get('X-AdsOS-No-Fill-Reason')) };
     }
     if (resp.status !== 200) throw new Error(`ad request failed: HTTP ${resp.status}`);
     const parsed = (await resp.json()) as {
@@ -361,7 +416,7 @@ export class AdsosClient {
         filled: false,
         passback: true,
         passbackHtml: sanitizePassbackHtml(rawPb),
-        noFillReason: parsed.reason || parsed.decision?.reason || 'no_fill',
+        noFillReason: coarsenNoFillReason(parsed.reason || parsed.decision?.reason),
         decision: parsed.decision,
       };
     }

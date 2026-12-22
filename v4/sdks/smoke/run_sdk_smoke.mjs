@@ -66,9 +66,17 @@ const SCENARIOS = [
     consent: { region: 'NONE', coppaChildDirected: true, visitorAge: 10 },
     expectMode: 'contextual_only',
     expectPack: 'US_COPPA_CCPA',
-    expectNoFillPrefix: 'compliance_blocked_'
+    expectNoFillReason: 'NOT_ELIGIBLE'
   }
 ];
+
+const PUBLIC_NO_FILL_ALLOWLIST = new Set([
+  'NO_AD',
+  'NOT_ELIGIBLE',
+  'SLOT_CONFIG',
+  'CONSENT_REQUIRED',
+  'SERVICE_BUSY'
+]);
 
 function parseProof(trackerUrl) {
   const u = new URL(trackerUrl, 'https://adsos.invalid');
@@ -88,21 +96,21 @@ function startOfflineMockServer() {
       const body = raw ? JSON.parse(raw) : {};
       if (pathOnly === '/v1/ad/request') {
         if (body.zoneId === 'zone_passback') {
-          res.writeHead(200, { 'Content-Type': 'application/json', 'X-AdsOS-No-Fill-Reason': 'no_fill' });
+          res.writeHead(200, { 'Content-Type': 'application/json', 'X-AdsOS-No-Fill-Reason': 'NO_AD' });
           res.end(JSON.stringify({
             ok: true,
             fill: false,
             passback: true,
-            reason: 'no_fill',
+            reason: 'NO_AD',
             passback_html: '<div class="pb">Passback</div>',
-            decision: { fill: false, passback: true, passbackHtml: '<div class="pb">Passback</div>', width: 300, height: 250, reason: 'no_fill' }
+            decision: { fill: false, passback: true, passbackHtml: '<div class="pb">Passback</div>', width: 300, height: 250, reason: 'NO_AD' }
           }));
           return;
         }
         const ctry = (body.geo && body.geo.country) || body.country || 'US';
         const consent = body.consent || {};
         if (consent.coppaChildDirected === true && Number(consent.visitorAge) > 0 && Number(consent.visitorAge) < 13) {
-          res.writeHead(204, { 'X-AdsOS-No-Fill-Reason': 'compliance_blocked_coppa' });
+          res.writeHead(204, { 'X-AdsOS-No-Fill-Reason': 'NOT_ELIGIBLE' });
           res.end();
           return;
         }
@@ -283,8 +291,9 @@ async function run() {
         if (resp.status === 204) {
           const noFillReason = resp.headers.get('X-AdsOS-No-Fill-Reason') || '';
           assert.ok(noFillReason.length > 0, `${sdk.id}/${sc.name} 204 missing X-AdsOS-No-Fill-Reason header`);
-          if (sc.expectNoFillPrefix) {
-            assert.ok(noFillReason.startsWith(sc.expectNoFillPrefix), `${sdk.id}/${sc.name} unexpected X-AdsOS-No-Fill-Reason=${noFillReason}`);
+          assert.ok(PUBLIC_NO_FILL_ALLOWLIST.has(noFillReason), `${sdk.id}/${sc.name} non-coarse X-AdsOS-No-Fill-Reason=${noFillReason}`);
+          if (sc.expectNoFillReason) {
+            assert.equal(noFillReason, sc.expectNoFillReason, `${sdk.id}/${sc.name} unexpected X-AdsOS-No-Fill-Reason=${noFillReason}`);
           }
           const vastQ = `site=${encodeURIComponent(args.siteId)}&zone=${encodeURIComponent(args.zoneId)}&placement=in_stream` + (args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : '');
           const vastResp = await fetch(`${base}/v1/vast?${vastQ}`, {

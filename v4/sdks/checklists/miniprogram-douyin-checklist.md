@@ -12,7 +12,7 @@
 ## 2. Consent & B11 Compliance Propagation
 - [ ] Propagate `region`, `tcf`, `gpp`, `gppSid`, `ccpa`, `gpc`, `consentModeV2`, `piplConsent`, `piplCrossBorderConsent`, `coppaChildDirected`, `visitorAge`.
 - [ ] When `privacy_mode == "contextual_only"` or `cross_border_consent_required == true`, suppress all local device/user identifiers and rely solely on contextual signals.
-- [ ] Handle HTTP `204` (`X-AdsOS-No-Fill-Reason: compliance_blocked_*`) cleanly without emitting tracking beacons.
+- [ ] Handle HTTP `204` (`X-AdsOS-No-Fill-Reason: NOT_ELIGIBLE | NO_AD | SLOT_CONFIG | CONSENT_REQUIRED | SERVICE_BUSY`) cleanly without emitting tracking beacons.
 
 ## 3. Compliance UI & Localization (10 Languages)
 - [ ] Render `decision.compliance.ad_label_text` (or fallback from 10-language pack `zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `es`, `pt`, `ru`, `de`, `fr`) when `ad_label_required == true`.

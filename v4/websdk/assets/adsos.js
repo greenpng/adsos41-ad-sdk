@@ -1655,6 +1655,18 @@
       panel = document.createElement('div');
       panel.setAttribute('data-adsos-feedback-panel', '1');
       panel.style.cssText = 'display:none;width:100%;align-items:center;flex-wrap:wrap;gap:6px;padding:4px 0 2px;border-top:1px solid #e2e8f0;';
+      function sanitizeFeedbackPageUrl(rawUrl) {
+        var s = String(rawUrl || '').trim();
+        if (!s) return '';
+        try {
+          var u = new URL(s);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+          return u.origin + u.pathname;
+        } catch (_) {
+          var cut = s.search(/[?#]/);
+          return cut >= 0 ? s.slice(0, cut) : s;
+        }
+      }
       function submitFeedback(action, reasonCode) {
         var ep = String(endpoint || opts.endpoint || decision.displayOrigin || '').trim();
         var brandId = opts.brandId || opts.brand_id || decision.brandId || decision.brand_id || '';
@@ -1669,7 +1681,7 @@
           site_id: opts.siteId || decision.siteId || decision.site_id || '',
           reason_code: reasonCode || 'other',
           action: action || 'report',
-          page_url: typeof location !== 'undefined' ? location.href : '',
+          page_url: sanitizeFeedbackPageUrl(typeof location !== 'undefined' ? location.href : ''),
         };
         if (brandId) payload.brand_id = brandId;
         var reqHeaders = { 'Content-Type': 'application/json' };
@@ -2864,6 +2876,19 @@
       }, 'DELETE');
     }
 
+    function stripVisitorPageUrlQuery(rawUrl) {
+      var s = String(rawUrl || '').trim();
+      if (!s) return '';
+      try {
+        var u = new URL(s);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+        return u.origin + u.pathname;
+      } catch (_) {
+        var cut = s.search(/[?#]/);
+        return cut >= 0 ? s.slice(0, cut) : s;
+      }
+    }
+
     async function reportAdFeedback(feedback) {
       var fb = feedback || {};
       var d = session.decision || {};
@@ -2879,7 +2904,7 @@
         reason_code: fb.reason_code || fb.reasonCode || (fb.action === 'mute' ? 'repetitive' : 'other'),
         action: fb.action || 'report',
         comment: fb.comment || '',
-        page_url: fb.page_url || fb.pageUrl || (typeof location !== 'undefined' ? location.href : ''),
+        page_url: stripVisitorPageUrlQuery(fb.page_url || fb.pageUrl || (typeof location !== 'undefined' ? location.href : '')),
         user_key: fb.user_key || fb.userKey || '',
       };
       if (brandId) payload.brand_id = brandId;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { AdsosClient, COMPLIANCE_I18N_LABELS } from '../src/AdsosClient.ts';
+import { AdsosClient, COMPLIANCE_I18N_LABELS, PUBLIC_NO_FILL_REASONS, coarsenNoFillReason } from '../src/AdsosClient.ts';
 import { AdsosBannerView } from '../src/AdsosBannerView.ts';
 import { AdsosRewardedAd } from '../src/AdsosRewardedAd.ts';
 
@@ -22,7 +22,7 @@ test('Cocos Creator SDK multi-brand, render-gated impression, click, feedback, C
             fill: false,
             passback: true,
             passback_html: '<script>evil()</script><div onclick="x()">House Fallback</div>',
-            reason: 'no_fill',
+            reason: 'NO_AD',
             decision: { fill: false, passback: true, width: 300, height: 250 },
           }));
           return;
@@ -429,4 +429,29 @@ test('Cocos Creator P2-6 two-brand eventsOrigin and sdkConfig routing with endpo
     'https://display.example.com/v1/sdk/config',
     'https://events-cfg.example.com/v1/events/batch',
   ]);
+});
+
+test('Cocos Creator LOG-01: coarsens all no-fill reasons to strict 5-value public allowlist', async () => {
+  const cases: Array<[string, string]> = [
+    ['BLOCKED_IP', 'NOT_ELIGIBLE'],
+    ['ZONE_QUARANTINED', 'NOT_ELIGIBLE'],
+    ['compliance_blocked_coppa', 'NOT_ELIGIBLE'],
+    ['no_fill_consent_denied', 'CONSENT_REQUIRED'],
+    ['SITE_NOT_APPROVED', 'SLOT_CONFIG'],
+    ['antifraud_circuit_open_paused', 'SERVICE_BUSY'],
+    ['BUDGET_EXHAUSTED', 'NO_AD'],
+    ['NOT_ELIGIBLE', 'NOT_ELIGIBLE'],
+  ];
+  for (const [raw, want] of cases) {
+    const got = coarsenNoFillReason(raw);
+    assert.ok(PUBLIC_NO_FILL_REASONS.has(got), `must be in public allowlist: ${got}`);
+    assert.equal(got, want);
+    const cli = new AdsosClient({
+      endpoint: 'https://display.example.com',
+      fetchImpl: async () => new Response(null, { status: 204, headers: { 'X-AdsOS-No-Fill-Reason': raw } }),
+    });
+    const res = await cli.requestAd({ siteId: 's1', zoneId: 'z1', consent: { region: 'NONE' } });
+    assert.equal(res.filled, false);
+    assert.equal(res.noFillReason, want);
+  }
 });
