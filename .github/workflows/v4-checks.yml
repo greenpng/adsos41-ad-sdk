@@ -1,6 +1,10 @@
 name: v4-all-platform-sdk-checks
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       live_display_origin:
@@ -280,7 +284,7 @@ jobs:
           node tools/test_cms_plugins.mjs
 
   live-cluster-e2e:
-    if: ${{ inputs.live_display_origin != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_display_origin != '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
