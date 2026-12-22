@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { AdsosClient, COMPLIANCE_I18N_LABELS, PUBLIC_NO_FILL_REASONS, coarsenNoFillReason } from '../src/AdsosClient.ts';
+import { AdsosClient, COMPLIANCE_I18N_LABELS, PUBLIC_NO_FILL_REASONS, coarsenNoFillReason, sanitizePassbackHtml } from '../src/AdsosClient.ts';
 import { AdsosBannerView } from '../src/AdsosBannerView.ts';
 import { AdsosRewardedAd } from '../src/AdsosRewardedAd.ts';
 
@@ -432,6 +432,11 @@ test('Cocos Creator P2-6 two-brand eventsOrigin and sdkConfig routing with endpo
 });
 
 test('Cocos Creator LOG-01: coarsens all no-fill reasons to strict 5-value public allowlist', async () => {
+  // EXT-P1-15 fixpoint hardening check
+  const ccNested = sanitizePassbackHtml('<scr<script></script>ipt>alert(1)</scr<script></script>ipt><img/onerror=alert(1) src="x"><a href="data:text/html,xss">d</a>');
+  assert.ok(!/<script/i.test(ccNested), `nested script survived: ${ccNested}`);
+  assert.ok(!/\bonerror\s*=/i.test(ccNested), `slash onerror survived: ${ccNested}`);
+  assert.ok(!/(?:javascript|vbscript|data)\s*:/i.test(ccNested), `unsafe URI survived: ${ccNested}`);
   const cases: Array<[string, string]> = [
     ['BLOCKED_IP', 'NOT_ELIGIBLE'],
     ['ZONE_QUARANTINED', 'NOT_ELIGIBLE'],

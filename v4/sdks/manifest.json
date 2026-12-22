@@ -1,6 +1,9 @@
 {
   "schema_version": "adsos4-host-sdks-v2",
+  "sdk_version": "4.1.0",
+  "api_version": "4.16.0",
   "target_api_version": "4.16.0",
+  "style_schema_version": "adsos.ad-style/v1",
   "legacy_v3_runtime_dependency": false,
   "required_endpoints": ["/v1/ad/request", "/v1/events/batch", "/v1/vast", "/v1/reservations/release", "/v1/attestation/challenge", "/v1/attestation/verify"],
   "contract_vectors": {

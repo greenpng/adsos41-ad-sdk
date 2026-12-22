@@ -294,9 +294,16 @@ public final class AdsosClient {
     }
 
     public static func sanitizePassbackHTML(_ html: String) -> String {
-        var out = html.replacingOccurrences(of: "(?is)<script\\b[^>]*>[\\s\\S]*?</script>", with: "", options: .regularExpression)
-        out = out.replacingOccurrences(of: "(?i)\\s+on[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", with: "", options: .regularExpression)
-        out = out.replacingOccurrences(of: "(?i)(javascript|vbscript)\\s*:", with: "about:blank#", options: .regularExpression)
+        var out = html
+        for _ in 0..<8 {
+            var next = out.replacingOccurrences(of: "(?is)<script\\b[^>]*>[\\s\\S]*?</script\\s*>", with: "", options: .regularExpression)
+            next = next.replacingOccurrences(of: "(?i)</?script\\b[^>]*>", with: "", options: .regularExpression)
+            next = next.replacingOccurrences(of: "(?i)(?:[\\s/]+)on[a-z0-9_-]*\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", with: "", options: .regularExpression)
+            next = next.replacingOccurrences(of: "(?i)([\"'])on[a-z0-9_-]*\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", with: "$1", options: .regularExpression)
+            next = next.replacingOccurrences(of: "(?i)(?:javascript|vbscript|data)\\s*:", with: "about:blank#", options: .regularExpression)
+            if next == out { break }
+            out = next
+        }
         return out
     }
 

@@ -130,6 +130,11 @@ test('React Native client requestAd, trackImpression/Viewability/Click, and rele
     assert.equal(seen[6].path, '/v1/public/cmp/receipt');
 
     assert.equal(sanitizePassbackHtml('<script>x()</script><div onclick="y()">pb</div>'), '<div>pb</div>');
+    // EXT-P1-15 fixpoint hardening: nested <script>, slash-delimited on*=, and data:/vbscript:/javascript: URIs
+    const rnNested = sanitizePassbackHtml('<scr<script></script>ipt>alert(1)</scr<script></script>ipt><img/onerror=alert(1) src="x"><a href="data:text/html,xss">d</a>');
+    assert.ok(!/<script/i.test(rnNested), `nested script survived: ${rnNested}`);
+    assert.ok(!/\bonerror\s*=/i.test(rnNested), `slash onerror survived: ${rnNested}`);
+    assert.ok(!/(?:javascript|vbscript|data)\s*:/i.test(rnNested), `unsafe URI survived: ${rnNested}`);
 
     mode = 'nofill';
     const noFill = await requestAd(cfg, { siteId: 's1', zoneId: 'z1', device: { type: 'mobile' }, consent: { region: 'NONE' } });

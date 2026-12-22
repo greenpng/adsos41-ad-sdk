@@ -149,10 +149,12 @@
         var el = typeof cfg.container === 'string' ? document.querySelector(cfg.container) : cfg.container;
         if (el && zoneId) pushTarget(el, zoneId, siteId, brandId, locale, eventsOrigin, probeScriptUrl);
       }
-      if (typeof document.querySelectorAll === 'function') {
+      var hasExplicitScriptZone = Boolean(zoneId && cfg.scriptEl && cfg.scriptEl.parentNode);
+      if (!hasExplicitScriptZone && typeof document.querySelectorAll === 'function') {
         var autoEls = document.querySelectorAll('[data-adsos-zone]');
         for (var i = 0; i < autoEls.length; i++) {
           var node = autoEls[i];
+          if (node.getAttribute && node.getAttribute('data-adsos-universal-mounted') === '1') continue;
           pushTarget(
             node,
             node.getAttribute('data-adsos-zone'),
@@ -164,7 +166,7 @@
           );
         }
       }
-      if (targets.length === 0 && zoneId && cfg.scriptEl && cfg.scriptEl.parentNode) {
+      if (targets.length === 0 && hasExplicitScriptZone) {
         var slot = document.createElement('div');
         slot.className = 'adsos4-universal-slot';
         slot.setAttribute('data-adsos-zone', zoneId);
@@ -173,9 +175,28 @@
         cfg.scriptEl.parentNode.insertBefore(slot, cfg.scriptEl.nextSibling);
         pushTarget(slot, zoneId, siteId, brandId, locale, eventsOrigin, probeScriptUrl);
       }
+      if (targets.length === 0 && typeof document.querySelectorAll === 'function') {
+        var fallbackEls = document.querySelectorAll('[data-adsos-zone]');
+        for (var fi = 0; fi < fallbackEls.length; fi++) {
+          var fnode = fallbackEls[fi];
+          if (fnode.getAttribute && fnode.getAttribute('data-adsos-universal-mounted') === '1') continue;
+          pushTarget(
+            fnode,
+            fnode.getAttribute('data-adsos-zone'),
+            fnode.getAttribute('data-adsos-site') || siteId,
+            fnode.getAttribute('data-adsos-brand') || brandId,
+            fnode.getAttribute('data-adsos-locale') || locale,
+            fnode.getAttribute('data-adsos-events-origin') || fnode.getAttribute('data-events-origin') || eventsOrigin,
+            fnode.getAttribute('data-adsos-probe-script') || fnode.getAttribute('data-probe-script') || probeScriptUrl
+          );
+        }
+      }
 
       var promises = [];
       targets.forEach(function (t) {
+        if (t.el && typeof t.el.setAttribute === 'function') {
+          t.el.setAttribute('data-adsos-universal-mounted', '1');
+        }
         var initCfg = {
           endpoint: origin,
           siteId: t.site,
@@ -220,9 +241,13 @@
     }
   }
 
-  function bootFromScript() {
+  // STY-04: Capture document.currentScript SYNCHRONOUSLY while executing (not inside DOMContentLoaded),
+  // so multiple universal <script> tags on one page each render their own zone cleanly.
+  var capturedCurrentScript = (typeof document !== 'undefined' && document.currentScript) ? document.currentScript : null;
+
+  function bootFromScript(scriptEl) {
     if (typeof document === 'undefined') return;
-    var el = document.currentScript;
+    var el = scriptEl || capturedCurrentScript || document.currentScript;
     if (!el) {
       var list = document.querySelectorAll('script[src*="adsos4-universal.js"]');
       el = list.length ? list[list.length - 1] : null;
@@ -247,9 +272,11 @@
 
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', bootFromScript);
+      document.addEventListener('DOMContentLoaded', function () {
+        bootFromScript(capturedCurrentScript);
+      });
     } else {
-      bootFromScript();
+      bootFromScript(capturedCurrentScript);
     }
   }
 

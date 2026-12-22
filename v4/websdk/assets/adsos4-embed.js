@@ -143,42 +143,86 @@
     }
   }
 
+  function isConsentGrantedForTracking(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    var c = (raw.consent && typeof raw.consent === 'object') ? raw.consent : raw;
+    if (!c || typeof c !== 'object') return false;
+    if (c.denied === true || c.withdrawn === true || c.doNotSell === true || c.do_not_sell === true) return false;
+    var v2 = c.consentModeV2 || c.consent_mode_v2;
+    if (v2 && typeof v2 === 'object') {
+      if (v2.ad_storage === 'denied' || v2.ad_personalization === 'denied') return false;
+      if (v2.ad_storage === 'granted' && c.personalized !== false) return true;
+    }
+    if (c.decided === true && c.personalized === true) return true;
+    if (c.gdprConsent === true && c.personalized !== false) return true;
+    if (c.piplConsent === true && c.personalized !== false) return true;
+    if (c.granted === true && c.personalized !== false) return true;
+    return false;
+  }
+
+  function hasDecidedCmpConsent(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    var c = (raw.consent && typeof raw.consent === 'object') ? raw.consent : raw;
+    if (!c || typeof c !== 'object') return false;
+    return c.decided === true || c.denied === true || c.withdrawn === true || Boolean(c.consentModeV2 || c.consent_mode_v2);
+  }
+
   function bootShopifyEmbed(config) {
     var norm = normalizeConfig(config);
     var endpoint = norm.displayOrigin;
     if (!endpoint) return;
     var sdkBase = norm.antiAdblockProxy && norm.proxyBase ? norm.proxyBase : endpoint;
+    var rtActivated = false;
 
-    if (norm.cmpEnabled && norm.cmpMode !== 'off') {
-      loadScript(sdkBase + '/sdk/adsos-cmp.js', function () {
-        if (root.AdsosCMP) {
-          root.AdsosCMP.init({ locale: norm.locale, autoOpen: norm.cmpMode === 'modal' });
+    function activateRetargeting(consentPayload) {
+      if (rtActivated || !isConsentGrantedForTracking(consentPayload)) return;
+      rtActivated = true;
+      loadScript(sdkBase + '/sdk/adsos-rt.js', function () {
+        if (!root.AdsOSRT) return;
+        var rtCfg = {
+          endpoint: sdkBase,
+          autoPageView: true
+        };
+        if (norm.brandId) rtCfg.brandId = norm.brandId;
+        var px = root.AdsOSRT.init(rtCfg);
+        if (norm.ctx.sku && (norm.ctx.pageType === 'product' || norm.ctx.productId)) {
+          void px.trackProductView(norm.ctx.sku, { currency: norm.ctx.currency });
+        }
+        if (typeof document !== 'undefined') {
+          document.addEventListener('submit', function (ev) {
+            var form = ev.target;
+            if (!form || !form.getAttribute) return;
+            var action = String(form.getAttribute('action') || '');
+            if (action.indexOf('/cart/add') !== -1) {
+              void px.trackAddToCart(norm.ctx.sku || norm.ctx.productId || 'cart_item', { currency: norm.ctx.currency, beacon: true });
+            }
+          });
         }
       });
     }
 
-    loadScript(sdkBase + '/sdk/adsos-rt.js', function () {
-      if (!root.AdsOSRT) return;
-      var rtCfg = {
-        endpoint: sdkBase,
-        autoPageView: true
-      };
-      if (norm.brandId) rtCfg.brandId = norm.brandId;
-      var px = root.AdsOSRT.init(rtCfg);
-      if (norm.ctx.sku && (norm.ctx.pageType === 'product' || norm.ctx.productId)) {
-        void px.trackProductView(norm.ctx.sku, { currency: norm.ctx.currency });
-      }
-      if (typeof document !== 'undefined') {
-        document.addEventListener('submit', function (ev) {
-          var form = ev.target;
-          if (!form || !form.getAttribute) return;
-          var action = String(form.getAttribute('action') || '');
-          if (action.indexOf('/cart/add') !== -1) {
-            void px.trackAddToCart(norm.ctx.sku || norm.ctx.productId || 'cart_item', { currency: norm.ctx.currency, beacon: true });
-          }
-        });
-      }
-    });
+    function onConsentEvent(ev) {
+      if (ev && ev.detail) activateRetargeting(ev.detail);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('adsos:cmp:updated', onConsentEvent);
+      document.addEventListener('adsos:consent', onConsentEvent);
+    }
+
+    var preCmp = root.AdsOSCMP || root.AdsosCMP;
+    var preConsent = (config && config.consent) || (preCmp && typeof preCmp.getConsent === 'function' ? preCmp.getConsent() : null);
+    if (hasDecidedCmpConsent(preConsent)) {
+      activateRetargeting(preConsent);
+    } else if (norm.cmpEnabled && norm.cmpMode !== 'off') {
+      loadScript(sdkBase + '/sdk/adsos-cmp.js', function () {
+        var cmpApi = root.AdsOSCMP || root.AdsosCMP;
+        if (cmpApi) {
+          cmpApi.init({ locale: norm.locale, autoOpen: norm.cmpMode === 'modal' });
+          var cur = typeof cmpApi.getConsent === 'function' ? cmpApi.getConsent() : null;
+          if (hasDecidedCmpConsent(cur)) activateRetargeting(cur);
+        }
+      });
+    }
 
     if (root.AdsOS && typeof root.AdsOS.init === 'function') {
       initZones(norm, sdkBase);

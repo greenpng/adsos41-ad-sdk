@@ -139,10 +139,18 @@ export function getViewAnchor(requestId: string): ViewAnchorState | undefined {
 }
 
 export function sanitizePassbackHtml(html: string): string {
-  return String(html || '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(javascript|vbscript)\s*:/gi, 'about:blank#');
+  let out = String(html || '');
+  for (let i = 0; i < 8; i++) {
+    const next = out
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+      .replace(/<\/?script\b[^>]*>/gi, '')
+      .replace(/(?:[\s/]+)on[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/(["'])on[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '$1')
+      .replace(/(?:javascript|vbscript|data)\s*:/gi, 'about:blank#');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
 }
 
 export function computeRectVisibilityBps(

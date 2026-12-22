@@ -15,10 +15,56 @@ var COMPLIANCE_I18N_LABELS = {
 };
 
 function sanitizePassbackHtml(html) {
-  return String(html || '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(javascript|vbscript)\s*:/gi, 'about:blank#');
+  var out = String(html || '');
+  for (var i = 0; i < 8; i++) {
+    var next = out
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+      .replace(/<\/?script\b[^>]*>/gi, '')
+      .replace(/(?:[\s/]+)on[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/(["'])on[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '$1')
+      .replace(/(?:javascript|vbscript|data)\s*:/gi, 'about:blank#');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function parseQueryParams(rawUrl) {
+  var s = String(rawUrl || '');
+  var hashIdx = s.indexOf('#');
+  if (hashIdx >= 0) s = s.slice(0, hashIdx);
+  var qIdx = s.indexOf('?');
+  if (qIdx < 0) return {};
+  var qs = s.slice(qIdx + 1);
+  var out = {};
+  if (!qs) return out;
+  var parts = qs.split('&');
+  for (var i = 0; i < parts.length; i++) {
+    var pair = parts[i];
+    if (!pair) continue;
+    var eq = pair.indexOf('=');
+    var rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
+    var rawVal = eq >= 0 ? pair.slice(eq + 1) : '';
+    var key = rawKey;
+    var val = rawVal;
+    try { key = decodeURIComponent(rawKey.replace(/\+/g, ' ')); } catch (_) {}
+    try { val = decodeURIComponent(rawVal.replace(/\+/g, ' ')); } catch (_) {}
+    if (key && out[key] === undefined) out[key] = val;
+  }
+  return out;
+}
+
+function buildQueryString(params) {
+  if (!params || typeof params !== 'object') return '';
+  var keys = Object.keys(params);
+  var pairs = [];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    var v = params[k];
+    if (v === undefined || v === null) continue;
+    pairs.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(v)));
+  }
+  return pairs.join('&');
 }
 
 function resolveBrandId(cfg, input) {
@@ -118,11 +164,11 @@ function myTransport(opts) {
 }
 
 function parseProof(trackerUrl) {
-  var u = new URL(trackerUrl, 'https://adsos.invalid');
+  var q = parseQueryParams(trackerUrl);
   return {
-    rid: u.searchParams.get('rid') || '',
-    exp: u.searchParams.get('exp') || '',
-    sig: u.searchParams.get('sig') || ''
+    rid: q.rid || '',
+    exp: q.exp || '',
+    sig: q.sig || ''
   };
 }
 
@@ -409,14 +455,14 @@ async function requestVast(cfg, input) {
   var reqFn = cfg.request || myTransport;
   var base = String(cfg.endpoint).replace(/\/$/, '');
   var brand = resolveBrandId(cfg, input);
-  var q = new URLSearchParams({
+  var qParams = {
     site: (input && input.siteId) || '',
     zone: (input && input.zoneId) || '',
     placement: (input && input.placement) || 'in_stream'
-  });
-  if (brand) q.set('brand_id', brand);
+  };
+  if (brand) qParams.brand_id = brand;
   return reqFn({
-    url: base + '/v1/vast?' + q.toString(),
+    url: base + '/v1/vast?' + buildQueryString(qParams),
     method: 'GET',
     headers: buildHeaders(cfg, input, { 'Accept': 'application/xml' })
   });

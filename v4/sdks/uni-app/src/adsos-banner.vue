@@ -154,8 +154,17 @@ export default {
     },
     async loadAd() {
       const cfg = this.buildConfig();
+      if (this.viewTimer) {
+        clearInterval(this.viewTimer);
+        this.viewTimer = null;
+      }
+      if (this.intersectionObserver) {
+        this.intersectionObserver.disconnect();
+        this.intersectionObserver = null;
+      }
       this.closed = false;
       this.passbackHtml = '';
+      this.assetLoaded = false;
       this.rendered = false;
       this.renderFailed = false;
       this.anchored = false;

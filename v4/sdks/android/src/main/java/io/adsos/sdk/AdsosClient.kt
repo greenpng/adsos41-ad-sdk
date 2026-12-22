@@ -149,15 +149,24 @@ class AdsosClient(
             "fr" to mapOf("adLabel" to "Publicité", "whyThisAd" to "Pourquoi cette publicité", "doNotSell" to "Ne pas vendre mes infos", "aiLabel" to "Généré par IA", "reportOrMute" to "Signaler / Masquer", "feedbackSubmitted" to "Envoyé", "closeAd" to "Fermer"),
         )
 
-        private val SCRIPT_TAG_REGEX = Regex("<script\\b[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE)
-        private val INLINE_HANDLER_REGEX = Regex("\\s+on[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOption.IGNORE_CASE)
-        private val UNSAFE_URI_REGEX = Regex("(javascript|vbscript)\\s*:", RegexOption.IGNORE_CASE)
+        private val SCRIPT_TAG_REGEX = Regex("<script\\b[^>]*>[\\s\\S]*?</script\\s*>", RegexOption.IGNORE_CASE)
+        private val STRAY_SCRIPT_TAG_REGEX = Regex("</?script\\b[^>]*>", RegexOption.IGNORE_CASE)
+        private val INLINE_HANDLER_REGEX = Regex("(?:[\\s/]+)on[a-z0-9_-]*\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOption.IGNORE_CASE)
+        private val QUOTED_ADJ_HANDLER_REGEX = Regex("([\"'])on[a-z0-9_-]*\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOption.IGNORE_CASE)
+        private val UNSAFE_URI_REGEX = Regex("(?:javascript|vbscript|data)\\s*:", RegexOption.IGNORE_CASE)
 
         fun sanitizePassbackHtml(rawHtml: String): String {
-            var s = SCRIPT_TAG_REGEX.replace(rawHtml, "")
-            s = INLINE_HANDLER_REGEX.replace(s, "")
-            s = UNSAFE_URI_REGEX.replace(s, "about:blank#")
-            return s
+            var out = rawHtml
+            for (i in 0 until 8) {
+                var next = SCRIPT_TAG_REGEX.replace(out, "")
+                next = STRAY_SCRIPT_TAG_REGEX.replace(next, "")
+                next = INLINE_HANDLER_REGEX.replace(next, "")
+                next = QUOTED_ADJ_HANDLER_REGEX.replace(next, "$1")
+                next = UNSAFE_URI_REGEX.replace(next, "about:blank#")
+                if (next == out) break
+                out = next
+            }
+            return out
         }
 
         fun isLoopbackHost(host: String?): Boolean {

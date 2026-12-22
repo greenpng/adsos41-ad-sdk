@@ -66,7 +66,33 @@
     } catch (_) {}
   }
 
-  function captureAttributionParams(searchStr) {
+  function isConsentGrantedForTracking(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    var c = (raw.consent && typeof raw.consent === 'object') ? raw.consent : raw;
+    if (!c || typeof c !== 'object') return false;
+    if (c.denied === true || c.withdrawn === true || c.doNotSell === true || c.do_not_sell === true) return false;
+    var v2 = c.consentModeV2 || c.consent_mode_v2;
+    if (v2 && typeof v2 === 'object') {
+      if (v2.ad_storage === 'denied' || v2.ad_personalization === 'denied') return false;
+      if (v2.ad_storage === 'granted' && c.personalized !== false) return true;
+    }
+    if (c.decided === true && c.personalized === true) return true;
+    if (c.gdprConsent === true && c.personalized !== false) return true;
+    if (c.piplConsent === true && c.personalized !== false) return true;
+    if (c.granted === true && c.personalized !== false) return true;
+    return false;
+  }
+
+  function hasDecidedCmpConsent(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    var c = (raw.consent && typeof raw.consent === 'object') ? raw.consent : raw;
+    if (!c || typeof c !== 'object') return false;
+    return c.decided === true || c.denied === true || c.withdrawn === true || Boolean(c.consentModeV2 || c.consent_mode_v2);
+  }
+
+  function captureAttributionParams(searchStr, opts) {
+    var o = opts && typeof opts === 'object' ? opts : {};
+    var consentGranted = o.consentGranted === true;
     var rawSearch = typeof searchStr === 'string'
       ? searchStr
       : (typeof location !== 'undefined' && location.search ? location.search : '');
@@ -77,15 +103,18 @@
       cid = String(params.get('cid') || params.get('adsos_cid') || params.get('adsos_click_id') || '').trim();
       promoCode = String(params.get('promo_code') || params.get('adsos_promo_code') || '').trim();
     } catch (_) {}
-    if (cid) {
-      writeCookie('adsos_cid', cid, 30);
-    } else {
-      cid = readCookie('adsos_cid') || readCookie('adsos_click_id') || readCookie('cid');
-    }
-    if (promoCode) {
-      writeCookie('adsos_promo_code', promoCode, 30);
-    } else {
-      promoCode = readCookie('adsos_promo_code') || readCookie('promo_code');
+    // EXT-P1-21: Gate 30-day attribution cookie writes/reads strictly behind explicit CMP consent.
+    if (consentGranted) {
+      if (cid) {
+        writeCookie('adsos_cid', cid, 30);
+      } else {
+        cid = readCookie('adsos_cid') || readCookie('adsos_click_id') || readCookie('cid');
+      }
+      if (promoCode) {
+        writeCookie('adsos_promo_code', promoCode, 30);
+      } else {
+        promoCode = readCookie('adsos_promo_code') || readCookie('promo_code');
+      }
     }
     return { clickId: cid, promoCode: promoCode };
   }
@@ -240,6 +269,8 @@
       antiAdblockProxy: antiAdblockProxy,
       trackerId: trackerId,
       commissionAmountBasis: commissionAmountBasis,
+      cmpWaitTimeoutMs: typeof cfg.cmpWaitTimeoutMs === 'number' && cfg.cmpWaitTimeoutMs >= 0 ? cfg.cmpWaitTimeoutMs : 1500,
+      consent: cfg.consent,
       slot: cfg.slot,
       proxyBase: antiAdblockProxy ? String(cfg.proxyBase || '/apps/adsos4').replace(/\/$/, '') : displayOrigin
     };
@@ -359,15 +390,81 @@
 
   function bootShopifyEmbed(config) {
     var norm = normalizeConfig(config);
-    var attribution = captureAttributionParams();
-    if (attribution.clickId || attribution.promoCode) {
-      void syncShopifyCartAttributes(attribution, norm.commissionAmountBasis);
-    }
     var endpoint = norm.displayOrigin;
     if (!endpoint) return;
     var sdkBase = norm.antiAdblockProxy && norm.proxyBase ? norm.proxyBase : endpoint;
 
-    if (norm.cmpEnabled && norm.cmpMode !== 'off') {
+    var trackingActivated = false;
+    var cmpSettled = false;
+    var cmpTimer = null;
+
+    function activateConsentedTracking(consentPayload) {
+      if (trackingActivated) return;
+      if (!isConsentGrantedForTracking(consentPayload)) return;
+      trackingActivated = true;
+      var attribution = captureAttributionParams(undefined, { consentGranted: true });
+      if (attribution.clickId || attribution.promoCode) {
+        void syncShopifyCartAttributes(attribution, norm.commissionAmountBasis);
+      }
+      loadScript(sdkBase + '/sdk/adsos-rt.js', function () {
+        if (!root.AdsOSRT) return;
+        var rtCfg = {
+          endpoint: sdkBase,
+          autoPageView: true,
+        };
+        if (norm.brandId) rtCfg.brandId = norm.brandId;
+        var px = root.AdsOSRT.init(rtCfg);
+        if (norm.ctx.sku && (norm.ctx.pageType === 'product' || norm.ctx.productId)) {
+          void px.trackProductView(norm.ctx.sku, { currency: norm.ctx.currency });
+        }
+        if (typeof document !== 'undefined') {
+          document.addEventListener('submit', function (ev) {
+            var form = ev.target;
+            if (!form || !form.getAttribute) return;
+            var action = String(form.getAttribute('action') || '');
+            if (action.indexOf('/cart/add') !== -1) {
+              void px.trackAddToCart(norm.ctx.sku || norm.ctx.productId || 'cart_item', { currency: norm.ctx.currency, beacon: true });
+            }
+          });
+        }
+      });
+    }
+
+    function evaluateConsent(payload) {
+      if (cmpTimer) {
+        clearTimeout(cmpTimer);
+        cmpTimer = null;
+      }
+      cmpSettled = true;
+      if (isConsentGrantedForTracking(payload)) {
+        activateConsentedTracking(payload);
+      }
+    }
+
+    function onConsentEvent(ev) {
+      var detail = ev && ev.detail ? ev.detail : null;
+      if (!detail) return;
+      evaluateConsent(detail);
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('adsos:cmp:updated', onConsentEvent);
+      document.addEventListener('adsos:consent', onConsentEvent);
+    }
+
+    // EXT-P1-21: Never write 30-day attribution cookies or load retargeting pixel before CMP consent resolves.
+    // On timeout without explicit grant, default strictly to unconsented / no-cookie mode.
+    var preCmpApi = root.AdsOSCMP || root.AdsosCMP;
+    var preConsent = norm.consent || (preCmpApi && typeof preCmpApi.getConsent === 'function' ? preCmpApi.getConsent() : null);
+    if (hasDecidedCmpConsent(preConsent)) {
+      evaluateConsent(preConsent);
+    } else if (norm.cmpEnabled && norm.cmpMode !== 'off') {
+      cmpTimer = setTimeout(function () {
+        if (!cmpSettled) {
+          cmpSettled = true;
+          // Timeout: default to unconsented (no attribution cookie, no retargeting pixel).
+        }
+      }, norm.cmpWaitTimeoutMs);
       loadScript(sdkBase + '/sdk/adsos-cmp.js', function () {
         var cmpApi = root.AdsOSCMP || root.AdsosCMP;
         if (cmpApi) {
@@ -379,32 +476,13 @@
             locale: norm.locale,
             autoOpen: norm.cmpMode === 'modal'
           });
+          var resolved = typeof cmpApi.getConsent === 'function' ? cmpApi.getConsent() : null;
+          if (hasDecidedCmpConsent(resolved)) {
+            evaluateConsent(resolved);
+          }
         }
       });
     }
-
-    loadScript(sdkBase + '/sdk/adsos-rt.js', function () {
-      if (!root.AdsOSRT) return;
-      var rtCfg = {
-        endpoint: sdkBase,
-        autoPageView: true,
-      };
-      if (norm.brandId) rtCfg.brandId = norm.brandId;
-      var px = root.AdsOSRT.init(rtCfg);
-      if (norm.ctx.sku && (norm.ctx.pageType === 'product' || norm.ctx.productId)) {
-        void px.trackProductView(norm.ctx.sku, { currency: norm.ctx.currency });
-      }
-      if (typeof document !== 'undefined') {
-        document.addEventListener('submit', function (ev) {
-          var form = ev.target;
-          if (!form || !form.getAttribute) return;
-          var action = String(form.getAttribute('action') || '');
-          if (action.indexOf('/cart/add') !== -1) {
-            void px.trackAddToCart(norm.ctx.sku || norm.ctx.productId || 'cart_item', { currency: norm.ctx.currency, beacon: true });
-          }
-        });
-      }
-    });
 
     loadScript(sdkBase + '/sdk/adsos.js', function () {
       initZones(norm, sdkBase);
@@ -415,6 +493,7 @@
     ALLOWED_PROXY_PATHS: ALLOWED_PROXY_PATHS,
     SHOPIFY_WEBHOOK_PATH: SHOPIFY_WEBHOOK_PATH,
     boot: bootShopifyEmbed,
+    isConsentGrantedForTracking: isConsentGrantedForTracking,
     loadBundledConfig: loadBundledConfig,
     normalizeConfig: normalizeConfig,
     normalizeCommissionBasis: normalizeCommissionBasis,

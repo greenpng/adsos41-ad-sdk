@@ -64,6 +64,8 @@ Component({
     },
     async loadAd() {
       if (!this.props.endpoint || !this.props.zoneId) return;
+      this.cleanupObservers();
+      this._assetLoaded = false;
       this._renderedAtMs = 0;
       this._anchored = false;
       this._continuousStartMs = 0;

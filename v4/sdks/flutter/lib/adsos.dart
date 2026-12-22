@@ -59,9 +59,21 @@ class AdsosClient {
   }
 
   static String sanitizePassbackHtml(String html) {
-    var out = html.replaceAll(RegExp(r'<script\b[^>]*>[\s\S]*?</script>', caseSensitive: false), '');
-    out = out.replaceAll(RegExp(r'''\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)''', caseSensitive: false), '');
-    out = out.replaceAll(RegExp(r'(javascript|vbscript)\s*:', caseSensitive: false), 'about:blank#');
+    var out = html;
+    final scriptBlockRe = RegExp(r'<script\b[^>]*>[\s\S]*?</script\s*>', caseSensitive: false);
+    final strayScriptRe = RegExp(r'</?script\b[^>]*>', caseSensitive: false);
+    final inlineHandlerRe = RegExp(r'''(?:[\s/]+)on[a-z0-9_-]*\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)''', caseSensitive: false);
+    final quotedAdjHandlerRe = RegExp(r'''(["'])on[a-z0-9_-]*\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)''', caseSensitive: false);
+    final unsafeUriRe = RegExp(r'(?:javascript|vbscript|data)\s*:', caseSensitive: false);
+    for (var i = 0; i < 8; i++) {
+      var next = out.replaceAll(scriptBlockRe, '');
+      next = next.replaceAll(strayScriptRe, '');
+      next = next.replaceAll(inlineHandlerRe, '');
+      next = next.replaceAllMapped(quotedAdjHandlerRe, (m) => m.group(1) ?? '');
+      next = next.replaceAll(unsafeUriRe, 'about:blank#');
+      if (next == out) break;
+      out = next;
+    }
     return out;
   }
 
