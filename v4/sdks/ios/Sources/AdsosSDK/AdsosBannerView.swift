@@ -1478,7 +1478,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         activeDecision = nil
     }
 
-    nonisolated deinit {
+    deinit {
         cleanupBox.teardown()
     }
 }
