@@ -358,6 +358,302 @@ async function testTwoBrandEventsOriginRouting() {
   console.log('[PASS] P2-6 two-brand eventsOrigin + sdkConfig + fallback routing (WebSDK, WeChat, uni-app)');
 }
 
+async function testWebPushServiceWorkerSafety() {
+  const swPath = path.join(repoRoot, 'v4', 'websdk', 'assets', 'adsos-sw.js');
+  const prevSelf = globalThis.self;
+  const prevFetch = globalThis.fetch;
+  const prevWarn = console.warn;
+  const prevError = console.error;
+  const warnings = [];
+  const errors = [];
+  const fetched = [];
+  const listeners = {};
+  const notifications = [];
+
+  try {
+    console.warn = (...args) => warnings.push(args.map(String).join(' '));
+    console.error = (...args) => errors.push(args.map(String).join(' '));
+    globalThis.self = {
+      location: { origin: 'https://pub.example.com' },
+      addEventListener(name, fn) { listeners[name] = fn; },
+      registration: {
+        showNotification: async (title, opts) => { notifications.push({ title, opts }); },
+      },
+      clients: {
+        openWindow: async () => ({}),
+      },
+    };
+    globalThis.fetch = async (url, init) => {
+      fetched.push({ url, init });
+      if (url.includes('/fail-500')) return { ok: false, status: 503 };
+      if (url.includes('/net-err')) throw new Error('simulated_network_drop');
+      return { ok: true, status: 200 };
+    };
+
+    delete require.cache[require.resolve(swPath)];
+    const sw = require(swPath);
+    assert.equal(typeof sw.resolveSafeApiBase, 'function', 'adsos-sw.js must export resolveSafeApiBase');
+    assert.equal(typeof sw.sendPushEventBeacon, 'function', 'adsos-sw.js must export sendPushEventBeacon');
+
+    // 1. Valid same-origin & explicit HTTPS allowlisted api_base
+    assert.equal(sw.resolveSafeApiBase('https://pub.example.com/edge/'), 'https://pub.example.com/edge');
+    assert.equal(
+      sw.resolveSafeApiBase('https://api.trusted-ads.example/push', ['https://api.trusted-ads.example']),
+      'https://api.trusted-ads.example/push',
+    );
+    // 2. Untrusted origins, insecure http, credentials, and javascript: MUST fail closed
+    assert.equal(sw.resolveSafeApiBase('https://evil.example'), '');
+    assert.equal(sw.resolveSafeApiBase('http://evil.invalid'), '');
+    assert.equal(sw.resolveSafeApiBase('javascript:alert(1)'), '');
+    assert.equal(sw.resolveSafeApiBase('https://user:pass@pub.example.com'), '');
+
+    // 3. sendPushEventBeacon MUST block untrusted api_base without calling fetch & log warning
+    const blockedRes = await sw.sendPushEventBeacon('https://evil.example', 'br_a', 'del_blocked', 'clicked');
+    assert.equal(blockedRes.ok, false);
+    assert.equal(blockedRes.reason, 'untrusted_api_base');
+    assert.equal(fetched.length, 0, 'untrusted api_base must never trigger fetch');
+    assert.ok(warnings.some((w) => w.includes('untrusted api_base')), 'blocked api_base must log warning');
+
+    // 4. Valid same-origin beacon succeeds
+    const okRes = await sw.sendPushEventBeacon('https://pub.example.com', 'br_a', 'del_ok', 'clicked');
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.status, 200);
+    assert.equal(fetched.length, 1);
+    assert.equal(fetched[0].url, 'https://pub.example.com/v1/push/event');
+    assert.equal(fetched[0].init.headers['X-AdsOS-Brand-ID'], 'br_a');
+
+    // 5. Explicit allowlisted HTTPS origin succeeds
+    const allowedRes = await sw.sendPushEventBeacon('https://api.trusted-ads.example', 'br_b', 'del_allow', 'shown', {
+      allowedOrigins: ['https://api.trusted-ads.example'],
+    });
+    assert.equal(allowedRes.ok, true);
+    assert.equal(fetched[1].url, 'https://api.trusted-ads.example/v1/push/event');
+
+    // 6. HTTP error & network error surface structured error + console logs (no silent swallow)
+    const httpErrRes = await sw.sendPushEventBeacon('https://pub.example.com/fail-500', 'br_a', 'del_500', 'clicked');
+    assert.equal(httpErrRes.ok, false);
+    assert.equal(httpErrRes.reason, 'http_error');
+    assert.equal(httpErrRes.status, 503);
+    assert.ok(warnings.some((w) => w.includes('non-ok response')), 'non-ok beacon response must log warning');
+
+    const netErrRes = await sw.sendPushEventBeacon('https://pub.example.com/net-err', 'br_a', 'del_net', 'clicked');
+    assert.equal(netErrRes.ok, false);
+    assert.equal(netErrRes.reason, 'network_error');
+    assert.ok(String(netErrRes.error).includes('simulated_network_drop'));
+    assert.ok(errors.some((e) => e.includes('delivery failed')), 'network error must log console.error');
+
+    // 7. Push event listener sanitizes untrusted api_base in stored notification data
+    assert.equal(typeof listeners.push, 'function', 'push event listener must be registered');
+    let waitPromise = null;
+    listeners.push({
+      data: {
+        json: () => ({
+          title: 'Promo',
+          delivery_id: 'del_push_evil',
+          brand_id: 'br_a',
+          api_base: 'https://evil.example',
+          click_url: 'javascript:alert(1)',
+        }),
+      },
+      waitUntil(p) { waitPromise = p; },
+    });
+    await waitPromise;
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0].opts.data.api_base, '', 'push handler must sanitize untrusted api_base');
+    assert.ok(!fetched.some((f) => f.url.includes('evil.example')), 'push handler must never exfiltrate to evil.example');
+  } finally {
+    globalThis.self = prevSelf;
+    globalThis.fetch = prevFetch;
+    console.warn = prevWarn;
+    console.error = prevError;
+  }
+  console.log('[PASS] DEEP-SDK-01 adsos-sw.js api_base origin validation & error surfacing');
+}
+
+async function testCmpMidSessionRevocationE2E() {
+  const cmpPath = path.join(repoRoot, 'v4', 'websdk', 'assets', 'adsos-cmp.js');
+  const webSdkPath = path.join(repoRoot, 'v4', 'websdk', 'assets', 'adsos.js');
+
+  const prevLocalStorage = globalThis.localStorage;
+  const prevDocument = globalThis.document;
+  const prevCustomEvent = globalThis.CustomEvent;
+  const prevAdsOSCMP = globalThis.AdsOSCMP;
+  const prevAdsosCMP = globalThis.AdsosCMP;
+  const prevTcf = globalThis.__tcfapi;
+  const prevGpp = globalThis.__gpp;
+  const prevRtVid = globalThis.__adsosRtVid;
+  const prevDataLayer = globalThis.dataLayer;
+
+  const store = new Map();
+  const docListeners = new Map();
+  const dispatchedEvents = [];
+  const receiptPosts = [];
+  const adReqPayloads = [];
+
+  try {
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    globalThis.CustomEvent = class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init ? init.detail : undefined;
+      }
+    };
+    globalThis.document = {
+      addEventListener: (type, fn) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type).add(fn);
+      },
+      removeEventListener: (type, fn) => {
+        if (docListeners.has(type)) docListeners.get(type).delete(fn);
+      },
+      dispatchEvent: (ev) => {
+        dispatchedEvents.push(ev);
+        const set = docListeners.get(ev.type);
+        if (set) {
+          for (const fn of set) fn(ev);
+        }
+        return true;
+      },
+    };
+    globalThis.dataLayer = [];
+    globalThis.__adsosRtVid = 'vis_personalized_session_42';
+    delete globalThis.__tcfapi;
+    delete globalThis.__gpp;
+
+    delete require.cache[require.resolve(cmpPath)];
+    delete require.cache[require.resolve(webSdkPath)];
+    const cmp = require(cmpPath);
+    const websdk = require(webSdkPath);
+
+    const mockCmpFetch = async (url, init) => {
+      const parsed = init && init.body ? JSON.parse(init.body) : {};
+      receiptPosts.push({ url, body: parsed });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          receipt_id: `rcpt_${receiptPosts.length}`,
+          receipt_token: `rtok_${receiptPosts.length}`,
+          consent_mode: parsed.consent_mode,
+        }),
+      };
+    };
+
+    const mockAdFetch = async (url, init) => {
+      const parsed = init && init.body ? JSON.parse(init.body) : {};
+      adReqPayloads.push({ url, body: parsed });
+      const respObj = {
+        ok: true,
+        requestId: parsed.requestId || 'req_cmp_e2e',
+        decision: {
+          requestId: parsed.requestId || 'req_cmp_e2e',
+          campaignId: 'cmp_1',
+          creativeId: 'cre_1',
+          format: '300x250',
+          width: 300,
+          height: 250,
+          kind: 'image',
+        },
+      };
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(respObj),
+        json: async () => respObj,
+      };
+    };
+
+    // Step 1: Initialize CMP + Publisher SDK + TCF listener
+    cmp.init({
+      region: 'GDPR',
+      endpoint: 'https://display.example.com',
+      brandId: 'br_cmp_e2e',
+      siteId: 'site_cmp_1',
+      zoneId: 'zone_cmp_1',
+      autoOpen: false,
+      fetchImpl: mockCmpFetch,
+    });
+
+    const tcfSnapshots = [];
+    globalThis.__tcfapi('addEventListener', 2, (tcData, ok) => {
+      if (ok) tcfSnapshots.push(tcData);
+    });
+
+    const client = websdk.createPublisherSdk({
+      endpoint: 'https://display.example.com',
+      brandId: 'br_cmp_e2e',
+      siteId: 'site_cmp_1',
+      zoneId: 'zone_cmp_1',
+      fetchImpl: mockAdFetch,
+    });
+
+    // Step 2: User grants full consent -> personalized tracking & visitorId enabled
+    const grantedSig = cmp.acceptAll();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(grantedSig.consentModeV2.ad_personalization, 'granted');
+    assert.equal(grantedSig.consentModeV2.ad_user_data, 'granted');
+    assert.equal(grantedSig.ccpa, '1YNN');
+    assert.equal(cmp.getConsentPayload().consent_mode, 'personalized');
+    assert.equal(tcfSnapshots[tcfSnapshots.length - 1].purpose.consents[1], true);
+
+    await client.requestAd({ requestId: 'req_before_revoke' });
+    assert.equal(adReqPayloads.length, 1);
+    assert.equal(
+      adReqPayloads[0].body.visitorId || adReqPayloads[0].body.visitor_id,
+      'vis_personalized_session_42',
+      'before revocation, personalized visitorId should be sent',
+    );
+
+    // Step 3: Mid-session consent revocation (rejectAll -> withdrawn)
+    const revokedSig = cmp.rejectAll();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(revokedSig.consentModeV2.ad_personalization, 'denied');
+    assert.equal(revokedSig.consentModeV2.ad_user_data, 'denied');
+    assert.equal(revokedSig.consentModeV2.ad_storage, 'denied');
+    assert.equal(revokedSig.ccpa, '1YYN');
+    assert.equal(cmp.getConsentPayload().consent_mode, 'withdrawn', 'revoking prior personalized consent must emit withdrawn');
+    assert.equal(tcfSnapshots[tcfSnapshots.length - 1].purpose.consents[1], false, 'TCF purpose 1 consent must flip false on revocation');
+    assert.equal(tcfSnapshots[tcfSnapshots.length - 1].purpose.consents[3], false, 'TCF purpose 3 consent must flip false on revocation');
+    assert.ok(receiptPosts.some((p) => p.body.consent_mode === 'withdrawn'), 'CMP receipt API must record withdrawn receipt');
+    assert.ok(
+      globalThis.dataLayer.some((entry) => entry && entry.adsos_consent && entry.adsos_consent.ad_personalization === 'denied'),
+      'dataLayer must reflect denied consent after mid-session revocation',
+    );
+    assert.ok(dispatchedEvents.some((ev) => ev.type === 'adsos:cmp:updated' && ev.detail && ev.detail.consent_mode === 'withdrawn'));
+
+    // Step 4: Subsequent ad request in the SAME session MUST block personalized visitorId!
+    await client.requestAd({ requestId: 'req_after_revoke' });
+    assert.equal(adReqPayloads.length, 2);
+    const postRevokeBody = adReqPayloads[1].body;
+    assert.ok(!postRevokeBody.visitorId && !postRevokeBody.visitor_id, 'personalized visitorId MUST be stripped after mid-session revocation');
+    assert.equal(postRevokeBody.consent.consentModeV2.ad_personalization, 'denied');
+    assert.equal(postRevokeBody.consent.ccpa, '1YYN');
+
+    // Step 5: Mid-session savePreferences toggle back to granted then revoke via savePreferences({ personalized: false })
+    cmp.acceptAll();
+    const partialRevoke = cmp.savePreferences({ personalized: false, piplConsent: false, doNotSell: true });
+    assert.equal(partialRevoke.consentModeV2.ad_personalization, 'denied');
+    assert.equal(cmp.getConsentPayload().consent_mode, 'withdrawn');
+    await client.requestAd({ requestId: 'req_after_save_revoke' });
+    assert.ok(!adReqPayloads[2].body.visitorId && !adReqPayloads[2].body.visitor_id, 'savePreferences revocation must also block personalized tracking');
+  } finally {
+    globalThis.localStorage = prevLocalStorage;
+    globalThis.document = prevDocument;
+    globalThis.CustomEvent = prevCustomEvent;
+    globalThis.AdsOSCMP = prevAdsOSCMP;
+    globalThis.AdsosCMP = prevAdsosCMP;
+    globalThis.__tcfapi = prevTcf;
+    globalThis.__gpp = prevGpp;
+    globalThis.__adsosRtVid = prevRtVid;
+    globalThis.dataLayer = prevDataLayer;
+  }
+  console.log('[PASS] DEEP-GAP-04 adsos-cmp.js mid-session consent revocation E2E (consent -> revoke -> personalized tracking blocked)');
+}
+
 async function main() {
   // 1. Run built-in Mini-Program & uni-app unit suites
   await runNodeCmd('Mini-Program WeChat unit tests', ['--test', path.join(sdksRoot, 'miniprogram', 'wechat', 'test', 'wechat.test.js')]);
@@ -381,7 +677,11 @@ async function main() {
   // 4. Two-brand eventsOrigin / sdkConfig / fallback routing check (P2-6)
   await testTwoBrandEventsOriginRouting();
 
-  // 5. Run All-10-Host-SDK offline smoke harness
+  // 5. DEEP-SDK-01 Web Push Service Worker safety & DEEP-GAP-04 CMP mid-session consent revocation E2E
+  await testWebPushServiceWorkerSafety();
+  await testCmpMidSessionRevocationE2E();
+
+  // 6. Run All-10-Host-SDK offline smoke harness
   await runNodeCmd('All-10-Host-SDK smoke harness (--offline)', [path.join(sdksRoot, 'smoke', 'run_sdk_smoke.mjs'), '--offline']);
 
   console.log('ALL MINI-PROGRAM / COCOS / OFFERWALL / 10-SDK SMOKE CHECKS PASSED');
