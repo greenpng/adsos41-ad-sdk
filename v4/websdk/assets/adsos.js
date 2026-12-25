@@ -242,13 +242,20 @@
       : '';
     // STY-04: sticky_bar uses fixed height + centered max-width instead of aspect-ratio so it
     // never scales proportionally to 200px tall on wide desktop viewports.
+    // Full-viewport overlays (interstitial/rewarded_card/takeover) bind to 100vw x 100vh instead
+    // of applying aspect-ratio onto an inset:0 backdrop (which previously inflated height to 1920px on 1280x800).
+    var isFullViewportOverlay = (tpl.position === 'overlay' || tpl.position === 'fullscreen');
     var styleStr = tpl.fixedHeight
-      ? (tpl.css + 'width:100%;max-width:' + w + 'px;height:' + h + 'px;max-height:' + h + 'px;')
-      : (tpl.css + 'aspect-ratio:' + aspect + ';');
+      ? (tpl.css + 'width:100%;max-width:' + w + 'px;min-height:' + h + 'px;max-height:' + (h + 36) + 'px;')
+      : isFullViewportOverlay
+        ? (tpl.css + 'width:100vw;height:100vh;max-width:100vw;max-height:100vh;overflow:auto;box-sizing:border-box;')
+        : (tpl.css + 'aspect-ratio:' + aspect + ';');
     return {
       format: key,
       role: tpl.role,
+      dismissible: Boolean(tpl.dismissible),
       fixedHeight: Boolean(tpl.fixedHeight),
+      isFullViewportOverlay: isFullViewportOverlay,
       aspectRatio: aspect,
       countdownSec: Math.min(5, tpl.countdownSec || 0),
       innerHtml: body,
@@ -1850,14 +1857,15 @@
       return null;
     }
     var opts = options || {};
+    var forceDismiss = Boolean(opts.isOverlay || opts.isDismissible);
     var c = decision.compliance;
     if (!c) {
-      if (!opts.isOverlay) return null;
-      c = { ad_label_required: true, one_click_close_required: true };
-    } else if (opts.isOverlay) {
+      if (!forceDismiss) return null;
+      c = { ad_label_required: Boolean(opts.isOverlay), one_click_close_required: true };
+    } else if (forceDismiss) {
       c = Object.assign({}, c, { one_click_close_required: true });
     }
-    var showClose = Boolean(c.one_click_close_required || opts.isOverlay);
+    var showClose = Boolean(c.one_click_close_required || forceDismiss);
     var safeWhyUrl = c.why_this_ad_required ? sanitizeSafeHref(c.why_this_ad_url) : '';
     var dnsIsBool = c.do_not_sell_link === true;
     var safeDnsUrl = typeof c.do_not_sell_link === 'string' ? sanitizeSafeHref(c.do_not_sell_link) : '';
@@ -2158,11 +2166,11 @@
     }
     var fmtTpl = buildFormatTemplate(d.presentation, d, '');
     // CLS protection: lock explicit aspect-ratio and minimum dimensions before render,
-    // except sticky_bar which uses fixed height + centered max-width (STY-04).
+    // except sticky_bar (STY-04) and fullscreen viewport overlays.
     if (container.style) {
-      if (fmtTpl && fmtTpl.fixedHeight) {
+      if (fmtTpl && (fmtTpl.fixedHeight || fmtTpl.isFullViewportOverlay)) {
         container.style.aspectRatio = '';
-        container.style.minHeight = height + 'px';
+        container.style.minHeight = fmtTpl.fixedHeight ? height + 'px' : '';
       } else {
         container.style.aspectRatio = width + ' / ' + height;
         container.style.minHeight = height + 'px';
@@ -2224,10 +2232,10 @@
       mount = wrapper;
       // STY-04: observe the visible overlay/fixed element itself rather than the host placeholder.
       container.__adsosViewTarget__ = isFixedChrome ? wrapper : container;
-      if (isOverlay) {
-        renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { isOverlay: true, dismissTarget: container, onClose: wrappedOnClose }));
+      if (isFixedChrome) {
+        renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { isOverlay: isOverlay, isDismissible: Boolean(fmtTpl.dismissible), dismissTarget: container, onClose: wrappedOnClose }));
       } else {
-        renderComplianceChrome(container, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { dismissTarget: container, onClose: wrappedOnClose }));
+        renderComplianceChrome(container, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { isDismissible: Boolean(fmtTpl.dismissible), dismissTarget: container, onClose: wrappedOnClose }));
       }
       if ((fmtTpl.format === 'interstitial_countdown' || fmtTpl.format === 'rewarded_card') && typeof document.createElement === 'function') {
         var rawSec = typeof opts.countdownSec === 'number' ? Math.max(0, Math.floor(opts.countdownSec)) : (fmtTpl.countdownSec || 5);

@@ -28,6 +28,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -775,26 +776,117 @@ async function runLiveClusterMode(args, pw) {
       record('live_probe_script', true, { skipped: true, reason: 'no_live_probe_url_supplied' });
     }
 
+    // Helper using node:http/node:https directly so synthetic Runner requests never send
+    // Node 22 undici's automatic `Sec-Fetch-Mode: cors` header when probing non-browser flows,
+    // while still honoring NODE_EXTRA_CA_CERTS for strict TLS 1.3.
+    const nodePostJson = (targetUrl, reqHeaders, bodyObj) => new Promise((resolve, reject) => {
+      const u = new URL(targetUrl);
+      const rawBody = JSON.stringify(bodyObj);
+      const transport = u.protocol === 'https:' ? https : http;
+      const req = transport.request(
+        {
+          protocol: u.protocol,
+          hostname: u.hostname,
+          port: u.port || (u.protocol === 'https:' ? 443 : 80),
+          path: u.pathname + u.search,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(rawBody),
+            'User-Agent': 'AdsOS-SDK-Runner/4.1',
+            ...reqHeaders,
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            const normHdrs = new Map();
+            for (const [k, v] of Object.entries(res.headers || {})) {
+              normHdrs.set(k.toLowerCase(), Array.isArray(v) ? v.join(', ') : String(v || ''));
+            }
+            resolve({
+              status: res.statusCode || 0,
+              headers: { get: (k) => normHdrs.get(String(k).toLowerCase()) || null },
+              text: async () => text,
+              json: async () => JSON.parse(text),
+            });
+          });
+        },
+      );
+      req.on('error', reject);
+      req.write(rawBody);
+      req.end();
+    });
+
     // 4. Live /v1/ad/request + SafeFrame render + IntersectionObserver viewability
+    // When --live-probe-url loaded real gr.js in Playwright, mint a genuine browser WASM seal
+    // so strict web_h5 sites (missing_sealed_evidence_policy=hard_deny_and_l1_cutoff) fill
+    // without needing any trusted-site allowlist bypass.
+    let probeSealInfo = null;
+    if (args.liveProbeUrl) {
+      probeSealInfo = await page.evaluate(async ({ siteId, zoneId }) => {
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline) {
+          const g = window.__GR_SEAL_GRANT__ || (window.__GR_BOOT__ && window.__GR_BOOT__.seal_grant);
+          if (window.GRSeal && typeof window.GRSeal.sealIngestBody === 'function' && g && g.key_b64 && g.session_id) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        const g = window.__GR_SEAL_GRANT__ || (window.__GR_BOOT__ && window.__GR_BOOT__.seal_grant) || {};
+        if (!window.GRSeal || typeof window.GRSeal.sealIngestBody !== 'function' || !g.key_b64) {
+          return { sealed: false, reason: 'gr_seal_grant_unavailable' };
+        }
+        const sid = (typeof window.GRSeal.resolveSealSessionId === 'function'
+          ? window.GRSeal.resolveSealSessionId('')
+          : '') || String(g.session_id || window.__GR_SESSION_ID__ || '');
+        const env = await window.GRSeal.sealIngestBody({
+          session_id: sid,
+          batch_id: 'B_runner_ad_req',
+          payload: { fields: { site_id: siteId, zone_id: zoneId, user_agent: navigator.userAgent, ts_ms: Date.now() } },
+        });
+        return {
+          sealed: Boolean(env && env.sig_b64),
+          session_id: sid,
+          sealed_evidence: JSON.stringify(env),
+          user_agent: navigator.userAgent,
+        };
+      }, { siteId: args.siteId, zoneId: args.zoneId }).catch((e) => ({ sealed: false, reason: String(e) }));
+    }
+
+    const adReqHeaders = {
+      ...brandHeaders,
+      ...(probeSealInfo && probeSealInfo.sealed
+        ? {
+            'User-Agent': probeSealInfo.user_agent,
+            'X-Adsos-Probe-Session': probeSealInfo.session_id,
+            'X-Adsos-Sealed-Evidence': probeSealInfo.sealed_evidence,
+          }
+        : {}),
+    };
     const liveReqPayload = {
       requestId: `live_${Date.now().toString(36)}`,
       siteId: args.siteId,
       zoneId: args.zoneId,
       ...(args.brandId ? { brand_id: args.brandId } : {}),
+      ...(probeSealInfo && probeSealInfo.sealed
+        ? {
+            userAgent: probeSealInfo.user_agent,
+            probe_session_id: probeSealInfo.session_id,
+            sealed_evidence: probeSealInfo.sealed_evidence,
+          }
+        : {}),
       device: { type: 'desktop', os: 'web', width: 300, height: 250 },
       consent: { region: 'NONE', withdrawn: false, denied: false },
     };
-    let adRes = await fetch(`${origin}/v1/ad/request`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...brandHeaders },
-      body: JSON.stringify(liveReqPayload),
-    });
+    let adRes = await nodePostJson(`${origin}/v1/ad/request`, adReqHeaders, liveReqPayload);
     if (adRes.status === 204 && /budget_warming/i.test(adRes.headers.get('x-adsos-no-fill-reason') || '')) {
       await new Promise((r) => setTimeout(r, 1500));
-      adRes = await fetch(`${origin}/v1/ad/request`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...brandHeaders },
-        body: JSON.stringify({ ...liveReqPayload, requestId: `live_warm_${Date.now().toString(36)}` }),
+      adRes = await nodePostJson(`${origin}/v1/ad/request`, adReqHeaders, {
+        ...liveReqPayload,
+        requestId: `live_warm_${Date.now().toString(36)}`,
       });
     }
     let adDecision = null;
@@ -825,6 +917,7 @@ async function runLiveClusterMode(args, pw) {
     record('ad_request_safeframe_viewability', [200, 204].includes(adRes.status) && (!adDecision || (safeframeRendered && ioViewableFired)), {
       http_status: adRes.status,
       filled: Boolean(adDecision),
+      probe_sealed: Boolean(probeSealInfo && probeSealInfo.sealed),
       safeframe_rendered: safeframeRendered,
       intersection_observer_2phase: ioViewableFired,
     });
@@ -842,13 +935,19 @@ async function runLiveClusterMode(args, pw) {
         let curT = 0;
         Object.defineProperty(video, 'currentTime', { get: () => curT, set: (v) => { curT = v; }, configurable: true });
         const om = [];
-        window.AdsOSVast.bindVideoPlayer(video, parsed, () => Promise.resolve(), { onOmEvent: (e) => om.push(e) });
+        const quartiles = [];
+        window.AdsOSVast.bindVideoPlayer(video, parsed, () => Promise.resolve(), {
+          onOmEvent: (e) => om.push(e),
+          onQuartile: (e) => quartiles.push(e),
+        });
         video.dispatchEvent(new Event('play'));
         for (const s of [5, 10, 15]) { video.currentTime = s; video.dispatchEvent(new Event('timeupdate')); }
         video.dispatchEvent(new Event('ended'));
-        return om;
+        return { om, quartiles };
       }, vastText);
-      vastQuartilesOk = ['start', 'firstQuartile', 'midpoint', 'thirdQuartile', 'complete'].every((q) => vRes.includes(q));
+      vastQuartilesOk = ['start', 'firstQuartile', 'midpoint', 'thirdQuartile', 'complete'].every(
+        (q) => vRes.quartiles.includes(q) || vRes.om.includes(q),
+      );
     }
     record('vast_video_quartiles', [200, 204].includes(vastResp.status) && vastQuartilesOk, {
       http_status: vastResp.status,

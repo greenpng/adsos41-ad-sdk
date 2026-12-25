@@ -396,7 +396,12 @@ async function run() {
           const cmpResp = await fetch(`${base}/v1/public/cmp/receipt`, {
             method: 'POST',
             headers,
-            body: JSON.stringify({ site_id: args.siteId, zone_id: args.zoneId, consent_mode: 'custom', region: sc.country })
+            body: JSON.stringify({
+              site_id: args.siteId,
+              zone_id: args.zoneId,
+              consent_mode: sc.country === 'DE' ? 'contextual_only' : 'personalized',
+              region: sc.country
+            })
           });
           assert.equal(cmpResp.status, 200, `${sdk.id}/${sc.name} /v1/public/cmp/receipt HTTP ${cmpResp.status}`);
           lifecycleStepsPassed += 6;

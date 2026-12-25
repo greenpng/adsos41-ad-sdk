@@ -14,6 +14,8 @@
     '/v1/public/privacy/visitor-dsar', '/v1/retargeting/event'
   ];
 
+  var bootScriptEl = (typeof document !== 'undefined' && document.currentScript) ? document.currentScript : null;
+
   function loadScript(src, onload) {
     if (typeof document === 'undefined' || !src) return;
     var s = document.createElement('script');
@@ -23,9 +25,9 @@
     document.head.appendChild(s);
   }
 
-  function inferOriginFromScript() {
+  function inferOriginFromScript(scriptEl) {
     if (typeof document === 'undefined') return '';
-    var sc = document.currentScript;
+    var sc = scriptEl || document.currentScript || bootScriptEl;
     if (!sc || !sc.src) return '';
     try {
       return new URL(sc.src, typeof location !== 'undefined' ? location.href : 'https://localhost').origin;
@@ -52,15 +54,15 @@
     };
   }
 
-  function normalizeConfig(config) {
-    var sc = (typeof document !== 'undefined' && document.currentScript) ? document.currentScript : null;
+  function normalizeConfig(config, scriptEl) {
+    var sc = scriptEl || ((typeof document !== 'undefined' && document.currentScript) ? document.currentScript : bootScriptEl);
     var cfg = config || root.__ADSOS4_SHOPIFY_CONFIG__ || {};
     var origin = String(
       cfg.displayOrigin ||
       cfg.display_origin ||
       cfg.endpoint ||
       (sc && sc.getAttribute && (sc.getAttribute('data-endpoint') || sc.getAttribute('data-origin'))) ||
-      inferOriginFromScript() ||
+      inferOriginFromScript(sc) ||
       ''
     ).replace(/\/+$/, '');
     var proxyBase = String(cfg.proxyBase || cfg.proxy_base || (sc && sc.getAttribute && sc.getAttribute('data-proxy-base')) || '').replace(/\/+$/, '');
@@ -167,8 +169,8 @@
     return c.decided === true || c.denied === true || c.withdrawn === true || Boolean(c.consentModeV2 || c.consent_mode_v2);
   }
 
-  function bootShopifyEmbed(config) {
-    var norm = normalizeConfig(config);
+  function bootShopifyEmbed(config, scriptEl) {
+    var norm = normalizeConfig(config, scriptEl);
     var endpoint = norm.displayOrigin;
     if (!endpoint) return;
     var sdkBase = norm.antiAdblockProxy && norm.proxyBase ? norm.proxyBase : endpoint;
@@ -244,11 +246,11 @@
     module.exports = api;
   }
 
-  if (root.__ADSOS4_SHOPIFY_CONFIG__ || (typeof document !== 'undefined' && document.currentScript && (document.currentScript.getAttribute('data-zone') || document.currentScript.getAttribute('data-site')))) {
+  if (root.__ADSOS4_SHOPIFY_CONFIG__ || (bootScriptEl && (bootScriptEl.getAttribute('data-zone') || bootScriptEl.getAttribute('data-site')))) {
     if (typeof document !== 'undefined' && document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', function () { bootShopifyEmbed(); });
+      document.addEventListener('DOMContentLoaded', function () { bootShopifyEmbed(undefined, bootScriptEl); });
     } else {
-      bootShopifyEmbed();
+      bootShopifyEmbed(undefined, bootScriptEl);
     }
   }
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this);
