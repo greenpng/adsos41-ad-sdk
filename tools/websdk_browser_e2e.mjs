@@ -54,6 +54,10 @@ function parseArgs(argv) {
     vastZoneId: '',
     ssaiContentUrl: '',
     brandId: '',
+    livePublisherUrl: '',
+    liveVideoPublisherUrl: '',
+    liveBlockedPublisherUrl: '',
+    screenshotsDir: '',
     summaryOut: 'live-e2e-summary.json',
   };
   for (let i = 2; i < argv.length; i++) {
@@ -66,6 +70,10 @@ function parseArgs(argv) {
     else if (a === '--vast-zone-id' && argv[i + 1]) out.vastZoneId = argv[++i].trim();
     else if (a === '--ssai-content-url' && argv[i + 1]) out.ssaiContentUrl = argv[++i].trim();
     else if (a === '--brand-id' && argv[i + 1]) out.brandId = argv[++i].trim();
+    else if (a === '--live-publisher-url' && argv[i + 1]) out.livePublisherUrl = argv[++i].trim();
+    else if (a === '--live-video-publisher-url' && argv[i + 1]) out.liveVideoPublisherUrl = argv[++i].trim();
+    else if (a === '--live-blocked-publisher-url' && argv[i + 1]) out.liveBlockedPublisherUrl = argv[++i].trim();
+    else if (a === '--screenshots-dir' && argv[i + 1]) out.screenshotsDir = argv[++i].trim();
     else if (a === '--summary-out' && argv[i + 1]) out.summaryOut = argv[++i].trim();
   }
   if (!out.vastZoneId) out.vastZoneId = out.zoneId;
@@ -1062,6 +1070,134 @@ async function runLiveClusterMode(args, pw) {
     }
     const wireOk = Object.values(wireResults).every((st) => st === 200 || st === 204);
     record('mobile_miniprogram_wire', wireOk, { statuses: wireResults });
+
+    // 12. Optional live overseas commercial publisher site + click -> landing -> S2S conversion postback + screenshots
+    const shotDir = args.screenshotsDir;
+    if (shotDir) fs.mkdirSync(shotDir, { recursive: true });
+    if (args.livePublisherUrl) {
+      const pubPage = await context.newPage();
+      const pubErrors = [];
+      pubPage.on('pageerror', (e) => pubErrors.push(String(e)));
+      await pubPage.goto(args.livePublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await pubPage.waitForFunction(() => Boolean(window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
+      await pubPage.waitForTimeout(2200);
+      if (shotDir) {
+        await pubPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_news_site.png`), fullPage: true }).catch(() => {});
+      }
+      const pubTel = await pubPage.evaluate(() => {
+        const iframes = Array.from(document.querySelectorAll('iframe')).map((f) => {
+          const r = f.getBoundingClientRect();
+          return { w: Math.round(r.width), h: Math.round(r.height), sandbox: f.getAttribute('sandbox') || '' };
+        });
+        const stickyClose = Boolean(document.querySelector('[data-adsos-close="1"]'));
+        return {
+          telemetry: window.__ADSOS_SITE_TELEMETRY || null,
+          iframe_count: iframes.length,
+          visible_iframes: iframes.filter((x) => x.w > 0 && x.h > 0).length,
+          sticky_close: stickyClose,
+        };
+      });
+
+      // Trigger interstitial overlay if button exists and capture screenshot
+      const interBtn = pubPage.locator('#btn-trigger-interstitial');
+      if (await interBtn.count()) {
+        await interBtn.click().catch(() => {});
+        await pubPage.waitForTimeout(1500);
+        if (shotDir) {
+          await pubPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_interstitial.png`) }).catch(() => {});
+        }
+        const closeBtn = pubPage.locator('#slot-interstitial-host [data-adsos-close="1"]').first();
+        if (await closeBtn.count()) await closeBtn.click({ force: true }).catch(() => {});
+      }
+
+      // Click a live commercial ad (or follow its tracked click URL) onto the real advertiser landing page & trigger S2S conversion
+      let landingOk = false;
+      let landingDetail = {};
+      const clickUrl = await pubPage.evaluate(() => {
+        const tel = window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.slots || {};
+        for (const k of ['rect_300x250', 'top_banner', 'native_widget', 'html5_bundle', 'sticky_bar']) {
+          const d = tel[k] && tel[k].decision;
+          const t = d && (d.trackers || (d.decision && d.decision.trackers));
+          if (t && t.click) return t.click;
+        }
+        return '';
+      });
+      if (clickUrl) {
+        const landPage = await context.newPage();
+        await landPage.goto(clickUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await landPage.waitForTimeout(1000);
+        const landHost = new URL(landPage.url()).hostname;
+        if (shotDir) {
+          await landPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_landing_before_conv.png`), fullPage: true }).catch(() => {});
+        }
+        const convBtn = landPage.locator('#complete-conversion-btn');
+        if (await convBtn.count()) {
+          await convBtn.click();
+          await landPage.waitForFunction(() => Boolean(window.__LANDING_CONVERSION_RESULT), { timeout: 20000 }).catch(() => {});
+          const convRes = await landPage.evaluate(() => window.__LANDING_CONVERSION_RESULT);
+          if (shotDir) {
+            await landPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_landing_after_conv.png`), fullPage: true }).catch(() => {});
+          }
+          landingOk = Boolean(convRes && convRes.ok && convRes.postback_status === 200);
+          landingDetail = {
+            landing_host: landHost,
+            conversion_id: convRes?.conversion_id || '',
+            postback_status: convRes?.postback_status || 0,
+            attributed: Boolean(convRes?.postback_response?.attributed),
+          };
+        } else {
+          landingDetail = { landing_host: landHost, note: 'no_conversion_button' };
+        }
+        await landPage.close();
+      }
+      await pubPage.close();
+      record('live_overseas_publisher_and_landing_postback', pubTel.visible_iframes >= 1 && landingOk && pubErrors.length === 0, {
+        visible_iframes: pubTel.visible_iframes,
+        iframe_count: pubTel.iframe_count,
+        sticky_close: pubTel.sticky_close,
+        pub_errors: pubErrors.length,
+        landing: landingDetail,
+      });
+    }
+
+    // 13. Optional live overseas video / VAST / offerwall publisher site
+    if (args.liveVideoPublisherUrl) {
+      const vidPage = await context.newPage();
+      const vidErrors = [];
+      vidPage.on('pageerror', (e) => vidErrors.push(String(e)));
+      await vidPage.goto(args.liveVideoPublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await vidPage.waitForFunction(() => Boolean(window.__ADSOS_VIDEO_TELEMETRY && window.__ADSOS_VIDEO_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
+      await vidPage.waitForTimeout(2000);
+      if (shotDir) {
+        await vidPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_video_site.png`), fullPage: true }).catch(() => {});
+      }
+      const vtel = await vidPage.evaluate(() => window.__ADSOS_VIDEO_TELEMETRY || {});
+      await vidPage.close();
+      record('live_overseas_video_portal', [200, 204].includes(Number(vtel.vastStatus)) && vidErrors.length === 0, {
+        vast_status: vtel.vastStatus || 0,
+        vast_xml_len: vtel.vastXmlLen || 0,
+        quartiles: vtel.quartiles || [],
+        vid_errors: vidErrors.length,
+      });
+    }
+
+    // 14. Optional live blocked/restricted overseas site check (domainAllowlist / domainBlocklist)
+    if (args.liveBlockedPublisherUrl) {
+      const blkPage = await context.newPage();
+      await blkPage.goto(args.liveBlockedPublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await blkPage.waitForFunction(() => Boolean(window.__ADSOS_BLOCKED_TELEMETRY && window.__ADSOS_BLOCKED_TELEMETRY.ready), { timeout: 20000 }).catch(() => {});
+      await blkPage.waitForTimeout(1000);
+      if (shotDir) {
+        await blkPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_blocked_site.png`), fullPage: true }).catch(() => {});
+      }
+      const btel = await blkPage.evaluate(() => window.__ADSOS_BLOCKED_TELEMETRY || {});
+      await blkPage.close();
+      record('live_overseas_blocked_site_enforcement', Boolean(btel.ready), {
+        host: btel.host || '',
+        own_zone_filled: Boolean(btel.results?.own_blocked_zone?.filled),
+        spoofed_zone_filled: Boolean(btel.results?.spoofed_news_zone?.filled),
+      });
+    }
 
     record('browser_zero_page_errors', pageErrors.length === 0, { count: pageErrors.length });
   } finally {

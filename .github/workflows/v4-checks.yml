@@ -42,6 +42,21 @@ on:
         required: false
         default: ""
         type: string
+      live_publisher_url:
+        description: "Optional live commercial publisher site URL (e.g. https://news-ov.g41.greenpng.cc)"
+        required: false
+        default: ""
+        type: string
+      live_video_publisher_url:
+        description: "Optional live video/VAST publisher site URL (e.g. https://video-ov.g41.greenpng.cc)"
+        required: false
+        default: ""
+        type: string
+      live_blocked_publisher_url:
+        description: "Optional live restricted/blocklisted site URL (e.g. https://blocked-ov.g41.greenpng.cc)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -323,6 +338,9 @@ jobs:
           LIVE_VAST_ZONE_ID: ${{ inputs.vast_zone_id }}
           LIVE_SSAI_CONTENT_URL: ${{ inputs.ssai_content_url }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
+          LIVE_PUBLISHER_URL: ${{ inputs.live_publisher_url }}
+          LIVE_VIDEO_PUBLISHER_URL: ${{ inputs.live_video_publisher_url }}
+          LIVE_BLOCKED_PUBLISHER_URL: ${{ inputs.live_blocked_publisher_url }}
         run: |
           ARGS=(
             tools/websdk_browser_e2e.mjs
@@ -330,18 +348,24 @@ jobs:
             --live-display-origin "$LIVE_DISPLAY_ORIGIN"
             --site-id "$LIVE_SITE_ID"
             --zone-id "$LIVE_ZONE_ID"
+            --screenshots-dir "$RUNNER_TEMP/live-e2e-shots"
             --summary-out "$RUNNER_TEMP/live-e2e-summary.json"
           )
           if [ -n "$LIVE_PROBE_URL" ]; then ARGS+=(--live-probe-url "$LIVE_PROBE_URL"); fi
           if [ -n "$LIVE_VAST_ZONE_ID" ]; then ARGS+=(--vast-zone-id "$LIVE_VAST_ZONE_ID"); fi
           if [ -n "$LIVE_SSAI_CONTENT_URL" ]; then ARGS+=(--ssai-content-url "$LIVE_SSAI_CONTENT_URL"); fi
           if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
+          if [ -n "$LIVE_PUBLISHER_URL" ]; then ARGS+=(--live-publisher-url "$LIVE_PUBLISHER_URL"); fi
+          if [ -n "$LIVE_VIDEO_PUBLISHER_URL" ]; then ARGS+=(--live-video-publisher-url "$LIVE_VIDEO_PUBLISHER_URL"); fi
+          if [ -n "$LIVE_BLOCKED_PUBLISHER_URL" ]; then ARGS+=(--live-blocked-publisher-url "$LIVE_BLOCKED_PUBLISHER_URL"); fi
           node "${ARGS[@]}"
-      - name: Upload non-secret live-e2e-summary.json artifact
+      - name: Upload non-secret live-e2e-summary.json and screenshots artifact
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: live-e2e-summary-${{ matrix.os }}-${{ matrix.browser }}
-          path: ${{ runner.temp }}/live-e2e-summary.json
+          path: |
+            ${{ runner.temp }}/live-e2e-summary.json
+            ${{ runner.temp }}/live-e2e-shots
           if-no-files-found: warn
           retention-days: 14
