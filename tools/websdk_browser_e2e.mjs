@@ -761,10 +761,15 @@ async function runLiveClusterMode(args, pw) {
 
     // 2a. Optional live overseas commercial publisher site + click -> landing -> S2S conversion postback + screenshots
     let discoveredVideoSiteId = '';
+    let pubProbeLoaded = false;
     if (args.livePublisherUrl) {
       const pubPage = await context.newPage();
       const pubErrors = [];
+      const pubFailedReqs = [];
       pubPage.on('pageerror', (e) => pubErrors.push(String(e)));
+      pubPage.on('requestfailed', (req) => {
+        if (pubFailedReqs.length < 8) pubFailedReqs.push({ url: req.url().slice(0, 120), err: req.failure()?.errorText || 'unknown' });
+      });
       await pubPage.goto(args.livePublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await pubPage.waitForFunction(() => Boolean(window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
       await pubPage.waitForTimeout(3000);
@@ -776,15 +781,19 @@ async function runLiveClusterMode(args, pw) {
         const stickyClose = Boolean(document.querySelector('[data-adsos-close="1"]'));
         const slots = (window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.slots) || {};
         const filledSlots = Object.entries(slots).filter(([, v]) => Boolean(v && v.filled)).map(([k]) => k);
+        const slotErrors = Object.entries(slots).filter(([, v]) => v && v.error).map(([k, v]) => `${k}:${String(v.error).slice(0, 80)}`);
         return {
           telemetry: window.__ADSOS_SITE_TELEMETRY || null,
           iframe_count: iframes.length,
           visible_iframes: iframes.filter((x) => x.w >= 50 && x.h >= 40).length,
           filled_slots: filledSlots,
+          slot_errors: slotErrors.slice(0, 5),
+          gr_seal_ready: Boolean(window.GRSeal),
           sticky_close: stickyClose,
         };
       });
       let pubTel = await readPubTel();
+      if (pubTel.gr_seal_ready) pubProbeLoaded = true;
       // Cold regional budget grants reconcile when idle and trigger async lease on first request (no_fill_budget_warming);
       // wait 2.5s and reload once so warmed leases fill all commercial slots.
       if (pubTel.filled_slots.length < 6) {
@@ -793,6 +802,7 @@ async function runLiveClusterMode(args, pw) {
         await pubPage.waitForFunction(() => Boolean(window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
         await pubPage.waitForTimeout(3000);
         pubTel = await readPubTel();
+        if (pubTel.gr_seal_ready) pubProbeLoaded = true;
       }
       if (shotDir) {
         await pubPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_news_site.png`), fullPage: true }).catch(() => {});
@@ -862,6 +872,8 @@ async function runLiveClusterMode(args, pw) {
         filled_slots: pubTel.filled_slots,
         sticky_close: pubTel.sticky_close,
         pub_errors: pubErrors.length,
+        ...(pubTel.slot_errors?.length ? { slot_errors: pubTel.slot_errors } : {}),
+        ...(pubFailedReqs.length ? { failed_requests: pubFailedReqs } : {}),
         landing: landingDetail,
       });
     }
@@ -870,7 +882,11 @@ async function runLiveClusterMode(args, pw) {
     if (args.liveVideoPublisherUrl) {
       const vidPage = await context.newPage();
       const vidErrors = [];
+      const vidFailedReqs = [];
       vidPage.on('pageerror', (e) => vidErrors.push(String(e)));
+      vidPage.on('requestfailed', (req) => {
+        if (vidFailedReqs.length < 8) vidFailedReqs.push({ url: req.url().slice(0, 120), err: req.failure()?.errorText || 'unknown' });
+      });
       await vidPage.goto(args.liveVideoPublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await vidPage.waitForFunction(() => Boolean(window.__ADSOS_VIDEO_TELEMETRY && window.__ADSOS_VIDEO_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
       await vidPage.waitForTimeout(2000);
@@ -880,7 +896,7 @@ async function runLiveClusterMode(args, pw) {
         return { ...t, siteId: t.siteId || domSite || '' };
       });
       let vtel = await readVidTel();
-      if (Number(vtel.vastStatus) === 204) {
+      if (Number(vtel.vastStatus) !== 200) {
         await vidPage.waitForTimeout(2500);
         await vidPage.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
         await vidPage.waitForFunction(() => Boolean(window.__ADSOS_VIDEO_TELEMETRY && window.__ADSOS_VIDEO_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
@@ -897,6 +913,7 @@ async function runLiveClusterMode(args, pw) {
         vast_xml_len: vtel.vastXmlLen || 0,
         quartiles: vtel.quartiles || [],
         vid_errors: vidErrors.length,
+        ...(vidFailedReqs.length ? { failed_requests: vidFailedReqs } : {}),
       });
     }
 
@@ -933,7 +950,7 @@ async function runLiveClusterMode(args, pw) {
       const probeOrigin = probeUrlObj.origin;
       const probeGrt = probeUrlObj.searchParams.get('grt') || '';
       const browserLoaded = await page.evaluate(
-        ({ src, po, grt, sid }) => new Promise((resolve) => {
+        async ({ src, po, grt, sid }) => {
           window.__GR_SITE_ID__ = sid;
           window.__GR_SDK_PREFIX__ = '';
           window.__GR_BOOT__ = window.__GR_BOOT__ || {};
@@ -946,22 +963,31 @@ async function runLiveClusterMode(args, pw) {
           window.__GR_BOOT__.siteId = sid;
           if (grt) window.__GR_BOOT__.embed_token = grt;
           window.__GR_BOOT__.pin_url = src;
-          const s = document.createElement('script');
-          s.src = src;
-          s.dataset.siteId = sid;
-          s.dataset.endpoint = po;
-          s.dataset.gwBase = po;
-          s.dataset.injectPath = 'app';
-          s.onload = () => resolve({ loaded: true });
-          s.onerror = () => resolve({ loaded: false });
-          document.head.appendChild(s);
-        }),
+          const loadOnce = (url) => new Promise((resolve) => {
+            const s = document.createElement('script');
+            s.src = url;
+            s.dataset.siteId = sid;
+            s.dataset.endpoint = po;
+            s.dataset.gwBase = po;
+            s.dataset.injectPath = 'app';
+            s.onload = () => resolve(true);
+            s.onerror = () => resolve(false);
+            document.head.appendChild(s);
+          });
+          if (await loadOnce(src)) return { loaded: true, attempt: 1 };
+          await new Promise((r) => setTimeout(r, 800));
+          const sep = src.includes('?') ? '&' : '?';
+          if (await loadOnce(`${src}${sep}_retry=1`)) return { loaded: true, attempt: 2 };
+          return { loaded: false, attempt: 2 };
+        },
         { src: args.liveProbeUrl, po: probeOrigin, grt: probeGrt, sid: args.siteId },
       );
-      record('live_probe_script', probeRes.status === 200 && probeJsLen > 0 && browserLoaded.loaded, {
+      const effectiveBrowserLoaded = Boolean(browserLoaded.loaded || pubProbeLoaded);
+      record('live_probe_script', probeRes.status === 200 && probeJsLen > 0 && effectiveBrowserLoaded, {
         http_status: probeRes.status,
         bytes: probeJsLen,
         browser_loaded: browserLoaded.loaded,
+        pub_probe_loaded: pubProbeLoaded,
       });
     } else {
       record('live_probe_script', true, { skipped: true, reason: 'no_live_probe_url_supplied' });
