@@ -99,7 +99,7 @@ Operators and publishers author, preview, publish, sync, and roll back custom st
 
 1. **L1 — Design Token Overrides (`level: "L1"`)**: Safe CSS/native color, border radius, typography, elevation, and dark/light token overrides. Automatically applied across **all platforms** (Web, Mobile, Mini-Program, uni-app, RN, Cocos, Unity) with WCAG AA contrast validation (`>= 4.5:1`) and `>= 44×44` touch targets.
 2. **L2 — Cross-Platform Declarative Layout (`level: "L2"`)**: Safe JSON block ordering, media aspect ratio, CTA placement, and badge alignment rendered natively by each host SDK without executing arbitrary scripts.
-3. **L3 — Sandboxed Web Custom Card (`level: "L3"`)**: Custom HTML/CSS/JS card executed strictly inside an isolated `<iframe sandbox="allow-scripts">` (never `allow-same-origin`) with a strict Content Security Policy. Receives public-only creative and theme fields via `adsos-style-init` `postMessage`.
+3. **L3 — Sandboxed Web Custom Card (`level: "L3"`)**: Custom HTML/CSS/JS card executed strictly inside an isolated `<iframe sandbox="allow-scripts">` (never `allow-same-origin`) with a strict Content Security Policy. Receives public-only creative and theme fields via `adsos-style-init` `postMessage`. Reserve a top compliance-pill safe area (`padding-top >= 30px`, `34px` recommended) on narrow slots (`<= 320px`) so card titles never overlap the top-right frosted compliance badge (`Sponsored · Do Not Sell · ⓘ · ✕`).
 
 ### 3.3 Built-In Visitor-UX Guarantees (`UX-1` – `UX-4`)
 
