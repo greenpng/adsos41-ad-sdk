@@ -181,9 +181,10 @@ class Plugin implements PluginInterface
         }
         $brandAttr = $cfg['brand_id'] !== '' ? ' data-adsos-brand="' . htmlspecialchars($cfg['brand_id'], ENT_QUOTES, 'UTF-8') . '"' : '';
         $slot = sprintf(
-            '<div class="adsos4-zone" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="%s"%s></div>',
+            '<div class="adsos4-zone" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="%s" data-adsos-presentation="%s"%s style="position:relative;max-width:100%%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;"></div>',
             htmlspecialchars($cfg['default_zone_id'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['site_id'], ENT_QUOTES, 'UTF-8'),
+            htmlspecialchars($cfg['format'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['format'], ENT_QUOTES, 'UTF-8'),
             $brandAttr
         );

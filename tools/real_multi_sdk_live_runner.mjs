@@ -336,6 +336,52 @@ function startOfflineDisplayFixture() {
       let body = {};
       try { body = raw ? JSON.parse(raw) : {}; } catch (_) {}
 
+      if (p === '/v1/spc') {
+        const slots = Array.isArray(body.slots) ? body.slots : [];
+        const results = slots.map((sl, idx) => {
+          const sid = String(sl.slotId || sl.slot_id || `slot_${idx}`);
+          const rid = `req_spc_${idx}_${Date.now().toString(36)}`;
+          const clickHref = `${base}/v1/click?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigclk&redirect=1`;
+          return {
+            slotId: sid,
+            decision: {
+              requestId: rid,
+              auctionId: `auc_${rid}`,
+              campaignId: 'cmp_live_fix',
+              creativeId: 'cre_live_fix',
+              billingModel: 'CPM',
+              presentation: 'banner',
+              format: '300x250',
+              width: 300,
+              height: 250,
+              kind: 'image',
+              imageUrl: `${base}/assets/ad.png`,
+              sandbox: true,
+              landingUrl: 'https://advertiser.example.test/landing',
+              resolvedLandingUrl: `https://advertiser.example.test/landing?req_id=${encodeURIComponent(rid)}`,
+              clickRedirectUrl: clickHref,
+              clickId: `clk_${rid}`,
+              viewAnchorToken: `vas_${rid}`,
+              compliance: {
+                matched_packs: ['GLOBAL_SANCTIONS_AML_TAX'],
+                privacy_mode: 'personalized',
+                ad_label_required: true,
+                ad_label_text: 'Ad',
+                one_click_close_required: false,
+              },
+              trackers: {
+                impression: `${base}/v1/imp?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigimp`,
+                viewability: `${base}/v1/view?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigview`,
+                click: `${base}/v1/click?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigclk`,
+              },
+            },
+          };
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, results }));
+        return;
+      }
+
       if (p === '/v1/ad/request') {
         const consent = body.consent || {};
         if (consent.coppaChildDirected === true && Number(consent.visitorAge) > 0 && Number(consent.visitorAge) < 13) {
@@ -554,7 +600,7 @@ async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record) {
 }
 
 async function runOfferwallRealSdk(proxyOrigin, nativeFetch, args, record) {
-  const { AdsosOfferwallClient } = require(path.join(sdksRoot, 'offerwall', 'index.js'));
+  const { AdsosOfferwallClient, mountOfferwall, renderOfferwallHtml } = require(path.join(sdksRoot, 'offerwall', 'index.js'));
   const prevFetch = globalThis.fetch;
   globalThis.fetch = nativeFetch;
   try {
@@ -574,6 +620,21 @@ async function runOfferwallRealSdk(proxyOrigin, nativeFetch, args, record) {
       args.offlineFixture,
     );
     assert.equal(offer.status, 200, `offerwall requestOffer expected 200, got ${offer.status}`);
+    // Exercise commercial Offerwall Task Hall UI helper & mountOfferwall controller
+    const uiContainer = { innerHTML: '' };
+    const owCtrl = mountOfferwall(uiContainer, ow, {
+      siteId: owSite || args.siteId,
+      zoneId: owZone,
+      ...pubOpt,
+      userId: `ow_live_ui_${runNonce}`,
+      balance: 500,
+      currency: 'Coins',
+      autoLoad: false,
+    });
+    await owCtrl.refresh();
+    const renderedHtml = renderOfferwallHtml(owCtrl.getState().offers, { balance: 500, currency: 'Coins', theme: 'light' });
+    assert.match(renderedHtml, /data-adsos-offerwall="1"/, 'offerwall commercial UI failed to render');
+
     const fb = await ow.reportAd({
       requestId: offer.body?.decision?.requestId || '',
       siteId: owSite || args.siteId,
@@ -590,7 +651,7 @@ async function runOfferwallRealSdk(proxyOrigin, nativeFetch, args, record) {
       region: 'US',
     });
     assert.equal(cmp.status, 200, `offerwall submitCmpReceipt expected 200, got ${cmp.status}`);
-    record('offerwall_sdk', true, { offer_status: offer.status, feedback_status: fb.status, cmp_status: cmp.status });
+    record('offerwall_sdk', true, { offer_status: offer.status, ui_offers: owCtrl.getState().offers.length, feedback_status: fb.status, cmp_status: cmp.status });
   } catch (err) {
     record('offerwall_sdk', false, { error: String(err.message || err) });
   } finally {
@@ -649,6 +710,8 @@ async function runUniAppRealSdk(proxyOrigin, nativeFetch, args, record) {
       const rel = await uni.releaseOnNoRender(cfg, resRel.decision, 'uni_cleanup');
       assert.equal(rel.status, 200);
     }
+    const uniToks = uni.resolveStyleTokens(res.decision.style || {});
+    assert.ok(uniToks && typeof uniToks.ctaBg === 'string', 'uni-app resolveStyleTokens failed');
     record('uni_app_sdk', true, { filled: true, imp: imp.status, view: [v1.status, v2.status], click: clk.status, cmp: cmp.status });
   } catch (err) {
     record('uni_app_sdk', false, { error: String(err.message || err) });
@@ -694,6 +757,9 @@ async function runReactNativeRealSdk(proxyOrigin, nativeFetch, args, record) {
     assert.equal(res2.filled, true);
     const rel = await rn.releaseOnNoRender(cfg, res2.decision, 'rn_no_render');
     assert.equal(rel, 200);
+    const rnToks = rn.resolveStyleTokens(res.decision.style || {});
+    const rnLayout = rn.resolveStyleLayout(res.decision.style || {});
+    assert.ok(rnToks && typeof rnToks.ctaBg === 'string' && rnLayout, 'react-native L1/L2 style token resolver failed');
     record('react_native_sdk', true, { filled: true, imp, view: [v1, v2], click: clk, cmp: cmp.status, release: rel });
   } catch (err) {
     record('react_native_sdk', false, { error: String(err.message || err) });
@@ -750,6 +816,23 @@ async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record) {
     const proof = cocosCreator.parseTrackerProof(rew.body.decision.trackers.impression);
     const rel = await adapter.releaseOnNoRender(proof.rid, proof.exp, proof.sig, 'cocos_cleanup');
     assert.equal(rel, 200);
+    const inter = await retryOnColdLease(
+      () =>
+        adapter.requestInterstitialAd({
+          siteId: args.siteId,
+          zoneId: args.zoneId,
+          ...pubOpt,
+          userKey: `cocos_inter_${runNonce}`,
+        }),
+      (r) => r && r.status === 200,
+      args.offlineFixture,
+    );
+    assert.equal(inter.status, 200, `cocos adapter requestInterstitialAd expected 200, got ${inter.status}`);
+    if (inter.body?.decision?.trackers?.impression) {
+      const interProof = cocosCreator.parseTrackerProof(inter.body.decision.trackers.impression);
+      await adapter.releaseOnNoRender(interProof.rid, interProof.exp, interProof.sig, 'cocos_inter_cleanup');
+    }
+    assert.match(cocosCreator.buildCircularProgressRingSvg(5, 3, '#f59e0b'), /<svg[\s\S]*<circle/);
 
     record('cocos_and_cocos_creator_sdks', true, {
       creator_filled: true,
@@ -758,6 +841,7 @@ async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record) {
       click: clk,
       cmp: cmp.status,
       adapter_rewarded_status: rew.status,
+      adapter_interstitial_status: inter.status,
       release: rel,
     });
   } catch (err) {
@@ -812,6 +896,7 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
       <script src="${proxyOrigin}/sdk/adsos-verify-wrapper.js"></script>
     </head><body style="margin:0;padding:16px">
       <div id="web-slot" style="width:300px;height:250px;position:relative"></div>
+      <div id="spc-host" style="display:flex;gap:8px;margin-top:8px"></div>
       <div id="verify-slot" style="width:300px;height:250px;background:#cbd5e1"></div>
       <video id="web-vast" width="320" height="180" muted playsinline></video>
     </body></html>`,
@@ -964,11 +1049,35 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
           await new Promise((r) => setTimeout(r, 250));
         }
 
+        // 5b. Revive declarative <ins class="adsos-slot"> batched POST /v1/spc through proxy
+        const spcHost = document.getElementById('spc-host');
+        const ins1 = document.createElement('ins');
+        ins1.className = 'adsos-slot';
+        ins1.setAttribute('data-adsos-endpoint', ep);
+        if (brandId) ins1.setAttribute('data-adsos-brand', brandId);
+        ins1.setAttribute('data-adsos-site', siteId);
+        ins1.setAttribute('data-adsos-zone', zoneId);
+        const ins2 = document.createElement('ins');
+        ins2.className = 'adsos-slot';
+        ins2.setAttribute('data-adsos-endpoint', ep);
+        if (brandId) ins2.setAttribute('data-adsos-brand', brandId);
+        ins2.setAttribute('data-adsos-site', siteId);
+        ins2.setAttribute('data-revive-zoneid', zoneId);
+        spcHost.appendChild(ins1);
+        spcHost.appendChild(ins2);
+        const spcDeadline = Date.now() + 4000;
+        while (Date.now() < spcDeadline) {
+          if (ins1.querySelector('iframe') && ins2.querySelector('iframe')) break;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        const spcMounted = Boolean(ins1.querySelector('iframe') && ins2.querySelector('iframe'));
+
         const clickRedirectUrl =
           (decision && (decision.clickRedirectUrl || (decision.trackers && decision.trackers.click && `${decision.trackers.click}&redirect=1`))) || '';
         return {
           filled,
           hasIframe: Boolean(slot.querySelector('iframe')),
+          spcMounted,
           pbStatus,
           vastStatus,
           clickRedirectUrl,
@@ -1008,6 +1117,7 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
 
     assert.equal(webRes.filled, true, 'Web SDK adsos.js expected 200 fill through proxy');
     assert.equal(webRes.hasIframe, true, 'Web SDK SafeFrame iframe not mounted');
+    assert.equal(webRes.spcMounted, true, 'Revive <ins class="adsos-slot"> Auto-SPC iframes not mounted through proxy');
     assert.equal(webRes.pbStatus, 200, `Prebid expected 200, got ${webRes.pbStatus}`);
     assert.equal(webRes.vastStatus, 200, `VAST expected 200, got ${webRes.vastStatus}`);
     assert.ok(clickRedirectStatus === 302 || clickRedirectStatus === 200, `Click redirect unexpected status ${clickRedirectStatus}`);
@@ -1017,6 +1127,7 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
       probe_ready: probeReady,
       filled: webRes.filled,
       safeframe: webRes.hasIframe,
+      revive_ins_spc: webRes.spcMounted,
       prebid_status: webRes.pbStatus,
       vast_status: webRes.vastStatus,
       click_redirect_status: clickRedirectStatus,

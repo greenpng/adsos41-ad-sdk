@@ -129,6 +129,135 @@ public final class AdsosClient {
         public let data_residency_region: String?
         public let cross_border_consent_required: Bool?
         public let allow_http_landing_urls: Bool?
+
+        public init(
+            matched_packs: [String]? = nil,
+            matched_pack_versions: [String]? = nil,
+            party_countries: [String]? = nil,
+            privacy_mode: String? = nil,
+            ad_label_required: Bool? = nil,
+            ad_label_text: String? = nil,
+            one_click_close_required: Bool? = nil,
+            why_this_ad_required: Bool? = nil,
+            why_this_ad_url: String? = nil,
+            ai_generated: Bool? = nil,
+            ai_disclosure_text: String? = nil,
+            algorithm_filing_id: String? = nil,
+            do_not_sell_link: Bool? = nil,
+            data_residency_region: String? = nil,
+            cross_border_consent_required: Bool? = nil,
+            allow_http_landing_urls: Bool? = nil
+        ) {
+            self.matched_packs = matched_packs
+            self.matched_pack_versions = matched_pack_versions
+            self.party_countries = party_countries
+            self.privacy_mode = privacy_mode
+            self.ad_label_required = ad_label_required
+            self.ad_label_text = ad_label_text
+            self.one_click_close_required = one_click_close_required
+            self.why_this_ad_required = why_this_ad_required
+            self.why_this_ad_url = why_this_ad_url
+            self.ai_generated = ai_generated
+            self.ai_disclosure_text = ai_disclosure_text
+            self.algorithm_filing_id = algorithm_filing_id
+            self.do_not_sell_link = do_not_sell_link
+            self.data_residency_region = data_residency_region
+            self.cross_border_consent_required = cross_border_consent_required
+            self.allow_http_landing_urls = allow_http_landing_urls
+        }
+    }
+
+    /// Declarative L2 layout descriptor conforming to `adsos.ad-style/v1`.
+    public struct StyleLayout: Codable, Equatable {
+        public let direction: String?
+        public let gap: String?
+        public let align: String?
+        public let blocks: [String]?
+        public let required_blocks: [String]?
+
+        public init(
+            direction: String? = nil,
+            gap: String? = nil,
+            align: String? = nil,
+            blocks: [String]? = nil,
+            required_blocks: [String]? = nil
+        ) {
+            self.direction = direction
+            self.gap = gap
+            self.align = align
+            self.blocks = blocks
+            self.required_blocks = required_blocks
+        }
+    }
+
+    /// Server-delivered `adsos.ad-style/v1` L1/L2 style descriptor.
+    /// Kept self-contained inside `AdsosClient` so standalone `swiftc AdsosClient.swift` builds stay zero-dependency.
+    public struct StyleDescriptor: Codable, Equatable {
+        public let schema_version: String?
+        public let style_id: String?
+        public let version: String?
+        public let level: String?
+        public let tokens: [String: String]?
+        public let layout: StyleLayout?
+
+        private enum CodingKeys: String, CodingKey {
+            case schema_version
+            case style_id
+            case version
+            case level
+            case tokens
+            case layout
+        }
+
+        private struct DynamicKey: CodingKey {
+            var stringValue: String
+            var intValue: Int?
+            init?(stringValue: String) { self.stringValue = stringValue; self.intValue = nil }
+            init?(intValue: Int) { self.stringValue = String(intValue); self.intValue = intValue }
+        }
+
+        public init(
+            schema_version: String? = "adsos.ad-style/v1",
+            style_id: String? = nil,
+            version: String? = nil,
+            level: String? = nil,
+            tokens: [String: String]? = nil,
+            layout: StyleLayout? = nil
+        ) {
+            self.schema_version = schema_version
+            self.style_id = style_id
+            self.version = version
+            self.level = level
+            self.tokens = tokens
+            self.layout = layout
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.schema_version = try c.decodeIfPresent(String.self, forKey: .schema_version)
+            self.style_id = try c.decodeIfPresent(String.self, forKey: .style_id)
+            self.version = try c.decodeIfPresent(String.self, forKey: .version)
+            self.level = try c.decodeIfPresent(String.self, forKey: .level)
+            self.layout = try c.decodeIfPresent(StyleLayout.self, forKey: .layout)
+            if c.contains(.tokens) {
+                let tc = try c.nestedContainer(keyedBy: DynamicKey.self, forKey: .tokens)
+                var parsed: [String: String] = [:]
+                for key in tc.allKeys {
+                    if let s = try? tc.decode(String.self, forKey: key) {
+                        parsed[key.stringValue] = s
+                    } else if let b = try? tc.decode(Bool.self, forKey: key) {
+                        parsed[key.stringValue] = b ? "true" : "false"
+                    } else if let i = try? tc.decode(Int.self, forKey: key) {
+                        parsed[key.stringValue] = String(i)
+                    } else if let d = try? tc.decode(Double.self, forKey: key) {
+                        parsed[key.stringValue] = String(d)
+                    }
+                }
+                self.tokens = parsed
+            } else {
+                self.tokens = nil
+            }
+        }
     }
 
     public static let complianceI18nLabels: [String: [String: String]] = [
@@ -204,6 +333,12 @@ public final class AdsosClient {
         public let clickNavigationMode: String?
         public let viewAnchorToken: String?
         public let compliance: ComplianceDecision?
+        public let title: String?
+        public let body: String?
+        public let cta: String?
+        public let sponsor: String?
+        public let iconUrl: String?
+        public let style: StyleDescriptor?
 
         public struct Trackers: Codable {
             public let impression: String
@@ -225,7 +360,9 @@ public final class AdsosClient {
                     clickId: String? = nil, resolvedLandingUrl: String? = nil,
                     resolvedDeepLinkUrl: String? = nil, clickRedirectUrl: String? = nil,
                     clickNavigationMode: String? = nil, viewAnchorToken: String? = nil,
-                    compliance: ComplianceDecision? = nil) {
+                    compliance: ComplianceDecision? = nil, title: String? = nil,
+                    body: String? = nil, cta: String? = nil, sponsor: String? = nil,
+                    iconUrl: String? = nil, style: StyleDescriptor? = nil) {
             self.requestId = requestId
             self.auctionId = auctionId
             self.campaignId = campaignId
@@ -247,6 +384,12 @@ public final class AdsosClient {
             self.clickNavigationMode = clickNavigationMode
             self.viewAnchorToken = viewAnchorToken
             self.compliance = compliance
+            self.title = title
+            self.body = body
+            self.cta = cta
+            self.sponsor = sponsor
+            self.iconUrl = iconUrl
+            self.style = style
         }
     }
 

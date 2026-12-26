@@ -24,8 +24,9 @@ export default {
         .filter(Boolean);
 
       placements.forEach((outlet) => {
+        const pres = format === "banner" ? "native_widget" : format;
         api.renderInOutlet(outlet, {
-          template: `<div class="adsos4-discourse-slot" data-adsos-zone="${zoneId}" data-adsos-site="${siteId}" data-adsos-format="${format}"${brandId ? ` data-adsos-brand="${brandId}"` : ""}></div>`,
+          template: `<div class="adsos4-discourse-slot adsos4-forum-floor" data-adsos-zone="${zoneId}" data-adsos-site="${siteId}" data-adsos-format="${format}" data-adsos-presentation="${pres}" data-adsos-style-preset="official-forum-floor-native"${brandId ? ` data-adsos-brand="${brandId}"` : ""} style="position:relative;width:100%;max-width:100%;margin:12px 0;background:transparent;color:inherit;box-sizing:border-box;"></div>`,
         });
       });
 

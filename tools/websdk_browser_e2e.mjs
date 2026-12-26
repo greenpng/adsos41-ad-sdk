@@ -977,6 +977,8 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
   const recorded = {
     optionsCount: 0,
     adRequests: [],
+    spcRequests: [],
+    feedbacks: [],
     events: [],
     releases: [],
     prebidBids: [],
@@ -1127,7 +1129,7 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
       </AdVerifications>
       <Creatives>
         <Creative>
-          <Linear>
+          <Linear skipoffset="00:00:05">
             <Duration>00:00:20</Duration>
             <TrackingEvents>
               <Tracking event="start"><![CDATA[${adOrigin}/v1/vast/event?ev=start&rid=vast_e2e_1]]></Tracking>
@@ -1135,12 +1137,22 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
               <Tracking event="midpoint"><![CDATA[${adOrigin}/v1/vast/event?ev=midpoint&rid=vast_e2e_1]]></Tracking>
               <Tracking event="thirdQuartile"><![CDATA[${adOrigin}/v1/vast/event?ev=thirdQuartile&rid=vast_e2e_1]]></Tracking>
               <Tracking event="complete"><![CDATA[${adOrigin}/v1/vast/event?ev=complete&rid=vast_e2e_1]]></Tracking>
+              <Tracking event="skip"><![CDATA[${adOrigin}/v1/vast/event?ev=skip&rid=vast_e2e_1]]></Tracking>
             </TrackingEvents>
+            <VideoClicks>
+              <ClickThrough><![CDATA[${adOrigin}/v1/click?rid=vast_e2e_1&exp=1999999999&sig=sigvast&redirect=1]]></ClickThrough>
+            </VideoClicks>
             <MediaFiles>
               <MediaFile delivery="progressive" type="video/mp4" width="160" height="90"><![CDATA[${adOrigin}/assets/ad.mp4]]></MediaFile>
               <MediaFile delivery="progressive" type="video/webm" width="160" height="90"><![CDATA[${adOrigin}/assets/ad.webm]]></MediaFile>
             </MediaFiles>
           </Linear>
+          <CompanionAds>
+            <Companion id="comp_e2e_1" width="300" height="250">
+              <StaticResource creativeType="image/png"><![CDATA[${commercialOrAsset(adOrigin, 'aurora_300x250.png', '/assets/baseline-300x250.png')}]]></StaticResource>
+              <CompanionClickThrough><![CDATA[${adOrigin}/v1/click?rid=vast_e2e_1&exp=1999999999&sig=sigvast&redirect=1]]></CompanionClickThrough>
+            </Companion>
+          </CompanionAds>
         </Creative>
       </Creatives>
     </InLine>
@@ -1191,6 +1203,58 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
         body = raw ? JSON.parse(raw) : {};
       } catch (_) {}
 
+      if (pathname === '/v1/spc') {
+        recorded.spcRequests.push(body);
+        const results = (body.slots || []).map((sl, idx) => {
+          const sid = String(sl.slotId || sl.slot_id || `slot_${idx}`);
+          const zid = String(sl.zoneId || sl.zone_id || `z_spc_${idx}`);
+          const rid = `req_spc_${zid}_${recorded.spcRequests.length}`;
+          return {
+            slotId: sid,
+            decision: {
+              requestId: rid,
+              auctionId: `auc_${rid}`,
+              campaignId: `cmp_${zid}`,
+              creativeId: `cre_${zid}`,
+              billingModel: 'CPM',
+              presentation: 'banner',
+              format: '300x250',
+              width: 300,
+              height: 250,
+              kind: 'image',
+              imageUrl: commercialOrAsset(adOrigin, 'aurora_300x250.png', '/assets/baseline-300x250.png'),
+              image2xUrl: commercialOrAsset(adOrigin, 'nova_300x250.png', '/assets/creative-600x500.png'),
+              sandbox: true,
+              landingUrl: 'https://advertiser.example.test/landing',
+              resolvedLandingUrl: 'https://advertiser.example.test/landing',
+              clickId: `clk_${rid}`,
+              viewAnchorToken: `vas_seed_${rid}`,
+              compliance: {
+                matched_packs: ['EU_GDPR_DSA_AI'],
+                ad_label_required: true,
+                ad_label_text: 'Ad',
+                one_click_close_required: false,
+              },
+              trackers: {
+                impression: `${adOrigin}/v1/imp?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigimp`,
+                viewability: `${adOrigin}/v1/view?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigview`,
+                click: `${adOrigin}/v1/click?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigclk`,
+              },
+            },
+          };
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, results }));
+        return;
+      }
+
+      if (pathname === '/v1/public/ad-feedback') {
+        recorded.feedbacks.push(body);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+        return;
+      }
+
       if (pathname === '/v1/ad/request') {
         recorded.adRequests.push(body);
         const rid = body.requestId || `req_${recorded.adRequests.length}`;
@@ -1224,7 +1288,20 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
         const vidUrl = `${adOrigin}/assets/${preferMp4 ? 'ad.mp4' : 'ad.webm'}`;
 
         let fmtDecision = null;
-        if (z === 'zone_fmt_skyscraper') {
+        if (z === 'zone_fmt_leaderboard') {
+          fmtDecision = {
+            presentation: 'banner',
+            format: '728x90',
+            width: 728,
+            height: 90,
+            kind: 'image',
+            imageUrl: commercialOrAsset(adOrigin, 'nimbus_728x90.png', '/assets/creative-728x90.png'),
+            image2xUrl: commercialOrAsset(adOrigin, 'nimbus_728x90.png', '/assets/creative-1456x180.png'),
+            title: 'NimbusDB Leaderboard 728x90',
+            cta: 'Deploy Free',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_skyscraper') {
           fmtDecision = {
             presentation: 'banner',
             format: '160x600',
@@ -1241,46 +1318,49 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
             presentation: 'native_widget',
             format: 'native',
             width: 300,
-            height: 250,
+            height: 220,
             kind: 'native_assets',
-            imageUrl: commercialOrAsset(adOrigin, 'native_aurora_hero.png', '/assets/creative-300x160.png'),
+            imageUrl: commercialOrAsset(adOrigin, 'aurora_hero_1200x628.png', '/assets/creative-600x338.png'),
+            iconUrl: commercialOrAsset(adOrigin, 'nimbus_icon_128.png', '/assets/creative-64x64.png'),
+            sponsor: 'Aurora Audio',
             title: 'Why Studio Engineers Switched to Aurora ANC Pro',
             body: '45dB adaptive noise cancellation and 48-hour battery life.',
             cta: 'Claim 20% Off',
             sandbox: true,
           };
-        } else if (z === 'zone_fmt_dpa') {
-          const skuImg1 = commercialOrAsset(adOrigin, 'dpa_sku-aur-anc1.png', '/assets/creative-140x88.png');
-          const skuImg2 = commercialOrAsset(adOrigin, 'dpa_sku-aur-buds2.png', '/assets/creative-140x88.png');
-          const skuImg3 = commercialOrAsset(adOrigin, 'dpa_sku-aur-dac3.png', '/assets/creative-140x88.png');
+        } else if (z === 'zone_fmt_native_dark') {
           fmtDecision = {
-            presentation: 'inline',
+            presentation: 'native_content',
+            format: 'native',
+            width: 300,
+            height: 220,
+            kind: 'native_assets',
+            imageUrl: commercialOrAsset(adOrigin, 'aurora_hero_1200x628.png', '/assets/creative-600x338.png'),
+            iconUrl: commercialOrAsset(adOrigin, 'nimbus_icon_128.png', '/assets/creative-64x64.png'),
+            sponsor: 'NimbusDB',
+            title: 'Zero-Downtime Global Serverless Postgres for AI Apps',
+            body: 'Sub-5ms reads, automatic failover, and branch-per-PR workflows.',
+            cta: 'Deploy Free',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_dpa') {
+          const skuImg1 = commercialOrAsset(adOrigin, 'dpa_SKU-AUR-ANC1.png', '/assets/creative-200x150.png');
+          const skuImg2 = commercialOrAsset(adOrigin, 'dpa_SKU-AUR-BUDS2.png', '/assets/creative-200x150.png');
+          const skuImg3 = commercialOrAsset(adOrigin, 'dpa_SKU-AUR-DAC3.png', '/assets/creative-200x150.png');
+          fmtDecision = {
+            presentation: 'dpa',
             format: 'dpa',
             width: 460,
-            height: 250,
+            height: 290,
             kind: 'dpa',
             title: 'Aurora Audio DPA Catalog',
             cta: 'View Product',
-            html: `<div class="adsos-dpa-grid" data-adsos-template="dpa" style="display:flex;gap:8px;width:100%;box-sizing:border-box;padding:8px;background:#f8fafc;font-family:system-ui,sans-serif">
-              <div class="adsos-dpa-card" data-sku="AUR-ANC1" style="flex:1 1 130px;border:1px solid #cbd5e1;border-radius:6px;padding:8px;background:#fff;display:flex;flex-direction:column;gap:4px">
-                <img src="${skuImg1}" alt="Aurora ANC Pro" style="width:100%;height:88px;object-fit:cover;border-radius:4px"/>
-                <div style="font-size:12px;font-weight:600;color:#0f172a;line-height:1.2">Aurora ANC Pro</div>
-                <div style="font-size:12px;font-weight:700;color:#059669">USD 249.00</div>
-                <a data-adsos-cta="1" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="margin-top:auto;font-size:11px;font-weight:600;color:#2563eb;text-decoration:none">View Product</a>
-              </div>
-              <div class="adsos-dpa-card" data-sku="AUR-BUDS2" style="flex:1 1 130px;border:1px solid #cbd5e1;border-radius:6px;padding:8px;background:#fff;display:flex;flex-direction:column;gap:4px">
-                <img src="${skuImg2}" alt="Aurora Buds 2" style="width:100%;height:88px;object-fit:cover;border-radius:4px"/>
-                <div style="font-size:12px;font-weight:600;color:#0f172a;line-height:1.2">Aurora Buds 2</div>
-                <div style="font-size:12px;font-weight:700;color:#059669">USD 149.00</div>
-                <a data-adsos-cta="1" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="margin-top:auto;font-size:11px;font-weight:600;color:#2563eb;text-decoration:none">View Product</a>
-              </div>
-              <div class="adsos-dpa-card" data-sku="AUR-DAC3" style="flex:1 1 130px;border:1px solid #cbd5e1;border-radius:6px;padding:8px;background:#fff;display:flex;flex-direction:column;gap:4px">
-                <img src="${skuImg3}" alt="Aurora DAC 3" style="width:100%;height:88px;object-fit:cover;border-radius:4px"/>
-                <div style="font-size:12px;font-weight:600;color:#0f172a;line-height:1.2">Aurora DAC 3</div>
-                <div style="font-size:12px;font-weight:700;color:#059669">USD 199.00</div>
-                <a data-adsos-cta="1" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="margin-top:auto;font-size:11px;font-weight:600;color:#2563eb;text-decoration:none">View Product</a>
-              </div>
-            </div>`,
+            products: [
+              { sku: 'SKU-AUR-ANC1', title: 'Aurora ANC Pro', priceMicros: 199000000, originalPriceMicros: 249000000, imageUrl: skuImg1, landingUrl: 'https://advertiser.example.test/p/anc-1' },
+              { sku: 'SKU-AUR-BUDS2', title: 'Aurora Buds 2', priceMicros: 149000000, originalPriceMicros: 179000000, imageUrl: skuImg2, landingUrl: 'https://advertiser.example.test/p/buds-2' },
+              { sku: 'SKU-AUR-DAC3', title: 'Aurora DAC 3', priceMicros: 99000000, imageUrl: skuImg3, landingUrl: 'https://advertiser.example.test/p/dac-3' },
+              { sku: 'SKU-AUR-AMP4', title: 'Aurora Amp 4', priceMicros: 299000000, originalPriceMicros: 349000000, imageUrl: skuImg1, landingUrl: 'https://advertiser.example.test/p/amp-4' },
+            ],
             sandbox: true,
           };
         } else if (z === 'zone_fmt_html5') {
@@ -1615,8 +1695,30 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
         </style>
         <script src="${adOrigin}/sdk/adsos-vast.js"></script>
       </head><body>
-        <div id="fmt-vast-host" style="width:320px;height:180px;position:relative">
-          <video id="fmt-vast-video" width="320" height="180" muted playsinline preload="auto" poster="${adOrigin}/assets/creative-320x180.png" style="display:block;width:320px;height:180px;background:#000"></video>
+        <div style="display:flex;gap:16px;align-items:flex-start">
+          <div id="fmt-vast-host" style="width:480px;height:270px;position:relative;overflow:hidden;border-radius:10px;background:#0f172a">
+            <video id="fmt-vast-video" width="480" height="270" muted playsinline preload="auto" poster="${adOrigin}/assets/creative-480x270.png" style="display:block;width:480px;height:270px;background:#000"></video>
+          </div>
+          <div id="fmt-vast-companion" style="width:300px;height:250px"></div>
+        </div>
+      </body></html>`);
+      return;
+    }
+
+    if (u.pathname === '/revive-spc.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>AdsOS Revive Declarative Auto-SPC Verification</title>
+        <style>
+          html, body { margin: 0; padding: 16px; background: #f8fafc; color: #0f172a; }
+          .spc-row { display: flex; gap: 16px; flex-wrap: wrap; }
+        </style>
+        <script src="${adOrigin}/sdk/adsos.js"></script>
+      </head><body>
+        <div class="spc-row">
+          <ins id="slot-ins-1" class="adsos-slot" data-adsos-site="site_e2e" data-adsos-zone="z_ins_1" data-adsos-endpoint="${adOrigin}"></ins>
+          <ins id="slot-ins-2" class="adsos-slot" data-adsos-site="site_e2e" data-revive-zoneid="z_ins_2" data-adsos-endpoint="${adOrigin}"></ins>
         </div>
       </body></html>`);
       return;
@@ -1660,7 +1762,7 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
   return { adServer, pubServer, recorded };
 }
 
-async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) {
+async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, recorded) {
   // 8. Multi-viewport responsive check: 1440x900, 768x1024, 375x812
   const viewports = [
     { name: 'desktop', width: 1440, height: 900 },
@@ -1827,10 +1929,18 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
       assert.equal(dec2.width, 300);
       assert.equal(dec2.height, 250);
 
+      // Verify exact 0px IAB slot inflation on #slot-baseline (frosted corner badge never pushes height past 250px)
+      const baselineBox = await p.locator('#slot-baseline').boundingBox();
+      assert.ok(
+        baselineBox && Math.abs(baselineBox.width - 300) <= 1 && Math.abs(baselineBox.height - 250) <= 1,
+        `#slot-baseline inflated past exact 300x250: ${JSON.stringify(baselineBox)}`,
+      );
+
       // Verify all 5 geometric calibration regions match the analytical deterministic baseline RGBA buffer
+      // (top_right_blue starts at y0=32 to avoid overlapping the in-frame top-right frosted AdChoices corner pill)
       const calibrationRegions = [
         { name: 'top_left_slate', x0: 16, y0: 16, x1: 110, y1: 85 },
-        { name: 'top_right_blue', x0: 190, y0: 16, x1: 284, y1: 85 },
+        { name: 'top_right_blue', x0: 190, y0: 32, x1: 284, y1: 85 },
         { name: 'bottom_left_green', x0: 16, y0: 165, x1: 110, y1: 234 },
         { name: 'bottom_right_amber', x0: 190, y0: 165, x1: 284, y1: 234 },
         { name: 'center_white', x0: 128, y0: 103, x1: 172, y1: 147 },
@@ -1871,17 +1981,19 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
     assert.ok(analyzePngPixels(solidBlackPng).stddev <= 5, 'solid black PNG must fail stddev > 5');
 
     const formatSpecs = [
-      { formatName: 'banner', zoneId: 'zone_good', hostStyle: 'width:300px;height:250px', expectImage: true, minWidth: 280, minHeight: 230 },
-      { formatName: 'skyscraper', zoneId: 'zone_fmt_skyscraper', hostStyle: 'width:160px;height:600px', expectImage: true, minWidth: 150, minHeight: 550 },
-      { formatName: 'native_widget', zoneId: 'zone_fmt_native_widget', hostStyle: 'width:320px;min-height:250px', expectImage: true, expectText: ['Aurora ANC Pro'], expectCta: 'Claim 20% Off', minWidth: 260, minHeight: 100 },
-      { formatName: 'dpa', zoneId: 'zone_fmt_dpa', hostStyle: 'width:480px;height:260px', expectImage: true, expectText: ['Aurora ANC Pro', 'USD 249.00', 'Aurora DAC 3'], expectCta: 'View Product', minWidth: 320, minHeight: 180 },
+      { formatName: 'leaderboard', zoneId: 'zone_fmt_leaderboard', hostStyle: 'width:728px;height:90px', expectImage: true, exactIab: [728, 90], minWidth: 720, minHeight: 88 },
+      { formatName: 'banner', zoneId: 'zone_good', hostStyle: 'width:300px;height:250px', expectImage: true, exactIab: [300, 250], checkInSlotFeedback: true, minWidth: 280, minHeight: 230 },
+      { formatName: 'skyscraper', zoneId: 'zone_fmt_skyscraper', hostStyle: 'width:160px;height:600px', expectImage: true, exactIab: [160, 600], minWidth: 150, minHeight: 550 },
+      { formatName: 'native_widget', zoneId: 'zone_fmt_native_widget', hostStyle: 'width:640px;min-height:180px;background:#ffffff;padding:12px', expectImage: true, expectText: ['Aurora ANC Pro'], expectCta: 'Claim 20% Off', expectNativeTheme: 'light', minWidth: 480, minHeight: 120 },
+      { formatName: 'native_dark', zoneId: 'zone_fmt_native_dark', hostStyle: 'width:640px;min-height:180px;background:#0f172a;color:#f8fafc;padding:12px', expectImage: true, expectText: ['Serverless Postgres'], expectCta: 'Deploy Free', expectNativeTheme: 'dark', minWidth: 480, minHeight: 120 },
+      { formatName: 'dpa', zoneId: 'zone_fmt_dpa', hostStyle: 'width:680px;height:300px', expectImage: true, expectText: ['Aurora ANC Pro', 'Aurora Buds 2'], expectCta: 'View Product', checkDpaCarousel: true, minWidth: 320, minHeight: 180 },
       { formatName: 'html5', zoneId: 'zone_fmt_html5', hostStyle: 'width:300px;height:250px', expectImage: false, expectText: ['Studio ANC Pro', '$249'], expectCta: 'Shop Aurora Flagship', minWidth: 280, minHeight: 230 },
-      { formatName: 'out_stream', zoneId: 'zone_fmt_out_stream', hostStyle: 'width:640px;height:400px', expectVideo: true, expectCta: 'Shop Flagship', minWidth: 320, minHeight: 180 },
+      { formatName: 'out_stream', zoneId: 'zone_fmt_out_stream', hostStyle: 'width:640px;height:400px', expectVideo: true, expectCta: 'Shop Flagship', checkTeadsOutstream: true, minWidth: 320, minHeight: 180 },
       { formatName: 'sticky_bar', zoneId: 'zone_fmt_sticky_bar', hostStyle: 'width:320px;height:50px', expectImage: true, minWidth: 280, minHeight: 44 },
-      { formatName: 'interstitial', zoneId: 'zone_fmt_interstitial', hostStyle: 'width:320px;height:480px', expectImage: true, minWidth: 280, minHeight: 400 },
-      { formatName: 'interstitial_countdown', zoneId: 'zone_fmt_interstitial_countdown', hostStyle: 'width:320px;height:480px', expectImage: true, minWidth: 280, minHeight: 400 },
-      { formatName: 'in_page_push', zoneId: 'zone_fmt_in_page_push', hostStyle: 'width:320px;height:100px', expectImage: true, expectText: ['NIMBUSDB'], expectCta: 'Try Now', minWidth: 240, minHeight: 60 },
-      { formatName: 'rewarded_card', zoneId: 'zone_fmt_rewarded_card', hostStyle: 'width:320px;height:480px', expectImage: true, minWidth: 280, minHeight: 400 },
+      { formatName: 'interstitial', zoneId: 'zone_fmt_interstitial', hostStyle: 'width:320px;height:480px', expectImage: true, checkOverlayClose44: true, minWidth: 280, minHeight: 400 },
+      { formatName: 'interstitial_countdown', zoneId: 'zone_fmt_interstitial_countdown', hostStyle: 'width:320px;height:480px', expectImage: true, checkSvgRing: true, checkOverlayClose44: true, minWidth: 280, minHeight: 400 },
+      { formatName: 'in_page_push', zoneId: 'zone_fmt_in_page_push', hostStyle: 'width:340px;height:100px', expectImage: true, expectText: ['NIMBUSDB'], expectCta: 'Try Now', minWidth: 240, minHeight: 60 },
+      { formatName: 'rewarded_card', zoneId: 'zone_fmt_rewarded_card', hostStyle: 'width:320px;height:480px', expectImage: true, checkSvgRing: true, checkRewardPill: true, checkOverlayClose44: true, minWidth: 280, minHeight: 400 },
     ];
 
     const formatFailures = [];
@@ -1911,6 +2023,162 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
           minHeight: spec.minHeight,
           minStddev: 5,
         });
+
+        // Exact 0px IAB slot inflation & in-frame frosted corner pill containment
+        if (spec.exactIab) {
+          const [expW, expH] = spec.exactIab;
+          const slotBox = await p.locator('#fmt-host').boundingBox();
+          const pillBox = await p.locator('#fmt-host [data-adsos-compliance="1"]').boundingBox();
+          if (!slotBox || Math.abs(slotBox.width - expW) > 1 || Math.abs(slotBox.height - expH) > 1) {
+            res.ok = false;
+            res.failures.push(`iab_slot_inflation(expected=${expW}x${expH},got=${slotBox ? `${Math.round(slotBox.width)}x${Math.round(slotBox.height)}` : 'null'})`);
+          }
+          if (
+            !pillBox ||
+            pillBox.x < slotBox.x - 1 ||
+            pillBox.y < slotBox.y - 1 ||
+            pillBox.x + pillBox.width > slotBox.x + slotBox.width + 1 ||
+            pillBox.y + pillBox.height > slotBox.y + slotBox.height + 1
+          ) {
+            res.ok = false;
+            res.failures.push(`corner_pill_out_of_slot_bounds(pill=${JSON.stringify(pillBox)},slot=${JSON.stringify(slotBox)})`);
+          }
+          if (spec.formatName === 'leaderboard') {
+            const srcset = await p.frameLocator('#fmt-host iframe').locator('img').first().getAttribute('srcset');
+            if (!srcset || !srcset.includes('2x')) {
+              res.ok = false;
+              res.failures.push(`missing_retina_srcset(got=${JSON.stringify(srcset)})`);
+            }
+          }
+        }
+
+        // In-slot feedback panel direct-child & confirmation replacement check
+        if (spec.checkInSlotFeedback) {
+          const fbRes = await p.evaluate(async () => {
+            const comp = document.querySelector('#fmt-host [data-adsos-compliance="1"]');
+            const panel = comp ? Array.from(comp.children).find((el) => el.getAttribute('data-adsos-feedback-panel') === '1') : null;
+            const trigger = document.querySelector('#fmt-host [data-adsos-feedback="1"]');
+            if (!comp || !panel || !trigger) return { ok: false, reason: 'missing_feedback_dom' };
+            trigger.click();
+            await new Promise((r) => setTimeout(r, 80));
+            const openVis = getComputedStyle(panel).display !== 'none';
+            const reasonBtn = panel.querySelector('button[data-reason]') || panel.querySelector('button');
+            if (!reasonBtn) return { ok: false, reason: 'missing_reason_chip' };
+            reasonBtn.click();
+            await new Promise((r) => setTimeout(r, 120));
+            const confirmed = Boolean(document.querySelector('#fmt-host [data-adsos-feedback-confirmed="1"]'));
+            return { ok: openVis && confirmed, openVis, confirmed };
+          });
+          if (!fbRes.ok) {
+            res.ok = false;
+            res.failures.push(`in_slot_feedback_failed:${JSON.stringify(fbRes)}`);
+          }
+        }
+
+        // Adaptive Editorial Native light/dark host luminance auto-detection
+        if (spec.expectNativeTheme) {
+          const nat = await p.frameLocator('#fmt-host iframe').locator('[data-adsos-native="1"]').evaluate((el) => ({
+            theme: el.getAttribute('data-adsos-theme'),
+            flexDir: getComputedStyle(el).flexDirection,
+          }));
+          if (nat.theme !== spec.expectNativeTheme || nat.flexDir !== 'row') {
+            res.ok = false;
+            res.failures.push(`native_theme_or_layout_mismatch(expected=${spec.expectNativeTheme}/row,got=${JSON.stringify(nat)})`);
+          }
+        }
+
+        // Interactive DPA Horizontal Carousel + per-SKU deep-link attribution
+        if (spec.checkDpaCarousel) {
+          const dpaFrame = p.frameLocator('#fmt-host iframe');
+          const dpaInfo = await dpaFrame.locator('[data-adsos-dpa-carousel="1"]').evaluate((root) => {
+            const links = Array.from(root.querySelectorAll('a[data-adsos-dpa-cta="1"]'));
+            const discs = Array.from(root.querySelectorAll('[data-adsos-dpa-discount="1"]')).map((e) => e.textContent || '');
+            const track = root.querySelector('[data-adsos-dpa-track="1"]');
+            return {
+              skus: links.map((a) => a.getAttribute('data-sku') || ''),
+              hrefs: links.map((a) => a.getAttribute('href') || ''),
+              discs,
+              snap: track ? getComputedStyle(track).scrollSnapType : '',
+              hasPrev: Boolean(root.querySelector('[data-adsos-dpa-prev="1"]')),
+              hasNext: Boolean(root.querySelector('[data-adsos-dpa-next="1"]')),
+            };
+          });
+          if (
+            dpaInfo.skus.length !== 4 ||
+            new Set(dpaInfo.hrefs).size !== 4 ||
+            !dpaInfo.hrefs.every((h) => h.includes('sku=') && h.includes('to=')) ||
+            !dpaInfo.discs.includes('-20%') ||
+            !dpaInfo.hasPrev ||
+            !dpaInfo.hasNext ||
+            !dpaInfo.snap.includes('mandatory')
+          ) {
+            res.ok = false;
+            res.failures.push(`dpa_carousel_contract_failed:${JSON.stringify(dpaInfo)}`);
+          } else {
+            await dpaFrame.locator('[data-adsos-dpa-next="1"]').click();
+          }
+        }
+
+        // Teads-grade Out-Stream custom overlay skin (no native <video controls>)
+        if (spec.checkTeadsOutstream) {
+          const outFrame = p.frameLocator('#fmt-host iframe');
+          const vSkin = await outFrame.locator('video').evaluate((v) => ({
+            controls: v.controls,
+            muted: v.muted,
+            hasCountdown: Boolean(document.querySelector('[data-adsos-video-countdown="1"]')),
+            hasMute: Boolean(document.querySelector('[data-adsos-video-mute="1"]')),
+            hasProgress: Boolean(document.querySelector('[data-adsos-video-progress="1"]')),
+            hasEndCard: Boolean(document.querySelector('[data-adsos-video-endcard="1"]')),
+            hasReplay: Boolean(document.querySelector('[data-adsos-video-replay="1"]')),
+          }));
+          if (vSkin.controls !== false || !vSkin.muted || !vSkin.hasCountdown || !vSkin.hasMute || !vSkin.hasProgress || !vSkin.hasEndCard || !vSkin.hasReplay) {
+            res.ok = false;
+            res.failures.push(`teads_outstream_skin_failed:${JSON.stringify(vSkin)}`);
+          } else {
+            // If short fixture video already finished and mounted the Post-Play End-Card, exercise Replay first!
+            const endCardVisible = await outFrame.locator('[data-adsos-video-endcard="1"]').evaluate((el) => getComputedStyle(el).display !== 'none').catch(() => false);
+            if (endCardVisible) {
+              await outFrame.locator('[data-adsos-video-replay="1"]').click({ timeout: 5000 });
+              await p.waitForTimeout(80);
+            }
+            const unmuted = await outFrame.locator('video').evaluate((v) => {
+              const btn = document.querySelector('[data-adsos-video-mute="1"]');
+              if (btn) btn.click();
+              return v.muted === false;
+            });
+            if (!unmuted) {
+              res.ok = false;
+              res.failures.push('teads_mute_toggle_did_not_unmute');
+            }
+          }
+        }
+
+        // AppLovin-grade SVG circular countdown ring, reward status pill & >=44x44 close hit target
+        if (spec.checkSvgRing || spec.checkRewardPill || spec.checkOverlayClose44) {
+          const ovInfo = await p.evaluate(() => {
+            const closeBtn = document.querySelector('#fmt-host [data-adsos-close="1"]');
+            const cr = closeBtn ? closeBtn.getBoundingClientRect() : null;
+            return {
+              hasSvgRing: Boolean(document.querySelector('#fmt-host [data-adsos-countdown="1"] svg circle')),
+              rewardPillText: (document.querySelector('#fmt-host [data-adsos-reward-status="1"]')?.textContent || '').trim(),
+              closeW: cr ? cr.width : 0,
+              closeH: cr ? cr.height : 0,
+            };
+          });
+          if (spec.checkSvgRing && !ovInfo.hasSvgRing) {
+            res.ok = false;
+            res.failures.push('missing_svg_countdown_ring');
+          }
+          if (spec.checkRewardPill && !/Reward/i.test(ovInfo.rewardPillText)) {
+            res.ok = false;
+            res.failures.push(`missing_reward_status_pill:${JSON.stringify(ovInfo.rewardPillText)}`);
+          }
+          if (spec.checkOverlayClose44 && (ovInfo.closeW < 43.5 || ovInfo.closeH < 43.5)) {
+            res.ok = false;
+            res.failures.push(`overlay_close_under_44px:${ovInfo.closeW}x${ovInfo.closeH}`);
+          }
+        }
+
         if (errs.length > 0) {
           res.ok = false;
           res.failures.push(`pageerrors:${errs.join('; ')}`);
@@ -1924,7 +2192,7 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
       }
     }
 
-    // Also audit in_stream VAST with real media playback, pixel variance > 5, and page_visible=1 telemetry
+    // Also audit in_stream VAST with Google-IMA overlay skin, CompanionAd, real media playback & pixel variance > 5
     {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
       const p = await ctx.newPage();
@@ -1945,7 +2213,11 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
             video.src = pick.url;
             video.load();
           }
-          window.AdsOSVast.bindVideoPlayer(video, resolved, (url) => fetch(url));
+          window.AdsOSVast.bindVideoPlayer(video, resolved, (url) => fetch(url), {
+            endpoint: ep,
+            controlsContainer: document.getElementById('fmt-vast-host'),
+            companionContainer: document.getElementById('fmt-vast-companion'),
+          });
           await Promise.race([
             new Promise((resolve) => {
               if (video.readyState >= 2) return resolve();
@@ -1967,7 +2239,29 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
           minHeight: 150,
           minStddev: 5,
         });
-        console.log(`  [${vastRes.ok ? 'OK' : 'FAIL'}] format=in_stream_vast card=${JSON.stringify(vastRes.cardRect)} vids=${vastRes.videos} stddev=${vastRes.pixels.stddev}${vastRes.ok ? '' : ' -> ' + vastRes.failures.join(' | ')}`);
+        const imaInfo = await p.evaluate(() => {
+          const compImg = document.querySelector('#fmt-vast-companion [data-adsos-vast-companion="1"] img');
+          return {
+            countdown: document.querySelector('#fmt-vast-host [data-adsos-vast-countdown="1"]')?.textContent || '',
+            learnMore: document.querySelector('#fmt-vast-host [data-adsos-vast-click="1"]')?.textContent || '',
+            skipText: document.querySelector('#fmt-vast-host [data-adsos-vast-skip="1"]')?.textContent || '',
+            hasMute: Boolean(document.querySelector('#fmt-vast-host [data-adsos-vast-mute="1"]')),
+            hasProgress: Boolean(document.querySelector('#fmt-vast-host [data-adsos-vast-progress="1"]')),
+            compImgOk: Boolean(compImg && compImg.complete && compImg.naturalWidth > 0),
+          };
+        });
+        if (
+          !imaInfo.countdown.includes('Ad') ||
+          !imaInfo.learnMore.includes('Learn More') ||
+          !imaInfo.skipText.includes('Skip Ad') ||
+          !imaInfo.hasMute ||
+          !imaInfo.hasProgress ||
+          !imaInfo.compImgOk
+        ) {
+          vastRes.ok = false;
+          vastRes.failures.push(`ima_vast_skin_or_companion_failed:${JSON.stringify(imaInfo)}`);
+        }
+        console.log(`  [${vastRes.ok ? 'OK' : 'FAIL'}] format=in_stream_vast card=${JSON.stringify(vastRes.cardRect)} vids=${vastRes.videos} imaSkip=${JSON.stringify(imaInfo.skipText)} compOk=${imaInfo.compImgOk} stddev=${vastRes.pixels.stddev}${vastRes.ok ? '' : ' -> ' + vastRes.failures.join(' | ')}`);
         if (!vastRes.ok) {
           formatFailures.push(`in_stream_vast: ${vastRes.failures.join(' | ')}`);
         }
@@ -1981,7 +2275,40 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
       0,
       `[${args.browser}] WebSDK rendered content/layout/pixel audit failed:\n  - ${formatFailures.join('\n  - ')}`,
     );
-    console.log(`[PASS] [${args.browser}] All-format content + layout + compliance-alignment + pixel-variance audit (${formatSpecs.length + 2} formats incl. in_stream VAST & adsos4-embed.js)`);
+    console.log(`[PASS] [${args.browser}] All-format commercial content + layout + exact-0px-IAB + pixel-variance audit (${formatSpecs.length + 2} formats incl. IMA VAST + Companion & adsos4-embed.js)`);
+  }
+
+  // 13. Revive-style declarative <ins class="adsos-slot"> + data-revive-zoneid Batched Auto-SPC check
+  {
+    const prevSpcCount = recorded.spcRequests.length;
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+    const p = await ctx.newPage();
+    const errs = [];
+    p.on('pageerror', (e) => errs.push(String(e)));
+    try {
+      await p.goto(`${pubOrigin}/revive-spc.html`, { waitUntil: 'networkidle' });
+      await p.waitForFunction(
+        () => Boolean(document.querySelector('#slot-ins-1 iframe')) && Boolean(document.querySelector('#slot-ins-2 iframe')),
+        { timeout: 10000 },
+      );
+      await p.waitForTimeout(250);
+      assert.equal(errs.length, 0, `[revive-spc] page errors: ${errs.join('; ')}`);
+      const newSpc = recorded.spcRequests.slice(prevSpcCount);
+      assert.equal(newSpc.length, 1, `Expected 2 <ins class="adsos-slot"> elements to batch into EXACTLY 1 POST /v1/spc, got ${newSpc.length}`);
+      const spcZones = (newSpc[0].slots || []).map((s) => s.zoneId || s.zone_id);
+      assert.deepEqual(spcZones, ['z_ins_1', 'z_ins_2'], `Unexpected batched SPC zones: ${JSON.stringify(spcZones)}`);
+      for (const insSel of ['#slot-ins-1', '#slot-ins-2']) {
+        const box = await p.locator(insSel).boundingBox();
+        assert.ok(box && Math.abs(box.width - 300) <= 1 && Math.abs(box.height - 250) <= 1, `${insSel} inflated past 300x250: ${JSON.stringify(box)}`);
+        const srcset = await p.frameLocator(`${insSel} iframe`).locator('img').first().getAttribute('srcset');
+        assert.ok(srcset && srcset.includes('2x'), `${insSel} missing Retina 2x srcset: ${srcset}`);
+        const insPng = await p.locator(insSel).screenshot({ type: 'png' });
+        assert.ok(analyzePngPixels(insPng).stddev > 5, `${insSel} blank SPC pixels`);
+      }
+      console.log(`[PASS] [${args.browser}] Revive <ins class="adsos-slot"> + data-revive-zoneid batched Auto-SPC (2 slots -> 1 POST /v1/spc, 0px inflation, Retina srcset)`);
+    } finally {
+      await ctx.close();
+    }
   }
 }
 
@@ -2229,8 +2556,8 @@ async function runOfflineMode(args, pw) {
     assert.equal(pageErrors.length, 0, `Uncaught page errors: ${pageErrors.join('; ')}`);
     await context.close();
 
-    // 8-11. Multi-viewport + Dark-Mode + RTL + Deterministic PNG Pixel-Buffer Baseline checks
-    await runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin);
+    // 8-13. Multi-viewport + Dark-Mode + RTL + Deterministic PNG Baseline + All-Format Commercial Audit + Revive <ins> Auto-SPC
+    await runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, recorded);
 
     console.log(`ALL OFFLINE BROWSER E2E CHECKS PASSED [${args.browser}]`);
   } finally {

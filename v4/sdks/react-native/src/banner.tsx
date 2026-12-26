@@ -11,14 +11,28 @@ import {
   requestAd,
   resolveDualTrackClick,
   resolveSafeLanding,
+  resolveStyleLayout,
+  resolveStyleTokens,
   trackClick,
   trackImpression,
   trackViewability,
 } from './index';
+import { AdsosNativeCard } from './native-card';
+import { AdsosInterstitialModal } from './interstitial-modal';
+import { AdsosRewardedModal } from './rewarded-modal';
+
+export {
+  AdsosNativeCard,
+  AdsosInterstitialModal,
+  AdsosRewardedModal,
+  resolveStyleTokens,
+  resolveStyleLayout,
+};
 
 export interface AdsosBannerProps {
-  config: AdsosRnConfig;
-  input: AdRequestInput;
+  config?: AdsosRnConfig;
+  input?: AdRequestInput;
+  initialDecision?: Decision | null;
   locale?: string;
   width?: number;
   height?: number;
@@ -35,22 +49,22 @@ export interface AdsosBannerProps {
 }
 
 /**
- * AdsOS 4.0 React Native lifecycle-aware banner view.
+ * AdsOS 4.1 React Native lifecycle-aware commercial banner view (RN + RN-Web compatible).
+ * Renders exact width x height with 0px height inflation, in-frame translucent corner
+ * AdChoices pill (Ad · ⓘ), and in-slot feedback card overlay.
  * Gates impression emission strictly on <Image onLoad> / view layout completion
- * (calling /v1/reservations/release on <Image onError> or unmount before render),
- * renders sanitized passback HTML with zero billing beacons when passback == true,
- * measures real measureInWindow viewport intersection across AppState foreground ticks,
- * tracks clicks + safe landing URLs, and exposes Ad / Why this ad / Do Not Sell /
- * Report-Mute / Close controls.
+ * (calling /v1/reservations/release on <Image onError> or unmount before render).
  */
 export function AdsosBanner(props: AdsosBannerProps) {
   const {
-    config, input, locale = 'en', width = 320, height = 50, requireViewportPixelForImpression = false,
+    config, input, initialDecision = null, locale = 'en', width = 320, height = 50,
+    requireViewportPixelForImpression = false,
     onFilled, onPassback, onNoFill, onError, onOpenLanding, onWhyThisAd, onDoNotSell, onReportFeedback, onClose,
   } = props;
-  const [decision, setDecision] = useState<Decision | null>(null);
+  const [decision, setDecision] = useState<Decision | null>(initialDecision);
   const [passbackHtml, setPassbackHtml] = useState<string | null>(null);
   const [closed, setClosed] = useState(false);
+  const [showFeedback, setShowFeedback] = useState(false);
   const viewRef = useRef<View | null>(null);
   const assetLoadedRef = useRef(false);
   const renderedRef = useRef(false);
@@ -60,7 +74,7 @@ export function AdsosBanner(props: AdsosBannerProps) {
   const visibleAtRef = useRef<number | null>(null);
   const continuousStartRef = useRef<number | null>(null);
   const lastRatioRef = useRef(0);
-  const decisionRef = useRef<Decision | null>(null);
+  const decisionRef = useRef<Decision | null>(initialDecision);
   const activeRef = useRef(true);
   const pollerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -78,11 +92,13 @@ export function AdsosBanner(props: AdsosBannerProps) {
     if (renderedRef.current || renderFailedRef.current || passbackRef.current) return;
     renderedRef.current = true;
     visibleAtRef.current = Date.now();
-    void trackImpression(config, current, true);
+    if (config) {
+      void trackImpression(config, current, true);
+    }
   };
 
   const sampleViewability = (current: Decision) => {
-    if (!assetLoadedRef.current || renderFailedRef.current || passbackRef.current) return;
+    if (!config || !assetLoadedRef.current || renderFailedRef.current || passbackRef.current) return;
     const node = viewRef.current;
     if (!node || typeof node.measureInWindow !== 'function') return;
     node.measureInWindow((x: number, y: number, w: number, h: number) => {
@@ -124,6 +140,7 @@ export function AdsosBanner(props: AdsosBannerProps) {
 
   const startPoller = (current: Decision) => {
     stopPoller();
+    if (!config) return;
     pollerRef.current = setInterval(() => sampleViewability(current), 100);
   };
 
@@ -140,10 +157,13 @@ export function AdsosBanner(props: AdsosBannerProps) {
     if (renderFailedRef.current || renderedRef.current || passbackRef.current || decisionRef.current !== current) return;
     renderFailedRef.current = true;
     stopPoller();
-    void releaseOnNoRender(config, current, reason);
+    if (config) {
+      void releaseOnNoRender(config, current, reason);
+    }
   };
 
   useEffect(() => {
+    if (!AppState || typeof AppState.addEventListener !== 'function') return;
     const sub = AppState.addEventListener('change', (state) => {
       activeRef.current = state === 'active';
       if (!activeRef.current) {
@@ -151,13 +171,22 @@ export function AdsosBanner(props: AdsosBannerProps) {
       }
     });
     return () => {
-      sub.remove();
+      sub?.remove?.();
     };
   }, []);
 
   useEffect(() => {
+    if (initialDecision) {
+      decisionRef.current = initialDecision;
+      setDecision(initialDecision);
+      setClosed(false);
+      setShowFeedback(false);
+      return;
+    }
+    if (!config || !input) return;
     let cancelled = false;
     setClosed(false);
+    setShowFeedback(false);
     setPassbackHtml(null);
     stopPoller();
     assetLoadedRef.current = false;
@@ -205,14 +234,14 @@ export function AdsosBanner(props: AdsosBannerProps) {
         void releaseOnNoRender(config, decisionRef.current, 'banner_unmounted');
       }
     };
-  }, [config, input.siteId, input.zoneId]);
+  }, [config, input?.siteId, input?.zoneId, initialDecision]);
 
   const handlePress = () => {
     const current = decisionRef.current;
     if (!current || passbackRef.current) return;
     const elapsed = visibleAtRef.current ? Math.max(0, Date.now() - visibleAtRef.current) : undefined;
     const clickPlan = resolveDualTrackClick(current);
-    if (!clickPlan || clickPlan.shouldPostAsyncClick) {
+    if (config && (!clickPlan || clickPlan.shouldPostAsyncClick)) {
       void trackClick(config, current, {
         visibleRatioBps: lastRatioRef.current,
         timeToClickMs: elapsed,
@@ -231,6 +260,7 @@ export function AdsosBanner(props: AdsosBannerProps) {
   const handleWhyThisAd = () => {
     const url = decision?.compliance?.why_this_ad_url || '';
     if (url.startsWith('https://') || url.startsWith('http://')) {
+      setShowFeedback(false);
       if (onWhyThisAd) {
         onWhyThisAd(url);
       } else if (onOpenLanding) {
@@ -242,30 +272,38 @@ export function AdsosBanner(props: AdsosBannerProps) {
   };
 
   const handleDoNotSell = () => {
+    setShowFeedback(false);
     if (decision) onDoNotSell?.(decision);
   };
 
-  const handleReportMute = () => {
+  const handleReportMute = (
+    reasonCode: 'misleading' | 'repetitive' | 'offensive' = 'misleading',
+    action: 'report' | 'mute' = 'report',
+  ) => {
     const current = decisionRef.current;
     if (!current) return;
+    setShowFeedback(false);
     setClosed(true);
     stopPoller();
-    void reportAdFeedback(config, {
-      decision: current,
-      brandId: input.brandId,
-      siteId: input.siteId,
-      zoneId: input.zoneId,
-      publisherId: input.publisherId,
-      userKey: input.userKey,
-      reasonCode: 'misleading',
-      action: 'report',
-    });
-    onReportFeedback?.(current, 'misleading', 'report');
+    if (config) {
+      void reportAdFeedback(config, {
+        decision: current,
+        brandId: input?.brandId,
+        siteId: input?.siteId,
+        zoneId: input?.zoneId,
+        publisherId: input?.publisherId,
+        userKey: input?.userKey,
+        reasonCode,
+        action,
+      });
+    }
+    onReportFeedback?.(current, reasonCode, action);
   };
 
   const handleClose = () => {
+    setShowFeedback(false);
     setClosed(true);
-    if (decisionRef.current && !renderedRef.current && !renderFailedRef.current && !passbackRef.current) {
+    if (config && decisionRef.current && !renderedRef.current && !renderFailedRef.current && !passbackRef.current) {
       void releaseOnNoRender(config, decisionRef.current, 'user_closed');
     }
     onClose?.();
@@ -287,78 +325,145 @@ export function AdsosBanner(props: AdsosBannerProps) {
     return <View style={{ width, height }} />;
   }
 
+  const tokens = resolveStyleTokens(decision.style);
   const hasImage = Boolean(decision.imageUrl);
   const comp = decision.compliance;
   const i18n = COMPLIANCE_I18N_LABELS[locale] || COMPLIANCE_I18N_LABELS.en;
-  const showAdLabel = Boolean(comp && (comp.ad_label_required || comp.ad_label_text));
-  const showAi = Boolean(comp && comp.ai_generated);
+  const adBadgeText = comp?.ad_label_text || i18n.adLabel;
   const showWhy = Boolean(comp && comp.why_this_ad_required && comp.why_this_ad_url);
   const showDns = Boolean(comp && comp.do_not_sell_link);
   const showClose = Boolean(comp && comp.one_click_close_required);
 
   return (
-    <View ref={viewRef} collapsable={false} style={{ width, height, position: 'relative' }}>
+    <View
+      ref={viewRef}
+      collapsable={false}
+      testID="adsos-banner-root"
+      style={{
+        width,
+        height,
+        position: 'relative',
+        overflow: 'hidden',
+        backgroundColor: tokens.bgColor,
+        borderRadius: Math.min(8, tokens.borderRadiusNum),
+      }}
+    >
       <Pressable onPress={handlePress} style={{ width, height, overflow: 'hidden' }} accessibilityRole="link">
         {hasImage ? (
           <Image
             source={{ uri: decision.imageUrl }}
             style={{ width, height }}
-            resizeMode="contain"
+            resizeMode="cover"
             onLoad={() => handleAssetRendered(decision)}
             onError={() => handleAssetError(decision, 'asset_load_error')}
           />
         ) : (
           <View
-            style={{ width, height, justifyContent: 'center', alignItems: 'center' }}
+            style={{
+              width,
+              height,
+              justifyContent: 'center',
+              alignItems: 'center',
+              paddingHorizontal: 10,
+              backgroundColor: tokens.surfaceColor,
+            }}
             onLayout={() => handleAssetRendered(decision)}
           >
-            <Text numberOfLines={2}>{decision.title || 'Sponsored'}</Text>
+            <Text numberOfLines={2} style={{ color: tokens.textColor, fontSize: 13, fontWeight: '700' }}>
+              {decision.title || adBadgeText}
+            </Text>
           </View>
         )}
       </Pressable>
-      {comp && (
+
+      {/* In-frame translucent corner AdChoices pill (0px height inflation) */}
+      <View
+        testID="adsos-banner-corner-pill"
+        style={{
+          position: 'absolute',
+          top: 4,
+          right: 4,
+          zIndex: 10,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: 4,
+          paddingHorizontal: 7,
+          paddingVertical: 2,
+          borderRadius: 999,
+          backgroundColor: tokens.badgeBg,
+        }}
+      >
+        <Pressable
+          onPress={() => setShowFeedback((v) => !v)}
+          accessibilityRole="button"
+          accessibilityLabel="AdChoices and feedback"
+        >
+          <Text style={{ color: tokens.badgeText, fontSize: 10, fontWeight: '600' }}>
+            {`${adBadgeText} · ⓘ`}
+          </Text>
+        </Pressable>
+        {showClose && (
+          <Pressable onPress={handleClose} accessibilityRole="button" accessibilityLabel="Close ad">
+            <Text style={{ color: tokens.badgeText, fontSize: 12, fontWeight: '700', paddingHorizontal: 2 }}>×</Text>
+          </Pressable>
+        )}
+      </View>
+
+      {/* In-slot translucent feedback card overlay (0px height inflation) */}
+      {showFeedback && (
         <View
+          testID="adsos-banner-feedback-card"
           style={{
             position: 'absolute',
-            top: 2,
-            right: 2,
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 20,
+            backgroundColor: 'rgba(15, 23, 42, 0.90)',
             flexDirection: 'row',
+            flexWrap: 'wrap',
             alignItems: 'center',
+            justifyContent: 'center',
             gap: 6,
             paddingHorizontal: 6,
-            paddingVertical: 2,
-            borderRadius: 4,
-            backgroundColor: 'rgba(15, 23, 42, 0.8)',
+            paddingVertical: 4,
           }}
         >
-          {showAdLabel && (
-            <Text style={{ color: '#fff', fontSize: 10 }}>
-              {comp?.ad_label_text || i18n.adLabel}
-            </Text>
-          )}
-          {showAi && (
-            <Text style={{ color: '#cbd5e1', fontSize: 10 }}>
-              {comp?.ai_disclosure_text || i18n.aiLabel}
-            </Text>
-          )}
           {showWhy && (
-            <Pressable onPress={handleWhyThisAd} accessibilityRole="link">
-              <Text style={{ color: '#38bdf8', fontSize: 10 }}>{i18n.whyThisAd}</Text>
+            <Pressable
+              onPress={handleWhyThisAd}
+              style={{ backgroundColor: '#ffffff', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6 }}
+            >
+              <Text style={{ color: '#0f172a', fontSize: 10, fontWeight: '700' }}>{i18n.whyThisAd}</Text>
             </Pressable>
           )}
           {showDns && (
-            <Pressable onPress={handleDoNotSell} accessibilityRole="button">
-              <Text style={{ color: '#cbd5e1', fontSize: 10 }}>{i18n.doNotSell}</Text>
+            <Pressable
+              onPress={handleDoNotSell}
+              style={{ backgroundColor: '#ffffff', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6 }}
+            >
+              <Text style={{ color: '#0f172a', fontSize: 10, fontWeight: '700' }}>{i18n.doNotSell}</Text>
             </Pressable>
           )}
-          <Pressable onPress={handleReportMute} accessibilityRole="button" accessibilityLabel="Report or mute ad">
-            <Text style={{ color: '#cbd5e1', fontSize: 10 }}>{i18n.reportOrMute}</Text>
+          <Pressable
+            onPress={() => handleReportMute('misleading', 'report')}
+            style={{ backgroundColor: '#ffffff', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6 }}
+          >
+            <Text style={{ color: '#0f172a', fontSize: 10, fontWeight: '700' }}>{i18n.reportOrMute}</Text>
           </Pressable>
-          {showClose && (
-            <Pressable onPress={handleClose} accessibilityRole="button" accessibilityLabel="Close ad">
-              <Text style={{ color: '#fff', fontSize: 12 }}>×</Text>
-            </Pressable>
-          )}
+          <Pressable
+            onPress={() => handleReportMute('repetitive', 'mute')}
+            style={{ backgroundColor: '#f1f5f9', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6 }}
+          >
+            <Text style={{ color: '#0f172a', fontSize: 10, fontWeight: '700' }}>{i18n.closeAd}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setShowFeedback(false)}
+            style={{ backgroundColor: tokens.ctaBg, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6 }}
+          >
+            <Text style={{ color: tokens.ctaText, fontSize: 10, fontWeight: '700' }}>✕</Text>
+          </Pressable>
         </View>
       )}
     </View>

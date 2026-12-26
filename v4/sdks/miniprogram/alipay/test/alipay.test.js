@@ -142,3 +142,59 @@ test('Alipay Mini-Program Wave 16 3A: dual-track click_id, two-phase view_anchor
     srv.close();
   }
 });
+
+
+test('Alipay Mini-Program commercial UI: in-frame corner pill, 4 presentations, L1 style tokens, and rewarded end-card', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const axml = fs.readFileSync(path.resolve(__dirname, '../components/adsos-ad/adsos-ad.axml'), 'utf8');
+  const acss = fs.readFileSync(path.resolve(__dirname, '../components/adsos-ad/adsos-ad.acss'), 'utf8');
+  assert.ok(!axml.includes('adsos-mp-bar'), 'external .adsos-mp-bar strip must be removed');
+  assert.ok(!acss.includes('.adsos-mp-bar'), 'external .adsos-mp-bar CSS must be removed');
+  assert.match(axml, /adsos-mp-corner-pill/);
+  assert.match(axml, /presentationMode === 'banner'/);
+  assert.match(axml, /presentationMode === 'native'/);
+  assert.match(axml, /presentationMode === 'interstitial'/);
+  assert.match(axml, /presentationMode === 'rewarded'/);
+  assert.match(axml, /adsos-mp-endcard/);
+  assert.match(acss, /position:\s*absolute;/);
+  assert.match(acss, /width:\s*44px;\s*\n\s*height:\s*44px;/);
+
+  const tokens = aliSdk.resolveStyleTokens({ tokens: { theme: 'dark', cta_bg: '#1e40af', bg_color: 'expression(1)' } });
+  assert.equal(tokens.theme, 'dark');
+  assert.equal(tokens.ctaBg, '#1e40af');
+  assert.equal(tokens.bgColor, '#0f172a');
+  assert.equal(aliSdk.resolvePresentation({ presentation: 'interstitial' }), 'interstitial');
+  assert.equal(aliSdk.resolvePresentation({ format: 'native_feed' }), 'native');
+
+  let capturedDef = null;
+  const prevComp = globalThis.Component;
+  globalThis.Component = (def) => { capturedDef = def; };
+  try {
+    const compPath = require.resolve('../components/adsos-ad/adsos-ad.js');
+    delete require.cache[compPath];
+    require(compPath);
+  } finally {
+    if (prevComp === undefined) delete globalThis.Component;
+    else globalThis.Component = prevComp;
+  }
+  const rewards = [];
+  const inst = {
+    props: Object.assign({}, capturedDef.props, { endpoint: '', zoneId: 'z1', locale: 'zh-CN', countdownSec: 2, onReward: (r) => rewards.push(r) }),
+    data: Object.assign({}, capturedDef.data),
+    setData(patch) { Object.assign(this.data, patch); },
+  };
+  Object.keys(capturedDef.methods).forEach((k) => { inst[k] = capturedDef.methods[k].bind(inst); });
+  inst.applyDecision({
+    requestId: 'r_rew_ali',
+    presentation: 'rewarded',
+    title: '支付宝精选奖励',
+    trackers: { impression: 'https://a.test/i?rid=r_rew_ali&exp=9&sig=s', viewability: '', click: '' }
+  });
+  inst.tickCountdown();
+  inst.tickCountdown();
+  assert.equal(inst.data.rewardUnlocked, true);
+  assert.equal(inst.data.showEndCard, true);
+  assert.equal(rewards.length, 1);
+  inst.cleanupObservers();
+});

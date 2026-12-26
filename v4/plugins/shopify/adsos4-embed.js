@@ -353,8 +353,28 @@
       ? document.querySelectorAll('[data-adsos-zone]')
       : [];
     var initialized = false;
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function' && typeof root.AdsOS.scanSlots === 'function') {
+      var insNodes = document.querySelectorAll('ins.adsos-slot, ins[data-adsos-zone], ins[data-revive-zoneid]');
+      if (insNodes && insNodes.length > 0) {
+        initialized = true;
+        var spcOpts = {
+          endpoint: sdkBase,
+          publisherApiOrigin: norm.publisherApiOrigin,
+          siteId: norm.siteId,
+          brandId: norm.brandId,
+          locale: norm.locale,
+          renderOptions: { sandbox: norm.sandbox },
+          consent: consent
+        };
+        void root.AdsOS.scanSlots(spcOpts);
+        if (typeof root.AdsOS.observeInsSlots === 'function') {
+          root.AdsOS.observeInsSlots(spcOpts);
+        }
+      }
+    }
     for (var i = 0; i < zoneNodes.length; i++) {
       var node = zoneNodes[i];
+      if (node.getAttribute && node.getAttribute('data-adsos-mounted') === '1') continue;
       var z = node.getAttribute('data-adsos-zone');
       if (!z) continue;
       initialized = true;

@@ -1,63 +1,248 @@
 <template>
-  <view v-if="passbackHtml && !closed" class="adsos-banner adsos-passback" :style="{ width: width + 'px', height: height + 'px' }">
+  <view
+    v-if="passbackHtml && !closed"
+    class="adsos-banner adsos-passback"
+    :style="bannerContainerStyle"
+  >
     <rich-text :nodes="passbackHtml" />
   </view>
+
   <view
     v-else-if="decision && !closed"
-    class="adsos-banner"
-    :style="{ width: width + 'px', height: height + 'px' }"
-    @tap="handleClick"
+    class="adsos-slot"
+    :class="'adsos-mode-' + presentationMode"
+    :style="rootStyle"
   >
-    <view v-if="decision.compliance" class="adsos-compliance-bar">
-      <text
-        v-if="decision.compliance.ad_label_required || decision.compliance.ad_label_text"
-        class="adsos-ad-label"
-      >{{ decision.compliance.ad_label_text || localizedLabels.adLabel }}</text>
-      <text
-        v-if="decision.compliance.ai_generated"
-        class="adsos-ai-label"
-      >{{ decision.compliance.ai_disclosure_text || localizedLabels.aiLabel }}</text>
-      <text
-        v-if="decision.compliance.why_this_ad_required && decision.compliance.why_this_ad_url"
-        class="adsos-why-link"
-        @tap.stop="handleWhyThisAd"
-      >{{ localizedLabels.whyThisAd }}</text>
-      <text
-        v-if="decision.compliance.do_not_sell_link"
-        class="adsos-dns-link"
-        @tap.stop="handleDoNotSell"
-      >{{ localizedLabels.doNotSell }}</text>
-      <text
-        class="adsos-report-link"
-        @tap.stop="handleReportMute"
-      >{{ localizedLabels.reportOrMute }}</text>
-      <text
-        v-if="decision.compliance.one_click_close_required"
-        class="adsos-close-btn"
-        @tap.stop="handleClose"
-      >×</text>
+    <!-- 1. BANNER: Exact unclipped width x height + in-frame translucent corner pill (0px height inflation) -->
+    <view
+      v-if="presentationMode === 'banner'"
+      class="adsos-banner"
+      :style="bannerContainerStyle"
+      @tap="handleClick"
+    >
+      <image
+        v-if="decision.imageUrl"
+        :src="decision.imageUrl"
+        mode="aspectFill"
+        class="adsos-banner-img"
+        :style="{ width: width + 'px', height: height + 'px' }"
+        @load="onImageLoad"
+        @error="onImageError"
+      />
+      <view v-else class="adsos-banner-fallback">
+        <text class="adsos-banner-title">{{ decision.title || localizedLabels.adLabel }}</text>
+      </view>
+      <view class="adsos-corner-pill" @tap.stop="toggleFeedback">
+        <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+        <text v-if="decision.compliance && decision.compliance.ai_generated" class="adsos-ai-pill">AI</text>
+        <text
+          v-if="decision.compliance && decision.compliance.one_click_close_required"
+          class="adsos-pill-close"
+          @tap.stop="handleClose"
+        >×</text>
+      </view>
     </view>
-    <image
-      v-if="decision.imageUrl"
-      :src="decision.imageUrl"
-      mode="aspectFit"
-      class="adsos-banner-img"
-      :style="{ width: width + 'px', height: height + 'px' }"
-      @load="onImageLoad"
-      @error="onImageError"
-    />
-    <view v-else class="adsos-banner-fallback">
-      <text class="adsos-banner-title">{{ decision.title || 'Sponsored' }}</text>
+
+    <!-- 2. NATIVE: Editorial feed card supporting L1/L2 tokens and block ordering -->
+    <view
+      v-else-if="presentationMode === 'native'"
+      class="adsos-native-card"
+      :style="nativeCardStyle"
+      @tap="handleClick"
+    >
+      <template v-for="(blk, idx) in layoutConfig.blocks" :key="blk + '_' + idx">
+        <view
+          v-if="(blk === 'media' || blk === 'image') && decision.imageUrl"
+          class="adsos-native-media-wrap"
+        >
+          <image
+            :src="decision.imageUrl"
+            mode="aspectFill"
+            class="adsos-native-img"
+            @load="onImageLoad"
+            @error="onImageError"
+          />
+          <view class="adsos-corner-pill" @tap.stop="toggleFeedback">
+            <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+          </view>
+        </view>
+        <view v-else-if="blk === 'sponsor' || blk === 'badge'" class="adsos-native-head">
+          <image v-if="decision.iconUrl" :src="decision.iconUrl" mode="aspectFill" class="adsos-avatar-img" />
+          <view v-else class="adsos-avatar"><text>{{ brandInitials }}</text></view>
+          <view class="adsos-native-meta">
+            <text class="adsos-sponsor">{{ sponsorName }}</text>
+            <text v-if="decision.compliance && decision.compliance.ai_generated" class="adsos-ai-text">
+              {{ decision.compliance.ai_disclosure_text || localizedLabels.aiLabel }}
+            </text>
+          </view>
+          <view v-if="!decision.imageUrl" class="adsos-corner-pill adsos-corner-pill-inline" @tap.stop="toggleFeedback">
+            <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+          </view>
+        </view>
+        <text v-else-if="blk === 'title'" class="adsos-native-title">{{ decision.title || sponsorName }}</text>
+        <text v-else-if="(blk === 'body' || blk === 'text') && decision.body" class="adsos-native-body">{{ decision.body }}</text>
+        <view v-else-if="blk === 'cta'" class="adsos-native-footer">
+          <text class="adsos-native-ad-tag">{{ adBadgeText }}</text>
+          <view class="adsos-cta-pill"><text>{{ ctaText }}</text></view>
+        </view>
+      </template>
+    </view>
+
+    <!-- 3. DPA: Dynamic Product Ads horizontal scroll-view carousel -->
+    <view v-else-if="presentationMode === 'dpa'" class="adsos-dpa-wrap">
+      <view class="adsos-dpa-header">
+        <view class="adsos-dpa-brand-row">
+          <view class="adsos-avatar"><text>{{ brandInitials }}</text></view>
+          <view class="adsos-dpa-brand-copy">
+            <text class="adsos-dpa-title">{{ decision.title || sponsorName }}</text>
+            <text class="adsos-sponsor">{{ sponsorName }}</text>
+          </view>
+        </view>
+        <view class="adsos-corner-pill adsos-corner-pill-inline" @tap.stop="toggleFeedback">
+          <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+        </view>
+      </view>
+      <scroll-view scroll-x="true" class="adsos-dpa-scroll">
+        <view class="adsos-dpa-track">
+          <view
+            v-for="(item, pIdx) in dpaProducts"
+            :key="item.sku || item.id || pIdx"
+            class="adsos-dpa-card"
+            @tap.stop="handleProductClick(item)"
+          >
+            <view class="adsos-dpa-img-wrap">
+              <image
+                v-if="item.imageUrl"
+                :src="item.imageUrl"
+                mode="aspectFill"
+                class="adsos-dpa-img"
+                @load="onImageLoad"
+                @error="onImageError"
+              />
+              <view v-else class="adsos-dpa-img-fallback"><text>{{ item.initials }}</text></view>
+              <text v-if="item.discountLabel" class="adsos-dpa-discount">{{ item.discountLabel }}</text>
+            </view>
+            <view class="adsos-dpa-body">
+              <text class="adsos-dpa-sku-title">{{ item.title }}</text>
+              <view class="adsos-dpa-price-row">
+                <text class="adsos-dpa-price">{{ item.price }}</text>
+                <text v-if="item.msrp" class="adsos-dpa-msrp">{{ item.msrp }}</text>
+              </view>
+              <view class="adsos-cta-pill adsos-dpa-cta"><text>{{ item.cta || ctaText }}</text></view>
+            </view>
+          </view>
+        </view>
+      </scroll-view>
+    </view>
+
+    <!-- 4. INTERSTITIAL: Frosted dark modal card with countdown -> 44x44 circular close -->
+    <view v-else-if="presentationMode === 'interstitial'" class="adsos-modal-backdrop">
+      <view class="adsos-modal-card">
+        <view class="adsos-modal-hero" @tap="handleClick">
+          <image
+            v-if="decision.imageUrl"
+            :src="decision.imageUrl"
+            mode="aspectFill"
+            class="adsos-modal-img"
+            @load="onImageLoad"
+            @error="onImageError"
+          />
+          <view class="adsos-corner-pill adsos-corner-pill-left" @tap.stop="toggleFeedback">
+            <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+          </view>
+          <view v-if="canCloseModal" class="adsos-modal-close" @tap.stop="handleClose">
+            <text class="adsos-close-glyph">×</text>
+          </view>
+          <view v-else class="adsos-countdown-pill">
+            <text>{{ countdownRemaining }}s</text>
+          </view>
+        </view>
+        <view class="adsos-modal-body" @tap="handleClick">
+          <text class="adsos-modal-title">{{ decision.title || sponsorName }}</text>
+          <text v-if="decision.body" class="adsos-native-body">{{ decision.body }}</text>
+          <view class="adsos-cta-pill adsos-cta-pill-full"><text>{{ ctaText }}</text></view>
+        </view>
+      </view>
+    </view>
+
+    <!-- 5. REWARDED: Frosted video/card modal with golden reward countdown capsule & post-view End-Card -->
+    <view v-else-if="presentationMode === 'rewarded'" class="adsos-modal-backdrop">
+      <view class="adsos-modal-card adsos-rewarded-card">
+        <view class="adsos-reward-topbar">
+          <view class="adsos-reward-capsule" :class="{ 'adsos-reward-unlocked': rewardUnlocked }">
+            <text>{{ rewardCapsuleText }}</text>
+          </view>
+          <view class="adsos-reward-actions">
+            <view class="adsos-corner-pill adsos-corner-pill-inline" @tap.stop="toggleFeedback">
+              <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+            </view>
+            <view v-if="canCloseModal" class="adsos-modal-close adsos-modal-close-inline" @tap.stop="handleClose">
+              <text class="adsos-close-glyph">×</text>
+            </view>
+          </view>
+        </view>
+        <view v-if="showEndCard" class="adsos-endcard" @tap="handleClick">
+          <image v-if="decision.iconUrl || decision.imageUrl" :src="decision.iconUrl || decision.imageUrl" mode="aspectFill" class="adsos-endcard-icon" />
+          <view v-else class="adsos-endcard-monogram"><text>{{ brandInitials }}</text></view>
+          <text class="adsos-endcard-title">{{ decision.title || sponsorName }}</text>
+          <text class="adsos-endcard-sub">{{ decision.body || sponsorName }}</text>
+          <view class="adsos-cta-pill adsos-cta-pill-full"><text>{{ ctaText }}</text></view>
+        </view>
+        <view v-else class="adsos-modal-hero" @tap="handleClick">
+          <video
+            v-if="decision.videoUrl"
+            :src="decision.videoUrl"
+            controls
+            autoplay
+            class="adsos-modal-video"
+            @play="onImageLoad"
+            @ended="onVideoEnded"
+            @error="onImageError"
+          />
+          <image
+            v-else-if="decision.imageUrl"
+            :src="decision.imageUrl"
+            mode="aspectFill"
+            class="adsos-modal-img"
+            @load="onImageLoad"
+            @error="onImageError"
+          />
+          <view class="adsos-modal-body">
+            <text class="adsos-modal-title">{{ decision.title || sponsorName }}</text>
+            <view class="adsos-cta-pill adsos-cta-pill-full"><text>{{ ctaText }}</text></view>
+          </view>
+        </view>
+      </view>
+    </view>
+
+    <!-- In-slot translucent feedback overlay (0px height inflation) -->
+    <view v-if="showFeedback" class="adsos-feedback-overlay" @tap.stop="showFeedback = false">
+      <view class="adsos-feedback-card" @tap.stop>
+        <text class="adsos-feedback-title">{{ adBadgeText }} · {{ localizedLabels.reportOrMute }}</text>
+        <view class="adsos-feedback-actions">
+          <text
+            v-if="decision.compliance && decision.compliance.why_this_ad_required && decision.compliance.why_this_ad_url"
+            class="adsos-fb-chip"
+            @tap.stop="handleWhyThisAd"
+          >{{ localizedLabels.whyThisAd }}</text>
+          <text
+            v-if="decision.compliance && decision.compliance.do_not_sell_link"
+            class="adsos-fb-chip"
+            @tap.stop="handleDoNotSell"
+          >{{ localizedLabels.doNotSell }}</text>
+          <text class="adsos-fb-chip" @tap.stop="handleReportMute('misleading', 'report')">{{ localizedLabels.reportOrMute }}</text>
+          <text class="adsos-fb-chip" @tap.stop="handleReportMute('repetitive', 'mute')">{{ localizedLabels.closeAd }}</text>
+          <text class="adsos-fb-cancel" @tap.stop="showFeedback = false">{{ localizedLabels.closeAd }}</text>
+        </view>
+      </view>
     </view>
   </view>
 </template>
 
 <script>
-// AdsOS 4.0 uni-app banner component targeting /v1/ad/request, /v1/events/batch,
-// /v1/vast, /v1/reservations/release, /v1/public/ad-feedback, /v1/public/cmp/receipt.
-// Gates impression emission strictly on @load (releasing holds on @error), renders
-// sanitized passback HTML with zero billing beacons, uses uni.createIntersectionObserver
-// for real viewport visibility ratios, and tracks uni.onAppShow/onAppHide foreground state.
+// AdsOS 4.1 uni-app multi-format commercial ad component supporting banner (0px clipping),
+// native editorial card, DPA horizontal product carousel, interstitial modal, and rewarded
+// video/end-card with adsos.ad-style/v1 L1/L2 tokens.
 const adsos = require('./adsos.js');
 
 export default {
@@ -69,6 +254,8 @@ export default {
     siteId: { type: String, required: true },
     zoneId: { type: String, required: true },
     publisherId: { type: String, default: '' },
+    presentation: { type: String, default: '' },
+    countdownSec: { type: Number, default: 0 },
     locale: { type: String, default: 'en' },
     attestation: { type: Object, default: null },
     consent: { type: Object, default: () => ({ region: 'NONE' }) },
@@ -81,6 +268,7 @@ export default {
       decision: null,
       passbackHtml: '',
       closed: false,
+      showFeedback: false,
       assetLoaded: false,
       rendered: false,
       renderFailed: false,
@@ -90,6 +278,11 @@ export default {
       visibleAt: 0,
       continuousStart: 0,
       viewTimer: null,
+      countdownTimer: null,
+      countdownRemaining: 0,
+      canCloseModal: true,
+      rewardUnlocked: false,
+      showEndCard: false,
       intersectionObserver: null,
     };
   },
@@ -100,6 +293,87 @@ export default {
         adLabel: 'Sponsored', whyThisAd: 'Why this ad', doNotSell: 'Do Not Sell My Info',
         aiLabel: 'AI-generated', reportOrMute: 'Report / Mute', closeAd: 'Close',
       };
+    },
+    presentationMode() {
+      return adsos.resolvePresentation(this.decision, this.presentation);
+    },
+    styleTokens() {
+      return adsos.resolveStyleTokens(this.decision && this.decision.style);
+    },
+    layoutConfig() {
+      return adsos.resolveStyleLayout(this.decision && this.decision.style);
+    },
+    rootStyle() {
+      return adsos.buildStyleCssVars(this.decision && this.decision.style);
+    },
+    bannerContainerStyle() {
+      return Object.assign(
+        {},
+        this.rootStyle,
+        {
+          width: this.width + 'px',
+          height: this.height + 'px',
+          borderRadius: this.styleTokens.borderRadius,
+        },
+      );
+    },
+    nativeCardStyle() {
+      return {
+        flexDirection: this.layoutConfig.direction,
+        gap: this.layoutConfig.gap,
+        alignItems: this.layoutConfig.align,
+      };
+    },
+    adBadgeText() {
+      return (this.decision && this.decision.compliance && this.decision.compliance.ad_label_text) ||
+        this.localizedLabels.adLabel;
+    },
+    sponsorName() {
+      return (this.decision && (this.decision.sponsorName || this.decision.brandName)) || this.localizedLabels.adLabel;
+    },
+    brandInitials() {
+      return String(this.sponsorName || 'AD').replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
+    },
+    ctaText() {
+      const isZh = String(this.locale || 'en').indexOf('zh') === 0;
+      return (this.decision && this.decision.cta) || (isZh ? '立即了解' : 'Learn More');
+    },
+    rewardCapsuleText() {
+      const isZh = String(this.locale || 'en').indexOf('zh') === 0;
+      if (this.rewardUnlocked) return isZh ? '已解锁奖励 ✓' : 'Reward Unlocked ✓';
+      return isZh ? ('观看 ' + this.countdownRemaining + 's 解锁奖励') : ('Reward in ' + this.countdownRemaining + 's');
+    },
+    dpaProducts() {
+      const raw = (this.decision && (this.decision.products || this.decision.items)) || [];
+      return raw.map((p, idx) => {
+        const title = String(p.title || p.name || ('Product ' + (idx + 1)));
+        const priceNum = Number(p.price);
+        const msrpNum = Number(p.msrp || p.originalPrice || p.original_price);
+        const cur = p.currencySymbol || (String(p.currency || 'USD').toUpperCase() === 'CNY' ? '¥' : '$');
+        const price = typeof p.price === 'string' && /[^\d.]/.test(p.price)
+          ? p.price
+          : (Number.isFinite(priceNum) ? (cur + priceNum.toFixed(2)) : '');
+        const msrp = typeof p.msrp === 'string' && /[^\d.]/.test(p.msrp)
+          ? p.msrp
+          : (Number.isFinite(msrpNum) && msrpNum > priceNum ? (cur + msrpNum.toFixed(2)) : '');
+        let discountLabel = p.discountLabel || p.badge || '';
+        if (!discountLabel && Number.isFinite(msrpNum) && Number.isFinite(priceNum) && msrpNum > priceNum && priceNum > 0) {
+          discountLabel = '-' + Math.round(((msrpNum - priceNum) / msrpNum) * 100) + '%';
+        }
+        return {
+          id: p.id || p.sku || ('sku_' + idx),
+          sku: p.sku || p.id || ('sku_' + idx),
+          title,
+          initials: title.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'PR',
+          imageUrl: p.imageUrl || p.image_url || '',
+          price,
+          msrp,
+          discountLabel,
+          cta: p.cta || '',
+          landingUrl: p.landingUrl || p.landing_url || p.url || '',
+          deepLinkUrl: p.deepLinkUrl || p.deep_link_url || '',
+        };
+      });
     },
   },
   mounted() {
@@ -152,17 +426,78 @@ export default {
         },
       };
     },
+    startModalCountdown() {
+      if (this.countdownTimer) {
+        clearInterval(this.countdownTimer);
+        this.countdownTimer = null;
+      }
+      const mode = this.presentationMode;
+      if (mode !== 'interstitial' && mode !== 'rewarded') {
+        this.canCloseModal = true;
+        this.countdownRemaining = 0;
+        return;
+      }
+      const sec = mode === 'rewarded'
+        ? Math.max(1, Number(this.countdownSec || (this.decision && this.decision.durationSec) || 15))
+        : Math.max(1, Number(this.countdownSec || (this.decision && this.decision.countdownSec) || 5));
+      this.countdownRemaining = sec;
+      this.canCloseModal = false;
+      this.rewardUnlocked = false;
+      this.showEndCard = false;
+      this.countdownTimer = setInterval(() => {
+        this.tickCountdown();
+      }, 1000);
+    },
+    tickCountdown() {
+      if (!this.decision || this.closed) return;
+      const next = Math.max(0, this.countdownRemaining - 1);
+      this.countdownRemaining = next;
+      if (next <= 0) {
+        if (this.countdownTimer) {
+          clearInterval(this.countdownTimer);
+          this.countdownTimer = null;
+        }
+        if (this.presentationMode === 'rewarded') {
+          this.unlockReward();
+        } else {
+          this.canCloseModal = true;
+        }
+      }
+    },
+    onVideoEnded() {
+      if (this.presentationMode === 'rewarded') {
+        this.unlockReward();
+      }
+    },
+    unlockReward() {
+      if (!this.decision || this.rewardUnlocked) return;
+      if (this.countdownTimer) {
+        clearInterval(this.countdownTimer);
+        this.countdownTimer = null;
+      }
+      this.countdownRemaining = 0;
+      this.canCloseModal = true;
+      this.rewardUnlocked = true;
+      this.showEndCard = true;
+      void adsos.trackVastComplete(this.buildConfig(), this.decision, 10000);
+      this.$emit('reward-earned', this.decision);
+    },
     async loadAd() {
       const cfg = this.buildConfig();
       if (this.viewTimer) {
         clearInterval(this.viewTimer);
         this.viewTimer = null;
       }
+      if (this.countdownTimer) {
+        clearInterval(this.countdownTimer);
+        this.countdownTimer = null;
+      }
       if (this.intersectionObserver) {
         this.intersectionObserver.disconnect();
         this.intersectionObserver = null;
       }
       this.closed = false;
+      this.showFeedback = false;
       this.passbackHtml = '';
       this.assetLoaded = false;
       this.rendered = false;
@@ -175,6 +510,7 @@ export default {
           siteId: this.siteId,
           zoneId: this.zoneId,
           publisherId: this.publisherId,
+          presentation: this.presentation || undefined,
           device: {
             type: 'mobile',
             os: 'uni-app',
@@ -198,7 +534,8 @@ export default {
         }
         this.decision = res.decision;
         this.$emit('filled', res.decision);
-        if (!res.decision.imageUrl) {
+        this.startModalCountdown();
+        if (!res.decision.imageUrl && !res.decision.videoUrl && this.dpaProducts.length === 0) {
           this.$nextTick(() => {
             this.onImageLoad();
           });
@@ -206,6 +543,9 @@ export default {
       } catch (err) {
         this.$emit('error', err);
       }
+    },
+    toggleFeedback() {
+      this.showFeedback = !this.showFeedback;
     },
     handleWhyThisAd() {
       const url = this.decision && this.decision.compliance && this.decision.compliance.why_this_ad_url;
@@ -215,6 +555,7 @@ export default {
     },
     handleDoNotSell() {
       if (this.decision) {
+        this.showFeedback = false;
         this.$emit('do-not-sell', this.decision);
       }
     },
@@ -222,6 +563,7 @@ export default {
       if (!this.decision) return;
       const d = this.decision;
       this.closed = true;
+      this.showFeedback = false;
       await adsos.reportAdFeedback(this.buildConfig(), {
         decision: d,
         siteId: this.siteId,
@@ -233,11 +575,19 @@ export default {
       this.$emit('report-feedback', { decision: d, reasonCode, action });
     },
     handleClose() {
+      if ((this.presentationMode === 'interstitial' || this.presentationMode === 'rewarded') && !this.canCloseModal) {
+        return;
+      }
       this.closed = true;
+      this.showFeedback = false;
+      if (this.countdownTimer) {
+        clearInterval(this.countdownTimer);
+        this.countdownTimer = null;
+      }
       if (this.decision && !this.rendered && !this.renderFailed && !this.passbackHtml) {
         void adsos.releaseOnNoRender(this.buildConfig(), this.decision, 'user_closed');
       }
-      this.$emit('close');
+      this.$emit('close', { completed: this.rewardUnlocked });
     },
     requiresPixelGate(decision) {
       return Boolean(this.requireViewportPixelForImpression) ||
@@ -271,7 +621,7 @@ export default {
       }
       if (typeof uni !== 'undefined' && typeof uni.createIntersectionObserver === 'function') {
         const observer = uni.createIntersectionObserver(this, { thresholds: [0, 0.3, 0.5, 1] });
-        observer.relativeToViewport().observe('.adsos-banner', (res) => {
+        observer.relativeToViewport().observe('.adsos-slot', (res) => {
           this.visibleRatioBps = Math.max(0, Math.min(10000, Math.round((res.intersectionRatio || 0) * 10000)));
           if (this.assetLoaded && !this.rendered && this.foreground && this.visibleRatioBps > 0) {
             this.emitGatedImpression(cfg, decision);
@@ -336,10 +686,35 @@ export default {
         this.$emit('open-landing', target);
       }
     },
+    handleProductClick(item) {
+      if (!this.decision || !item) return;
+      const skuDecision = Object.assign({}, this.decision, {
+        landingUrl: item.landingUrl || this.decision.landingUrl,
+        deepLinkUrl: item.deepLinkUrl || this.decision.deepLinkUrl,
+        resolvedLandingUrl: item.landingUrl || this.decision.resolvedLandingUrl,
+        resolvedDeepLinkUrl: item.deepLinkUrl || this.decision.resolvedDeepLinkUrl,
+      });
+      const cfg = this.buildConfig();
+      const elapsed = this.visibleAt > 0 ? Math.max(0, Date.now() - this.visibleAt) : undefined;
+      void adsos.trackClick(cfg, this.decision, {
+        visibleRatioBps: this.visibleRatioBps,
+        timeToClickMs: elapsed,
+        pageVisible: this.foreground,
+      });
+      const target = adsos.resolveSafeLanding(skuDecision);
+      if (target) {
+        this.$emit('open-landing', target);
+        this.$emit('product-click', { product: item, url: target });
+      }
+    },
     cleanup() {
       if (this.viewTimer) {
         clearInterval(this.viewTimer);
         this.viewTimer = null;
+      }
+      if (this.countdownTimer) {
+        clearInterval(this.countdownTimer);
+        this.countdownTimer = null;
       }
       if (this.intersectionObserver) {
         this.intersectionObserver.disconnect();
@@ -358,38 +733,476 @@ export default {
 </script>
 
 <style scoped>
+.adsos-slot {
+  position: relative;
+  box-sizing: border-box;
+  overflow: hidden;
+  color: var(--adsos-text, #0f172a);
+}
 .adsos-banner {
   position: relative;
   overflow: hidden;
+  box-sizing: border-box;
+  display: block;
+  background: var(--adsos-bg, #ffffff);
+}
+.adsos-banner-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.adsos-banner-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--adsos-surface, #f8fafc);
+}
+.adsos-banner-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--adsos-text, #0f172a);
+}
+.adsos-corner-pill {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--adsos-badge-bg, rgba(15, 23, 42, 0.82));
+  color: var(--adsos-badge-text, #f8fafc);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.adsos-corner-pill-left {
+  right: auto;
+  left: 10px;
+  top: 10px;
+}
+.adsos-corner-pill-inline {
+  position: static;
+}
+.adsos-ai-pill {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+  font-size: 9px;
+}
+.adsos-pill-close {
+  padding: 0 3px;
+  font-weight: 700;
+  color: #ffffff;
+}
+.adsos-native-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: var(--adsos-padding, 12px);
+  border-radius: var(--adsos-radius, 12px);
+  background: var(--adsos-surface, #ffffff);
+  border: 1px solid var(--adsos-border, #e2e8f0);
+  box-sizing: border-box;
+}
+.adsos-native-media-wrap {
+  position: relative;
+  width: 100%;
+  height: 180px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.adsos-native-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.adsos-native-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.adsos-avatar-img,
+.adsos-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.adsos-avatar {
+  background: var(--adsos-cta-bg, #1d4ed8);
+  color: var(--adsos-cta-text, #ffffff);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+}
+.adsos-native-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.adsos-sponsor {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--adsos-muted, #475569);
+}
+.adsos-ai-text {
+  font-size: 10px;
+  color: var(--adsos-muted, #475569);
+}
+.adsos-native-title {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--adsos-text, #0f172a);
+}
+.adsos-native-body {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--adsos-muted, #475569);
+}
+.adsos-native-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+.adsos-native-ad-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--adsos-muted, #475569);
+}
+.adsos-cta-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: var(--adsos-cta-bg, #1d4ed8);
+  color: var(--adsos-cta-text, #ffffff);
+  font-size: 12px;
+  font-weight: 700;
+}
+.adsos-cta-pill-full {
+  width: 100%;
+  padding: 11px 16px;
+  box-sizing: border-box;
+  margin-top: 8px;
+  font-size: 14px;
+}
+.adsos-dpa-wrap {
+  padding: 12px;
+  border-radius: var(--adsos-radius, 12px);
+  background: var(--adsos-surface, #ffffff);
+  border: 1px solid var(--adsos-border, #e2e8f0);
+}
+.adsos-dpa-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.adsos-dpa-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.adsos-dpa-brand-copy {
+  display: flex;
+  flex-direction: column;
+}
+.adsos-dpa-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--adsos-text, #0f172a);
+}
+.adsos-dpa-scroll {
+  width: 100%;
+  white-space: nowrap;
+}
+.adsos-dpa-track {
+  display: inline-flex;
+  gap: 10px;
+}
+.adsos-dpa-card {
+  width: 148px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--adsos-border, #e2e8f0);
+  background: var(--adsos-bg, #ffffff);
+  white-space: normal;
+}
+.adsos-dpa-img-wrap {
+  position: relative;
+  width: 148px;
+  height: 112px;
+  overflow: hidden;
+  background: #f1f5f9;
+}
+.adsos-dpa-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.adsos-dpa-img-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 800;
+  color: #475569;
+}
+.adsos-dpa-discount {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+}
+.adsos-dpa-body {
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.adsos-dpa-sku-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--adsos-text, #0f172a);
+  line-height: 1.3;
+}
+.adsos-dpa-price-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.adsos-dpa-price {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--adsos-text, #0f172a);
+}
+.adsos-dpa-msrp {
+  font-size: 10px;
+  color: var(--adsos-muted, #475569);
+  text-decoration: line-through;
+}
+.adsos-dpa-cta {
+  width: 100%;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  font-size: 11px;
+}
+.adsos-modal-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 999;
+  background: rgba(2, 6, 23, 0.84);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+}
+.adsos-modal-card {
+  position: relative;
+  width: 100%;
+  max-width: 340px;
+  border-radius: var(--adsos-radius, 16px);
+  background: var(--adsos-surface, #ffffff);
+  color: var(--adsos-text, #0f172a);
+  overflow: hidden;
+  box-shadow: 0 20px 44px rgba(2, 6, 23, 0.45);
+}
+.adsos-modal-hero {
+  position: relative;
+  width: 100%;
+  min-height: 220px;
+  background: #0f172a;
+}
+.adsos-modal-img,
+.adsos-modal-video {
+  width: 100%;
+  height: 220px;
+  display: block;
+}
+.adsos-modal-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 12;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.86);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.adsos-compliance-bar {
+.adsos-modal-close-inline {
+  position: static;
+}
+.adsos-close-glyph {
+  font-size: 22px;
+  font-weight: 600;
+  color: #ffffff;
+}
+.adsos-countdown-pill {
   position: absolute;
-  top: 2px;
-  right: 2px;
-  z-index: 2;
+  top: 10px;
+  right: 10px;
+  z-index: 12;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.86);
+  color: #f8fafc;
+  border: 2px solid rgba(255, 255, 255, 0.55);
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(15, 23, 42, 0.78);
-  color: #ffffff;
-  font-size: 10px;
-}
-.adsos-why-link {
-  text-decoration: underline;
-}
-.adsos-close-btn {
-  padding: 0 4px;
+  justify-content: center;
+  font-size: 13px;
   font-weight: 700;
 }
-.adsos-banner-img {
-  display: block;
+.adsos-modal-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.adsos-banner-title {
-  font-size: 14px;
+.adsos-modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--adsos-text, #0f172a);
+}
+.adsos-reward-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #0f172a;
+}
+.adsos-reward-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.adsos-reward-capsule {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--adsos-reward-bg, #fbbf24);
+  color: var(--adsos-reward-text, #0f172a);
+  font-size: 12px;
+  font-weight: 800;
+}
+.adsos-endcard {
+  padding: 24px 18px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  background: var(--adsos-surface, #ffffff);
+}
+.adsos-endcard-icon,
+.adsos-endcard-monogram {
+  width: 68px;
+  height: 68px;
+  border-radius: 16px;
+}
+.adsos-endcard-monogram {
+  background: var(--adsos-cta-bg, #1d4ed8);
+  color: var(--adsos-cta-text, #ffffff);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  font-weight: 800;
+}
+.adsos-endcard-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--adsos-text, #0f172a);
+}
+.adsos-endcard-sub {
+  font-size: 12px;
+  color: var(--adsos-muted, #475569);
+}
+.adsos-feedback-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 25;
+  background: rgba(15, 23, 42, 0.88);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  box-sizing: border-box;
+}
+.adsos-feedback-card {
+  width: 100%;
+  max-width: 280px;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #0f172a;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.adsos-feedback-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.adsos-feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.adsos-fb-chip {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #cbd5e1;
+  font-size: 10px;
+  font-weight: 600;
+}
+.adsos-fb-cancel {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #1d4ed8;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
 }
 </style>

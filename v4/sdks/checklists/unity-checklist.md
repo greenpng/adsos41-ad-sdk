@@ -27,5 +27,10 @@
 - [ ] Validate deep-link landing URLs against `javascript:`, `data:`, `vbscript:`, and protocol-relative schemes before navigation.
 
 ## 5. Unity IL2CPP Stripping & Store Requirements
-- [ ] Preserve `[Serializable]` DTOs (`AdsosDecision`, `AdsosTrackers`, `ComplianceDecision`) in `link.xml` against IL2CPP managed code stripping.
+- [ ] Preserve `[Serializable]` DTOs (`AdsosDecision`, `AdsosTrackers`, `ComplianceDecision`, `AdsosStyleDescriptor`, `AdsosStyleLayout`, `AdsosRewardItem`) in `link.xml` against IL2CPP managed code stripping.
 - [ ] Include `PrivacyInfo.xcprivacy` (iOS ATT/App Attest) and Play Integrity Data Safety declarations for mobile builds.
+
+## 6. Commercial Visual UI & `adsos.ad-style/v1` Formats
+- [ ] `AdsosBannerView.EnsureCommercialUI()` auto-creates a `0px`-inflation translucent corner AdChoices pill (`Ad · ⓘ`), `44×44` close target, and in-frame feedback panel when inspector references are unset.
+- [ ] Parse `adsos.ad-style/v1` L1/L2 style tokens via engine-free `AdsosStyleTokens` (`Runtime/Core/AdsosStyleTokens.cs`) verified by `.NET 8` xUnit `CoreTests`.
+- [ ] Verify full-screen `AdsosInterstitialAd` (countdown lock -> `44×44` close unlock + End-Card) and `AdsosRewardedAd` (reward capsule transition, mute toggle, single-fire `OnUserEarnedReward`).

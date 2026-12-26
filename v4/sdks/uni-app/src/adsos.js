@@ -126,6 +126,7 @@ function buildPayload(cfg, input, now) {
     consent: normalizeConsent(input.consent),
     keywords: input.keywords || [],
   };
+  if (input.presentation) out.presentation = String(input.presentation);
   if (brand) out.brand_id = brand;
   return out;
 }
@@ -496,9 +497,144 @@ async function verifyAttestation(cfg, input) {
   };
 }
 
+var SAFE_STYLE_TOKEN_RE = /^[A-Za-z0-9#(),.% _:/'"-]{1,128}$/;
+var SUPPORTED_L2_BLOCKS = {
+  media: true,
+  image: true,
+  video: true,
+  title: true,
+  body: true,
+  text: true,
+  sponsor: true,
+  badge: true,
+  cta: true,
+};
+
+function sanitizeStyleTokenValue(raw) {
+  var val = String(raw == null ? '' : raw).trim();
+  if (!val || val.length > 128) return '';
+  var low = val.toLowerCase();
+  if (
+    low.indexOf('url(') >= 0 ||
+    low.indexOf('javascript:') >= 0 ||
+    low.indexOf('vbscript:') >= 0 ||
+    low.indexOf('expression(') >= 0 ||
+    /[;{}<>\\]/.test(val) ||
+    !SAFE_STYLE_TOKEN_RE.test(val)
+  ) {
+    return '';
+  }
+  return val;
+}
+
+function resolveStyleTokens(style, opts) {
+  var raw = style && typeof style === 'object'
+    ? (style.tokens && typeof style.tokens === 'object' ? style.tokens : style)
+    : {};
+  var clean = {};
+  var keys = Object.keys(raw);
+  for (var i = 0; i < keys.length; i++) {
+    var nk = String(keys[i] || '').toLowerCase().trim();
+    if (!nk || nk === 'layout' || nk === 'tokens') continue;
+    var nv = sanitizeStyleTokenValue(raw[keys[i]]);
+    if (nv) clean[nk] = nv;
+  }
+  var theme = String((opts && opts.theme) || clean.theme || clean.mode || 'light').toLowerCase() === 'dark' ? 'dark' : 'light';
+  var isDark = theme === 'dark';
+  return {
+    theme: theme,
+    bgColor: clean.bg_color || clean.bg || clean.background || (isDark ? '#0f172a' : '#ffffff'),
+    surfaceColor: clean.surface_color || clean.card_bg || (isDark ? '#1e293b' : '#ffffff'),
+    textColor: clean.text_color || clean.text || clean.color || (isDark ? '#f8fafc' : '#0f172a'),
+    mutedColor: clean.muted_color || clean.muted || (isDark ? '#cbd5e1' : '#475569'),
+    borderColor: clean.border_color || clean.border || (isDark ? '#334155' : '#e2e8f0'),
+    borderRadius: clean.border_radius || clean.radius || '12px',
+    ctaBg: clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8'),
+    ctaText: clean.cta_text || clean.cta_color || clean.ctatext || '#ffffff',
+    badgeBg: clean.badge_bg || 'rgba(15, 23, 42, 0.82)',
+    badgeText: clean.badge_text || clean.badge_color || '#f8fafc',
+    rewardBg: clean.reward_bg || '#fbbf24',
+    rewardText: clean.reward_text || '#0f172a',
+    padding: clean.padding || '12px',
+  };
+}
+
+function resolveStyleLayout(style) {
+  var layout = style && typeof style === 'object' && style.layout && typeof style.layout === 'object' ? style.layout : null;
+  var defaultBlocks = ['media', 'sponsor', 'title', 'body', 'cta'];
+  if (!layout) {
+    return { direction: 'column', gap: '8px', align: 'stretch', blocks: defaultBlocks };
+  }
+  var dir = String(layout.direction || 'column').toLowerCase() === 'row' ? 'row' : 'column';
+  var gap = sanitizeStyleTokenValue(layout.gap) || '8px';
+  var alignRaw = String(layout.align || 'stretch').toLowerCase();
+  var align = (alignRaw === 'center' || alignRaw === 'start' || alignRaw === 'end' || alignRaw === 'flex-start' || alignRaw === 'flex-end') ? alignRaw : 'stretch';
+  var blocks = [];
+  if (Array.isArray(layout.blocks)) {
+    for (var i = 0; i < layout.blocks.length; i++) {
+      var b = String(layout.blocks[i] || '').toLowerCase().trim();
+      if (SUPPORTED_L2_BLOCKS[b] && blocks.indexOf(b) < 0) blocks.push(b);
+    }
+  }
+  return { direction: dir, gap: gap, align: align, blocks: blocks.length ? blocks : defaultBlocks };
+}
+
+function buildStyleCssVars(style, opts) {
+  var t = resolveStyleTokens(style, opts);
+  return {
+    '--adsos-bg': t.bgColor,
+    '--adsos-surface': t.surfaceColor,
+    '--adsos-text': t.textColor,
+    '--adsos-muted': t.mutedColor,
+    '--adsos-border': t.borderColor,
+    '--adsos-radius': t.borderRadius,
+    '--adsos-cta-bg': t.ctaBg,
+    '--adsos-cta-text': t.ctaText,
+    '--adsos-badge-bg': t.badgeBg,
+    '--adsos-badge-text': t.badgeText,
+    '--adsos-reward-bg': t.rewardBg,
+    '--adsos-reward-text': t.rewardText,
+    '--adsos-padding': t.padding,
+  };
+}
+
+function resolvePresentation(decision, explicit) {
+  var raw = String(explicit || (decision && (decision.presentation || decision.format)) || '').toLowerCase().trim();
+  if (raw.indexOf('reward') >= 0) return 'rewarded';
+  if (raw.indexOf('interstitial') >= 0 || raw.indexOf('modal') >= 0 || raw.indexOf('splash') >= 0) return 'interstitial';
+  if (raw.indexOf('dpa') >= 0 || raw.indexOf('carousel') >= 0 || raw.indexOf('catalog') >= 0 ||
+      (decision && Array.isArray(decision.products) && decision.products.length > 0)) {
+    return 'dpa';
+  }
+  if (raw.indexOf('native') >= 0 || raw.indexOf('feed') >= 0 || raw.indexOf('card') >= 0) return 'native';
+  return 'banner';
+}
+
+async function trackVastComplete(cfg, decision, completionPctBps) {
+  if (decision && decision.passback) return { status: 204 };
+  var url = (decision && decision.trackers && (decision.trackers.complete || decision.trackers.progress || decision.trackers.viewability || decision.trackers.impression)) || '';
+  var proof = parseProof(url);
+  return postEventsBatch(cfg, [
+    {
+      request_id: proof.rid,
+      event_type: 'vast_complete',
+      exp: proof.exp,
+      sig: proof.sig,
+      completion_pct_bps: typeof completionPctBps === 'number' ? completionPctBps : 10000,
+      visible_ratio_bps: 10000,
+      page_visible: true,
+    },
+  ]);
+}
+
 module.exports = {
   COMPLIANCE_I18N_LABELS: COMPLIANCE_I18N_LABELS,
   sanitizePassbackHtml: sanitizePassbackHtml,
+  sanitizeStyleTokenValue: sanitizeStyleTokenValue,
+  resolveStyleTokens: resolveStyleTokens,
+  resolveStyleLayout: resolveStyleLayout,
+  buildStyleCssVars: buildStyleCssVars,
+  resolvePresentation: resolvePresentation,
   normalizeConsent: normalizeConsent,
   buildPayload: buildPayload,
   computeViewportRatioBps: computeViewportRatioBps,
@@ -513,6 +649,7 @@ module.exports = {
   trackImpression: trackImpression,
   trackViewability: trackViewability,
   trackClick: trackClick,
+  trackVastComplete: trackVastComplete,
   getViewAnchor: getViewAnchor,
   reportAdFeedback: reportAdFeedback,
   submitCmpReceipt: submitCmpReceipt,

@@ -84,6 +84,52 @@ export interface AdRequestInput {
   keywords?: string[];
 }
 
+export interface AdStyleLayout {
+  direction?: 'column' | 'row' | string;
+  gap?: string;
+  align?: 'stretch' | 'center' | 'start' | 'end' | 'flex-start' | 'flex-end' | string;
+  blocks?: string[];
+  required_blocks?: string[];
+}
+
+export interface AdStyleDescriptor {
+  style_id?: string;
+  styleId?: string;
+  version?: string;
+  hash?: string;
+  schema_version?: string;
+  level?: 'L1' | 'L2' | 'L3' | string;
+  manifest_url?: string;
+  tokens?: Record<string, string>;
+  layout?: AdStyleLayout;
+  l3_url?: string;
+}
+
+export interface ResolvedStyleTokens {
+  theme: 'light' | 'dark';
+  bgColor: string;
+  surfaceColor: string;
+  textColor: string;
+  mutedColor: string;
+  borderColor: string;
+  borderRadius: string;
+  borderRadiusNum: number;
+  ctaBg: string;
+  ctaText: string;
+  badgeBg: string;
+  badgeText: string;
+  rewardBg: string;
+  rewardText: string;
+  paddingNum: number;
+}
+
+export interface ResolvedStyleLayout {
+  direction: 'column' | 'row';
+  gapNum: number;
+  align: 'stretch' | 'center' | 'flex-start' | 'flex-end';
+  blocks: string[];
+}
+
 export interface Decision {
   requestId: string;
   auctionId: string;
@@ -96,12 +142,22 @@ export interface Decision {
   kind: string;
   html?: string;
   imageUrl?: string;
+  iconUrl?: string;
   title?: string;
+  body?: string;
+  cta?: string;
+  sponsorName?: string;
+  brandName?: string;
+  durationSec?: number;
+  countdownSec?: number;
+  rewardLabel?: string;
+  rewardAmount?: number;
+  style?: AdStyleDescriptor;
   passback?: boolean;
   passbackHtml?: string;
   passback_html?: string;
   reason?: string;
-  trackers: { impression: string; viewability: string; click: string };
+  trackers: { impression: string; viewability: string; click: string; progress?: string; complete?: string };
   landingUrl?: string;
   deepLinkUrl?: string;
   videoUrl?: string;
@@ -582,6 +638,120 @@ export function resolveDualTrackClick(decision: Decision): DualTrackClickResolut
     shouldPostAsyncClick: true,
     clickId,
   };
+}
+
+const SAFE_STYLE_TOKEN_RE = /^[A-Za-z0-9#(),.% _:/'"-]{1,128}$/;
+const SUPPORTED_L2_BLOCKS = new Set(['media', 'image', 'video', 'title', 'body', 'text', 'sponsor', 'badge', 'cta']);
+
+export function sanitizeStyleTokenValue(raw: unknown): string {
+  const val = String(raw ?? '').trim();
+  if (!val || val.length > 128) return '';
+  const low = val.toLowerCase();
+  if (
+    low.includes('url(') ||
+    low.includes('javascript:') ||
+    low.includes('vbscript:') ||
+    low.includes('expression(') ||
+    /[;{}<>\\]/.test(val) ||
+    !SAFE_STYLE_TOKEN_RE.test(val)
+  ) {
+    return '';
+  }
+  return val;
+}
+
+function parseCssPx(val: string | undefined, fallback: number): number {
+  const m = String(val || '').trim().match(/^(\d+(?:\.\d+)?)(?:px)?$/i);
+  if (!m) return fallback;
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? Math.max(0, Math.min(64, n)) : fallback;
+}
+
+export function resolveStyleTokens(
+  style?: AdStyleDescriptor | Record<string, string> | null,
+  opts?: { theme?: 'light' | 'dark' },
+): ResolvedStyleTokens {
+  const rawObj = style && typeof style === 'object'
+    ? ('tokens' in style && style.tokens && typeof style.tokens === 'object'
+      ? (style.tokens as Record<string, unknown>)
+      : (style as Record<string, unknown>))
+    : {};
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawObj)) {
+    const nk = String(k || '').toLowerCase().trim();
+    if (!nk || nk === 'layout' || nk === 'tokens') continue;
+    const nv = sanitizeStyleTokenValue(v);
+    if (nv) clean[nk] = nv;
+  }
+  const theme: 'light' | 'dark' = String(opts?.theme || clean.theme || clean.mode || 'light').toLowerCase() === 'dark' ? 'dark' : 'light';
+  const isDark = theme === 'dark';
+  const borderRadius = clean.border_radius || clean.radius || '12px';
+  const padding = clean.padding || '12px';
+  return {
+    theme,
+    bgColor: clean.bg_color || clean.bg || clean.background || (isDark ? '#0f172a' : '#ffffff'),
+    surfaceColor: clean.surface_color || clean.card_bg || (isDark ? '#1e293b' : '#ffffff'),
+    textColor: clean.text_color || clean.text || clean.color || (isDark ? '#f8fafc' : '#0f172a'),
+    mutedColor: clean.muted_color || clean.muted || (isDark ? '#cbd5e1' : '#475569'),
+    borderColor: clean.border_color || clean.border || (isDark ? '#334155' : '#e2e8f0'),
+    borderRadius,
+    borderRadiusNum: parseCssPx(borderRadius, 12),
+    ctaBg: clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8'),
+    ctaText: clean.cta_text || clean.cta_color || clean.ctatext || '#ffffff',
+    badgeBg: clean.badge_bg || 'rgba(15, 23, 42, 0.82)',
+    badgeText: clean.badge_text || clean.badge_color || '#f8fafc',
+    rewardBg: clean.reward_bg || '#fbbf24',
+    rewardText: clean.reward_text || '#0f172a',
+    paddingNum: parseCssPx(padding, 12),
+  };
+}
+
+export function resolveStyleLayout(style?: AdStyleDescriptor | null): ResolvedStyleLayout {
+  const layout = style && typeof style === 'object' && style.layout && typeof style.layout === 'object' ? style.layout : null;
+  const defaultBlocks = ['media', 'sponsor', 'title', 'body', 'cta'];
+  if (!layout) {
+    return { direction: 'column', gapNum: 8, align: 'stretch', blocks: defaultBlocks };
+  }
+  const direction: 'column' | 'row' = String(layout.direction || 'column').toLowerCase() === 'row' ? 'row' : 'column';
+  const gapNum = parseCssPx(sanitizeStyleTokenValue(layout.gap), 8);
+  const aRaw = String(layout.align || 'stretch').toLowerCase();
+  const align: ResolvedStyleLayout['align'] =
+    aRaw === 'center' ? 'center'
+      : (aRaw === 'start' || aRaw === 'flex-start' ? 'flex-start'
+        : (aRaw === 'end' || aRaw === 'flex-end' ? 'flex-end' : 'stretch'));
+  const blocks: string[] = [];
+  if (Array.isArray(layout.blocks)) {
+    for (const rawBlk of layout.blocks) {
+      const b = String(rawBlk || '').toLowerCase().trim();
+      if (SUPPORTED_L2_BLOCKS.has(b) && !blocks.includes(b)) blocks.push(b);
+    }
+  }
+  return { direction, gapNum, align, blocks: blocks.length ? blocks : defaultBlocks };
+}
+
+export async function trackVastComplete(
+  cfg: AdsosRnConfig,
+  decision: Decision,
+  completionPctBps = 10000,
+): Promise<number> {
+  if (decision.passback) return 204;
+  const trackerUrl =
+    decision.trackers.complete ||
+    decision.trackers.progress ||
+    decision.trackers.viewability ||
+    decision.trackers.impression;
+  const proof = parseTrackerProof(trackerUrl);
+  return postEventsBatch(cfg, [
+    {
+      request_id: proof.rid,
+      event_type: 'vast_complete',
+      exp: proof.exp,
+      sig: proof.sig,
+      completion_pct_bps: completionPctBps,
+      visible_ratio_bps: 10000,
+      page_visible: true,
+    },
+  ]);
 }
 
 export async function requestAttestationChallenge(

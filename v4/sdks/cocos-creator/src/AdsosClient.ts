@@ -18,8 +18,8 @@ export const PUBLIC_NO_FILL_REASONS: ReadonlySet<PublicNoFillReason> = new Set([
 export function coarsenNoFillReason(raw?: string | null): PublicNoFillReason {
   const s = String(raw || '').trim();
   if (!s) return 'NO_AD';
-  const upper = s.toUpperCase() as PublicNoFillReason;
-  if (PUBLIC_NO_FILL_REASONS.has(upper)) return upper;
+  const upper = s.toUpperCase();
+  if (PUBLIC_NO_FILL_REASONS.has(upper as PublicNoFillReason)) return upper as PublicNoFillReason;
   const low = s.toLowerCase();
   if (low.includes('consent')) return 'CONSENT_REQUIRED';
   if (
@@ -137,6 +137,43 @@ export interface AdRequestInput {
   presentation?: string;
 }
 
+export interface AdStyleLayout {
+  direction?: 'column' | 'row' | string;
+  gap?: string;
+  align?: string;
+  blocks?: string[];
+  required_blocks?: string[];
+}
+
+export interface AdStyleDescriptor {
+  style_id?: string;
+  styleId?: string;
+  version?: string;
+  hash?: string;
+  schema_version?: string;
+  level?: 'L1' | 'L2' | 'L3' | string;
+  manifest_url?: string;
+  tokens?: Record<string, string>;
+  layout?: AdStyleLayout;
+  l3_url?: string;
+}
+
+export interface ResolvedStyleTokens {
+  theme: 'light' | 'dark';
+  bgColor: string;
+  surfaceColor: string;
+  textColor: string;
+  mutedColor: string;
+  borderColor: string;
+  borderRadius: string;
+  ctaBg: string;
+  ctaText: string;
+  badgeBg: string;
+  badgeText: string;
+  rewardBg: string;
+  rewardText: string;
+}
+
 export interface Decision {
   requestId: string;
   auctionId?: string;
@@ -146,10 +183,20 @@ export interface Decision {
   width?: number;
   height?: number;
   durationSec?: number;
+  countdownSec?: number;
   kind?: string;
   html?: string;
   imageUrl?: string;
+  iconUrl?: string;
   videoUrl?: string;
+  title?: string;
+  body?: string;
+  cta?: string;
+  sponsorName?: string;
+  brandName?: string;
+  rewardLabel?: string;
+  rewardAmount?: number;
+  style?: AdStyleDescriptor;
   landingUrl?: string;
   deepLinkUrl?: string;
   clickId?: string;
@@ -242,6 +289,97 @@ export function resolveEventsBatchUrl(
     }
   }
   return `${base}/v1/events/batch`;
+}
+
+const SAFE_STYLE_TOKEN_RE = /^[A-Za-z0-9#(),.% _:/'"-]{1,128}$/;
+
+export function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function sanitizeStyleTokenValue(raw: unknown): string {
+  const val = String(raw ?? '').trim();
+  if (!val || val.length > 128) return '';
+  const low = val.toLowerCase();
+  if (
+    low.includes('url(') ||
+    low.includes('javascript:') ||
+    low.includes('vbscript:') ||
+    low.includes('expression(') ||
+    /[;{}<>\\]/.test(val) ||
+    !SAFE_STYLE_TOKEN_RE.test(val)
+  ) {
+    return '';
+  }
+  return val;
+}
+
+export function resolveStyleTokens(
+  style?: AdStyleDescriptor | Record<string, string> | null,
+  opts?: { theme?: 'light' | 'dark' },
+): ResolvedStyleTokens {
+  const rawObj = style && typeof style === 'object'
+    ? ('tokens' in style && style.tokens && typeof style.tokens === 'object'
+      ? (style.tokens as Record<string, unknown>)
+      : (style as Record<string, unknown>))
+    : {};
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawObj)) {
+    const nk = String(k || '').toLowerCase().trim();
+    if (!nk || nk === 'layout' || nk === 'tokens') continue;
+    const nv = sanitizeStyleTokenValue(v);
+    if (nv) clean[nk] = nv;
+  }
+  const theme: 'light' | 'dark' =
+    String(opts?.theme || clean.theme || clean.mode || 'dark').toLowerCase() === 'light' ? 'light' : 'dark';
+  const isDark = theme === 'dark';
+  return {
+    theme,
+    bgColor: clean.bg_color || clean.bg || clean.background || (isDark ? '#0b1120' : '#ffffff'),
+    surfaceColor: clean.surface_color || clean.card_bg || (isDark ? '#1e293b' : '#ffffff'),
+    textColor: clean.text_color || clean.text || clean.color || (isDark ? '#f8fafc' : '#0f172a'),
+    mutedColor: clean.muted_color || clean.muted || (isDark ? '#cbd5e1' : '#475569'),
+    borderColor: clean.border_color || clean.border || (isDark ? '#334155' : '#e2e8f0'),
+    borderRadius: clean.border_radius || clean.radius || '16px',
+    ctaBg: clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8'),
+    ctaText: clean.cta_text || clean.cta_color || clean.ctatext || '#ffffff',
+    badgeBg: clean.badge_bg || 'rgba(15, 23, 42, 0.84)',
+    badgeText: clean.badge_text || clean.badge_color || '#f8fafc',
+    rewardBg: clean.reward_bg || '#fbbf24',
+    rewardText: clean.reward_text || '#0f172a',
+  };
+}
+
+export function buildCircularProgressRingSvg(
+  remainingSec: number,
+  totalSec: number,
+  opts?: { ringColor?: string; size?: number },
+): string {
+  const size = Math.max(44, Math.floor(opts?.size || 44));
+  const rem = Math.max(0, Math.ceil(remainingSec));
+  const tot = Math.max(1, totalSec);
+  const ratio = Math.max(0, Math.min(1, (tot - rem) / tot));
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  const offset = Number((c * (1 - ratio)).toFixed(2));
+  const ringColor = sanitizeStyleTokenValue(opts?.ringColor) || '#fbbf24';
+  const centerGlyph = rem <= 0
+    ? '<text x="22" y="28" text-anchor="middle" fill="#ffffff" font-size="22" font-weight="700" font-family="sans-serif">×</text>'
+    : `<text x="22" y="26" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="800" font-family="sans-serif">${rem}s</text>`;
+  return (
+    `<svg width="${size}" height="${size}" viewBox="0 0 44 44" role="img" aria-label="${rem <= 0 ? 'Close' : `${rem} seconds remaining`}" xmlns="http://www.w3.org/2000/svg">` +
+      '<circle cx="22" cy="22" r="21" fill="rgba(15,23,42,0.88)" />' +
+      '<circle cx="22" cy="22" r="18" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="3" />' +
+      `<circle cx="22" cy="22" r="18" fill="none" stroke="${escapeHtml(ringColor)}" stroke-width="3" stroke-linecap="round" ` +
+        `stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset}" transform="rotate(-90 22 22)" />` +
+      centerGlyph +
+    '</svg>'
+  );
 }
 
 export function sanitizePassbackHtml(html: string): string {

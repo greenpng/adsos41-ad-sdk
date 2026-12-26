@@ -30,3 +30,8 @@
 - [ ] Bundle `PrivacyInfo.xcprivacy` declaring collected data types and required-reason APIs (`NSPrivacyAccessedAPITypes`).
 - [ ] Respect App Tracking Transparency (ATT / `ATTrackingManager`) and propagate `denied` / `contextual_only` when unauthorized.
 - [ ] Enable Apple App Attest (`DCAppAttestService`) and enforce App Transport Security (ATS) strict TLS 1.2/1.3.
+
+## 6. Commercial Visual UI & `adsos.ad-style/v1` Formats
+- [ ] Banner chrome uses a floating translucent corner AdChoices pill (`Ad · ⓘ`, `0pt` height inflation) with in-frame frosted feedback overlay and `>=44×44pt` HIG close hit target.
+- [ ] Parse `decision.style` (`adsos.ad-style/v1` L1/L2 tokens) via `AdsosStyleTokens` with `UITraitCollection` adaptive Light/Dark support and CSS injection rejection.
+- [ ] Verify all commercial formats (`AdsosBannerView`, `AdsosNativeAdView`, `AdsosInterstitialAd`, `AdsosRewardedAd`) with countdown unlock, End-Cards, `AVPlayer` mute toggle, and single-fire `onUserEarnedReward`.

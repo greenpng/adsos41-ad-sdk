@@ -3,13 +3,14 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'adsos.dart';
 
-/// AdsOS 4.0 Flutter lifecycle-aware banner widget.
-/// Requests ads via /v1/ad/request, renders sanitized passback HTML with zero billing
-/// beacons when passback == true, gates impression emission strictly on real
+/// AdsOS 4.1 Flutter commercial lifecycle-aware banner widget.
+/// Requests ads via /v1/ad/request (or renders an `initialDecision`), renders sanitized passback HTML
+/// with zero billing beacons when passback == true, gates impression emission strictly on real
 /// ImageStream / RenderBox load completion (releasing unrendered holds on load error
 /// via /v1/reservations/release), measures real RenderBox viewport intersection
-/// across foreground frames, tracks clicks + safe landing URLs, and exposes
-/// Ad / Why this ad / Do Not Sell / Report-Mute / Close controls.
+/// across foreground frames, tracks clicks + safe landing URLs, and overlays a sleek
+/// `0px`-inflation translucent AdChoices corner pill (`Ad · ⓘ`) with in-frame feedback panel.
+/// Uses `package:flutter/widgets.dart` primitives only (zero Material dependency).
 class AdsosBanner extends StatefulWidget {
   final AdsosClient client;
   final String siteId;
@@ -21,6 +22,7 @@ class AdsosBanner extends StatefulWidget {
   final String locale;
   final Map<String, dynamic>? attestation;
   final List<String>? keywords;
+  final Map<String, dynamic>? initialDecision;
   final double width;
   final double height;
   final bool requireViewportPixelForImpression;
@@ -46,6 +48,7 @@ class AdsosBanner extends StatefulWidget {
     this.locale = 'en',
     this.attestation,
     this.keywords,
+    this.initialDecision,
     this.width = 320,
     this.height = 50,
     this.requireViewportPixelForImpression = false,
@@ -68,6 +71,8 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
   Map<String, dynamic>? _decision;
   String? _passbackHtml;
   bool _closed = false;
+  bool _feedbackOpen = false;
+  bool _feedbackSubmitted = false;
   bool _assetLoaded = false;
   bool _rendered = false;
   bool _renderFailed = false;
@@ -85,7 +90,12 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _load();
+    final preset = widget.initialDecision;
+    if (preset != null) {
+      _bindDecision(preset);
+    } else {
+      _load();
+    }
   }
 
   @override
@@ -104,8 +114,47 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
     }
   }
 
+  void _bindDecision(Map<String, dynamic> decision) {
+    _closed = false;
+    _feedbackOpen = false;
+    _feedbackSubmitted = false;
+    _assetLoaded = false;
+    _rendered = false;
+    _renderFailed = false;
+    _passbackHtml = null;
+    _anchored = false;
+    _viewAnchorSig = '';
+    _firstViewableAt = '';
+    _continuousVisibleMs = 0;
+    _renderedAt = null;
+    _clearImageListener();
+
+    if (decision['passback'] == true) {
+      final pb = (decision['passback_html'] as String? ?? '');
+      _decision = null;
+      _passbackHtml = pb;
+      widget.onPassback?.call(pb);
+      return;
+    }
+    _decision = decision;
+    widget.onFilled?.call(decision);
+
+    final imageUrl = (decision['imageUrl'] as String? ?? '').trim();
+    if (imageUrl.isNotEmpty) {
+      _observeNetworkImage(decision, imageUrl);
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _decision == decision && !_rendered && !_renderFailed) {
+          _onAssetRendered(decision);
+        }
+      });
+    }
+  }
+
   Future<void> _load() async {
     _closed = false;
+    _feedbackOpen = false;
+    _feedbackSubmitted = false;
     _assetLoaded = false;
     _rendered = false;
     _renderFailed = false;
@@ -140,30 +189,9 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
         widget.onNoFill?.call();
         return;
       }
-      if (decision['passback'] == true) {
-        final pb = (decision['passback_html'] as String? ?? '');
-        setState(() {
-          _decision = null;
-          _passbackHtml = pb;
-        });
-        widget.onPassback?.call(pb);
-        return;
-      }
       setState(() {
-        _decision = decision;
+        _bindDecision(decision);
       });
-      widget.onFilled?.call(decision);
-
-      final imageUrl = (decision['imageUrl'] as String? ?? '').trim();
-      if (imageUrl.isNotEmpty) {
-        _observeNetworkImage(decision, imageUrl);
-      } else {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _decision == decision && !_rendered && !_renderFailed) {
-            _onAssetRendered(decision);
-          }
-        });
-      }
     } catch (err) {
       widget.onError?.call(err);
       widget.onNoFill?.call();
@@ -216,7 +244,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
         _viewAnchorSig = sig;
         _firstViewableAt = (res['firstViewableAt'] as String?) ?? '';
       }
-    }));
+    }).catchError((Object _) {}));
   }
 
   void _onAssetRendered(Map<String, dynamic> decision) {
@@ -234,7 +262,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
     _renderFailed = true;
     _viewTimer?.cancel();
     _viewTimer = null;
-    unawaited(widget.client.releaseOnNoRender(decision, reason: reason));
+    unawaited(widget.client.releaseOnNoRender(decision, reason: reason).catchError((Object _) => 0));
   }
 
   int _computeVisibleRatioBps() {
@@ -247,7 +275,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
     final totalArea = size.width * size.height;
     if (totalArea <= 0) return 0;
     final topLeft = renderObj.localToGlobal(Offset.zero);
-    final viewport = MediaQuery.sizeOf(context);
+    final viewport = MediaQuery.maybeSizeOf(context) ?? const Size(390, 844);
     final ix0 = math.max(0.0, topLeft.dx);
     final iy0 = math.max(0.0, topLeft.dy);
     final ix1 = math.min(viewport.width, topLeft.dx + size.width);
@@ -294,7 +322,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
               _viewAnchorSig = sig;
               _firstViewableAt = (res['firstViewableAt'] as String?) ?? '';
             }
-          }));
+          }).catchError((Object _) {}));
         } else if (_lastTickAt != null) {
           _continuousVisibleMs += now.difference(_lastTickAt!).inMilliseconds;
           _lastTickAt = now;
@@ -309,7 +337,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
               pageVisible: true,
               viewAnchorSig: _viewAnchorSig,
               firstViewableAt: _firstViewableAt,
-            ));
+            ).catchError((Object _) => <String, dynamic>{}));
           }
         }
       } else {
@@ -321,7 +349,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
 
   void _handleTap() {
     final decision = _decision;
-    if (decision == null || _passbackHtml != null) return;
+    if (decision == null || _passbackHtml != null || _feedbackOpen || _feedbackSubmitted) return;
     final elapsed = _renderedAt != null ? math.max(0, DateTime.now().difference(_renderedAt!).inMilliseconds) : 0;
     final ratio = _computeVisibleRatioBps();
     final clickPlan = widget.client.resolveDualTrackClick(decision);
@@ -331,7 +359,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
         timeToClickMs: elapsed,
         visibleRatioBps: ratio,
         pageVisible: widget.client.isForeground,
-      ));
+      ).catchError((Object _) => 0));
     }
     final target = (clickPlan?['url'] as Uri?) ?? widget.client.resolveSafeLanding(decision);
     if (target != null) {
@@ -345,6 +373,9 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
     if (raw.startsWith('https://') || raw.startsWith('http://')) {
       final uri = Uri.tryParse(raw);
       if (uri != null) {
+        setState(() {
+          _feedbackOpen = false;
+        });
         (widget.onWhyThisAd ?? widget.onOpenLanding)?.call(uri);
       }
     }
@@ -353,6 +384,9 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
   void _handleDoNotSell() {
     final decision = _decision;
     if (decision != null) {
+      setState(() {
+        _feedbackOpen = false;
+      });
       widget.onDoNotSell?.call(decision);
     }
   }
@@ -361,7 +395,8 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
     final decision = _decision;
     if (decision == null) return;
     setState(() {
-      _closed = true;
+      _feedbackOpen = false;
+      _feedbackSubmitted = true;
     });
     _viewTimer?.cancel();
     _viewTimer = null;
@@ -372,7 +407,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
       siteId: widget.siteId,
       zoneId: widget.zoneId,
       publisherId: widget.publisherId ?? '',
-    ));
+    ).catchError((Object _) => 0));
     widget.onReportFeedback?.call(decision, reasonCode, action);
   }
 
@@ -381,7 +416,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
       _closed = true;
     });
     if (_decision != null && !_rendered && !_renderFailed && _passbackHtml == null) {
-      unawaited(widget.client.releaseOnNoRender(_decision!, reason: 'user_closed'));
+      unawaited(widget.client.releaseOnNoRender(_decision!, reason: 'user_closed').catchError((Object _) => 0));
     }
     widget.onClose?.call();
   }
@@ -392,9 +427,37 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
     _viewTimer?.cancel();
     _clearImageListener();
     if (_decision != null && !_rendered && _passbackHtml == null) {
-      unawaited(widget.client.releaseOnNoRender(_decision!, reason: 'widget_disposed'));
+      unawaited(widget.client.releaseOnNoRender(_decision!, reason: 'widget_disposed').catchError((Object _) => 0));
     }
     super.dispose();
+  }
+
+  Widget _buildFeedbackChip(String label, VoidCallback onTap, {bool accent = false, Key? key}) {
+    return GestureDetector(
+      key: key,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: accent ? const Color(0x2838BDF8) : const Color(0x1EFFFFFF),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: accent ? const Color(0x5538BDF8) : const Color(0x2EFFFFFF),
+            width: 0.75,
+          ),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: accent ? const Color(0xFF38BDF8) : const Color(0xFFF8FAFC),
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -406,103 +469,251 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
       return SizedBox(
         width: widget.width,
         height: widget.height,
-        child: Center(child: Text(_passbackHtml!, maxLines: 3)),
+        child: Center(child: Text(_passbackHtml!, maxLines: 3, overflow: TextOverflow.ellipsis)),
       );
     }
     final decision = _decision;
     if (decision == null) {
       return SizedBox(width: widget.width, height: widget.height);
     }
-    final imageUrl = decision['imageUrl'] as String?;
+    final rawStyle = decision['style'];
+    final tokens = AdsosStyleTokens.parse(rawStyle is Map<String, dynamic> ? rawStyle : null);
+    final imageUrl = (decision['imageUrl'] as String? ?? '').trim();
     final title = (decision['title'] as String? ?? '').trim();
+    final cta = (decision['cta'] as String? ?? '').trim();
     final comp = decision['compliance'] as Map<String, dynamic>?;
     final i18n = AdsosClient.complianceI18nLabels[widget.locale] ?? AdsosClient.complianceI18nLabels['en']!;
-    final adLabelText = (comp?['ad_label_text'] as String? ?? '').trim();
-    final showAdLabel = comp != null && ((comp['ad_label_required'] == true) || adLabelText.isNotEmpty);
+    final rawAdLabel = (comp?['ad_label_text'] as String? ?? '').trim();
+    final badgeLabel = rawAdLabel.isNotEmpty ? rawAdLabel : (i18n['adLabel'] ?? 'Ad');
     final showAi = comp != null && comp['ai_generated'] == true;
     final aiText = (comp?['ai_disclosure_text'] as String? ?? '').trim();
-    final showWhy = comp != null && comp['why_this_ad_required'] == true && ((comp['why_this_ad_url'] as String? ?? '').isNotEmpty);
+    final showWhy = comp != null &&
+        comp['why_this_ad_required'] == true &&
+        ((comp['why_this_ad_url'] as String? ?? '').isNotEmpty);
     final showDns = comp != null && comp['do_not_sell_link'] == true;
     final showClose = comp != null && comp['one_click_close_required'] == true;
 
     return SizedBox(
       width: widget.width,
       height: widget.height,
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              onTap: _handleTap,
-              child: imageUrl != null && imageUrl.isNotEmpty
-                  ? Image.network(imageUrl, fit: BoxFit.contain)
-                  : Center(child: Text(title.isNotEmpty ? title : 'Sponsored')),
-            ),
-          ),
-          if (comp != null)
-            Positioned(
-              top: 2,
-              right: 2,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xCC0F172A),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (showAdLabel)
-                      Text(
-                        adLabelText.isNotEmpty ? adLabelText : (i18n['adLabel'] ?? 'Sponsored'),
-                        style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 10),
-                      ),
-                    if (showAi) ...[
-                      const SizedBox(width: 6),
-                      Text(
-                        aiText.isNotEmpty ? aiText : (i18n['aiLabel'] ?? 'AI-generated'),
-                        style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 10),
-                      ),
-                    ],
-                    if (showWhy) ...[
-                      const SizedBox(width: 6),
-                      GestureDetector(
-                        onTap: _handleWhyThisAd,
-                        child: Text(
-                          i18n['whyThisAd'] ?? 'Why this ad',
-                          style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 10),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(math.min(tokens.cornerRadius, widget.height / 4)),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: _handleTap,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Color(tokens.bgColorArgb),
+                    border: Border.all(color: Color(tokens.borderColorArgb), width: 1),
+                    borderRadius: BorderRadius.circular(math.min(tokens.cornerRadius, widget.height / 4)),
+                  ),
+                  child: imageUrl.isNotEmpty
+                      ? Image.network(imageUrl, fit: BoxFit.cover)
+                      : Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  title.isNotEmpty ? title : 'Sponsored',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Color(tokens.textColorArgb),
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              if (cta.isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: Color(tokens.ctaBgColorArgb),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    cta,
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      color: Color(tokens.ctaTextColorArgb),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (comp != null) SizedBox(width: showClose ? 96 : 56),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                    if (showDns) ...[
-                      const SizedBox(width: 6),
-                      GestureDetector(
-                        onTap: _handleDoNotSell,
-                        child: Text(
-                          i18n['doNotSell'] ?? 'Do Not Sell My Info',
-                          style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 10),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      onTap: _handleReportMute,
-                      child: Text(
-                        i18n['reportOrMute'] ?? 'Report / Mute',
-                        style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 10),
-                      ),
-                    ),
-                    if (showClose) ...[
-                      const SizedBox(width: 6),
-                      GestureDetector(
-                        onTap: _handleClose,
-                        child: const Text('×', style: TextStyle(color: Color(0xFFFFFFFF), fontSize: 12)),
-                      ),
-                    ],
-                  ],
                 ),
               ),
             ),
-        ],
+            if (!_feedbackOpen && !_feedbackSubmitted)
+              Positioned(
+                top: 4,
+                right: showClose ? 46 : 4,
+                child: GestureDetector(
+                  key: const Key('adsos_banner_pill'),
+                  onTap: () => setState(() => _feedbackOpen = true),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Color(tokens.badgeBgColorArgb),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: const Color(0x2EFFFFFF), width: 0.75),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '$badgeLabel · ⓘ',
+                          style: TextStyle(
+                            color: Color(tokens.badgeTextColorArgb),
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (showAi) ...[
+                          const SizedBox(width: 4),
+                          Text(
+                            aiText.isNotEmpty ? aiText : (i18n['aiLabel'] ?? 'AI'),
+                            style: const TextStyle(
+                              color: Color(0xFFCBD5E1),
+                              fontSize: 9,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (showClose && !_feedbackOpen && !_feedbackSubmitted)
+              Positioned(
+                top: 2,
+                right: 2,
+                child: GestureDetector(
+                  key: const Key('adsos_banner_close'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _handleClose,
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Align(
+                      alignment: Alignment.topRight,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 2, right: 2),
+                        child: Container(
+                          width: 18,
+                          height: 18,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: const Color(0xBF0F172A),
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: const Color(0x33FFFFFF), width: 0.75),
+                          ),
+                          child: const Text(
+                            '×',
+                            style: TextStyle(
+                              color: Color(0xFFF8FAFC),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (_feedbackOpen || _feedbackSubmitted)
+              Positioned.fill(
+                child: Container(
+                  key: const Key('adsos_banner_feedback_overlay'),
+                  color: const Color(0xEB0F172A),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  child: _feedbackSubmitted
+                      ? const Center(
+                          child: Text(
+                            'Ad closed · Feedback received ✓',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Color(0xFFF8FAFC),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        )
+                      : Row(
+                          children: [
+                            Expanded(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _buildFeedbackChip(
+                                      'Mute ad',
+                                      () => _handleReportMute(reasonCode: 'not_interested', action: 'mute'),
+                                      key: const Key('adsos_banner_mute_btn'),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    _buildFeedbackChip(
+                                      i18n['reportOrMute'] ?? 'Report',
+                                      () => _handleReportMute(reasonCode: 'misleading', action: 'report'),
+                                      key: const Key('adsos_banner_report_btn'),
+                                    ),
+                                    if (showWhy) ...[
+                                      const SizedBox(width: 6),
+                                      _buildFeedbackChip(
+                                        i18n['whyThisAd'] ?? 'Why this ad',
+                                        _handleWhyThisAd,
+                                        accent: true,
+                                      ),
+                                    ],
+                                    if (showDns) ...[
+                                      const SizedBox(width: 6),
+                                      _buildFeedbackChip(
+                                        i18n['doNotSell'] ?? 'Do Not Sell',
+                                        _handleDoNotSell,
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            GestureDetector(
+                              key: const Key('adsos_banner_feedback_dismiss'),
+                              onTap: () => setState(() => _feedbackOpen = false),
+                              child: const SizedBox(
+                                width: 28,
+                                height: 28,
+                                child: Center(
+                                  child: Text(
+                                    '×',
+                                    style: TextStyle(
+                                      color: Color(0xFFCBD5E1),
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

@@ -249,3 +249,69 @@ test('React Native Wave 16 3A: dual-track click_id, two-phase view_anchor_sig, a
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
 });
+
+
+test('React Native commercial UI: resolveStyleTokens/Layout (L1/L2) and component contracts', async () => {
+  const { resolveStyleTokens, resolveStyleLayout, sanitizeStyleTokenValue, trackVastComplete } = await import('../src/index.ts');
+
+  assert.equal(sanitizeStyleTokenValue('url(javascript:alert(1))'), '');
+  assert.equal(sanitizeStyleTokenValue('#1d4ed8'), '#1d4ed8');
+
+  const dark = resolveStyleTokens({
+    tokens: { theme: 'dark', cta_bg: '#2563eb', border_radius: '16px', bg_color: 'expression(1)' },
+  });
+  assert.equal(dark.theme, 'dark');
+  assert.equal(dark.ctaBg, '#2563eb');
+  assert.equal(dark.bgColor, '#0f172a');
+  assert.equal(dark.borderRadiusNum, 16);
+
+  const layout = resolveStyleLayout({
+    layout: { direction: 'row', gap: '12px', align: 'center', blocks: ['sponsor', 'media', 'title', 'bad_block', 'cta'] },
+  });
+  assert.equal(layout.direction, 'row');
+  assert.equal(layout.gapNum, 12);
+  assert.equal(layout.align, 'center');
+  assert.deepEqual(layout.blocks, ['sponsor', 'media', 'title', 'cta']);
+
+  // Verify vast_complete wire event
+  let postedBody: Record<string, unknown> | null = null;
+  const mockFetch = (async (_u: string | URL | Request, init?: RequestInit) => {
+    postedBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  }) as typeof fetch;
+  const vastStatus = await trackVastComplete(
+    { endpoint: 'https://ads.example', fetchImpl: mockFetch },
+    {
+      requestId: 'r_rn_rew', auctionId: 'a', campaignId: 'c', creativeId: 'cr',
+      billingModel: 'CPM', format: 'rewarded', width: 320, height: 480, kind: 'video',
+      trackers: {
+        impression: 'https://ads.example/v1/imp?rid=r_rn_rew&exp=9&sig=s',
+        viewability: 'https://ads.example/v1/view?rid=r_rn_rew&exp=9&sig=s',
+        click: 'https://ads.example/v1/click?rid=r_rn_rew&exp=9&sig=s',
+      },
+    },
+    10000,
+  );
+  assert.equal(vastStatus, 200);
+  assert.equal(((postedBody as any).events[0] as Record<string, unknown>).event_type, 'vast_complete');
+
+  // Verify commercial UI component contracts
+  const bannerSrc = fs.readFileSync(path.resolve(__dirname, '../src/banner.tsx'), 'utf8');
+  const nativeSrc = fs.readFileSync(path.resolve(__dirname, '../src/native-card.tsx'), 'utf8');
+  const interSrc = fs.readFileSync(path.resolve(__dirname, '../src/interstitial-modal.tsx'), 'utf8');
+  const rewSrc = fs.readFileSync(path.resolve(__dirname, '../src/rewarded-modal.tsx'), 'utf8');
+  const barrelSrc = fs.readFileSync(path.resolve(__dirname, '../src/components.tsx'), 'utf8');
+
+  assert.match(bannerSrc, /adsos-banner-corner-pill/);
+  assert.match(bannerSrc, /adsos-banner-feedback-card/);
+  assert.match(nativeSrc, /export function AdsosNativeCard/);
+  assert.match(nativeSrc, /resolveStyleLayout/);
+  assert.match(interSrc, /export function AdsosInterstitialModal/);
+  assert.match(interSrc, /width:\s*44,\s*\n\s*height:\s*44,\s*\n\s*borderRadius:\s*22/);
+  assert.match(rewSrc, /export function AdsosRewardedModal/);
+  assert.match(rewSrc, /Reward Unlocked ✓/);
+  assert.match(rewSrc, /adsos-rewarded-endcard/);
+  assert.match(barrelSrc, /AdsosNativeCard/);
+  assert.match(barrelSrc, /AdsosInterstitialModal/);
+  assert.match(barrelSrc, /AdsosRewardedModal/);
+});

@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:adsos_sdk/adsos.dart';
-import 'package:adsos_sdk/adsos_banner.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -244,5 +243,299 @@ void main() {
         }
       }, _DirectHttpOverrides());
     });
+  });
+
+  test('AdsosStyleTokens parses L1/L2 tokens and rejects CSS injection', () {
+    final tokens = AdsosStyleTokens.parse(<String, dynamic>{
+      'schema_version': 'adsos.ad-style/v1',
+      'style_id': 'flt_editorial',
+      'version': '1.1.0',
+      'level': 'L2',
+      'tokens': <String, dynamic>{
+        'dark_mode': true,
+        'bg_color': '#111',
+        'cta_bg': '#2563eb; background:url(javascript:alert(1))',
+        'accent_color': '#10b981',
+        'border_radius': '14px',
+        'padding': '16px',
+        'countdown_seconds': 6,
+      },
+      'layout': <String, dynamic>{
+        'direction': 'row',
+        'gap': '10px',
+        'blocks': <String>['title', 'media', 'evil_block', 'cta', 'title'],
+      },
+    });
+
+    expect(tokens.schemaVersion, 'adsos.ad-style/v1');
+    expect(tokens.level, 'L2');
+    expect(tokens.darkMode, isTrue);
+    expect(tokens.bgColor, '#111111');
+    expect(tokens.bgColorArgb, 0xFF111111);
+    expect(tokens.ctaBgColor, '#10B981');
+    expect(tokens.cornerRadius, 14.0);
+    expect(tokens.padding, 16.0);
+    expect(tokens.countdownSeconds, 6);
+    expect(tokens.layout.direction, 'row');
+    expect(tokens.layout.sanitizedBlockOrder(), const <String>['title', 'media', 'cta']);
+    expect(AdsosStyleTokens.sanitizeTokenValue('expression(alert(1))'), isNull);
+    expect(AdsosStyleTokens.sanitizeTokenValue('url(https://evil.example)'), isNull);
+  });
+
+  testWidgets('AdsosBanner commercial pill keeps 320x50 geometry, opens feedback overlay, and exposes 44x44 close', (WidgetTester tester) async {
+    final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:9'));
+    String? feedbackReason;
+    final preset = <String, dynamic>{
+      'requestId': 'flt_banner_ui',
+      'campaignId': 'cmp_ui',
+      'creativeId': 'cre_ui',
+      'title': 'Cloud Workspace Pro',
+      'cta': 'Try Free',
+      'landingUrl': 'https://advertiser.example/cloud',
+      'trackers': const <String, String>{
+        'impression': 'http://127.0.0.1:9/v1/imp?rid=flt_banner_ui&exp=1999999999&sig=s1',
+        'viewability': 'http://127.0.0.1:9/v1/view?rid=flt_banner_ui&exp=1999999999&sig=s2',
+        'click': 'http://127.0.0.1:9/v1/click?rid=flt_banner_ui&exp=1999999999&sig=s3',
+      },
+      'compliance': const <String, dynamic>{
+        'ad_label_required': true,
+        'ad_label_text': 'Ad',
+        'one_click_close_required': true,
+        'why_this_ad_required': true,
+        'why_this_ad_url': 'https://dsa.adsos.example/why',
+        'do_not_sell_link': true,
+      },
+    };
+
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: AdsosBanner(
+            client: client,
+            siteId: 's1',
+            zoneId: 'z1',
+            consent: client.consent('NONE'),
+            initialDecision: preset,
+            onReportFeedback: (_, String reason, __) => feedbackReason = reason,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(tester.getSize(find.byType(AdsosBanner)), const Size(320, 50));
+    expect(find.byKey(const Key('adsos_banner_pill')), findsOneWidget);
+    final closeSize = tester.getSize(find.byKey(const Key('adsos_banner_close')));
+    expect(closeSize.width, greaterThanOrEqualTo(44));
+    expect(closeSize.height, greaterThanOrEqualTo(44));
+
+    await tester.tap(find.byKey(const Key('adsos_banner_pill')));
+    await tester.pump();
+    expect(find.byKey(const Key('adsos_banner_feedback_overlay')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('adsos_banner_mute_btn')));
+    await tester.pump();
+    expect(feedbackReason, 'not_interested');
+    expect(find.text('Ad closed · Feedback received ✓'), findsOneWidget);
+  });
+
+  testWidgets('AdsosNativeAd renders narrow and wide layouts with L1/L2 tokens and zero overflow', (WidgetTester tester) async {
+    final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:9'));
+    Uri? opened;
+    final preset = <String, dynamic>{
+      'requestId': 'flt_native_ui',
+      'campaignId': 'cmp_nat',
+      'creativeId': 'cre_nat',
+      'sponsor': 'Aurora Audio',
+      'title': 'Studio Wireless Headphones',
+      'body': 'Adaptive noise cancellation with crisp spatial sound.',
+      'cta': 'Shop Now',
+      'landingUrl': 'https://advertiser.example/headphones',
+      'trackers': const <String, String>{
+        'impression': 'http://127.0.0.1:9/v1/imp?rid=flt_native_ui&exp=1999999999&sig=s1',
+        'viewability': 'http://127.0.0.1:9/v1/view?rid=flt_native_ui&exp=1999999999&sig=s2',
+        'click': 'http://127.0.0.1:9/v1/click?rid=flt_native_ui&exp=1999999999&sig=s3',
+      },
+      'compliance': const <String, dynamic>{
+        'ad_label_required': true,
+        'ad_label_text': 'Sponsored',
+        'one_click_close_required': true,
+      },
+      'style': const <String, dynamic>{
+        'schema_version': 'adsos.ad-style/v1',
+        'level': 'L2',
+        'tokens': <String, dynamic>{
+          'dark_mode': true,
+          'bg_color': '#0F172A',
+          'text_color': '#F8FAFC',
+          'cta_bg': '#2563EB',
+          'border_radius': '14px',
+        },
+      },
+    };
+
+    // Narrow (<480px) card
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(
+            width: 360,
+            child: AdsosNativeAd(
+              client: client,
+              siteId: 's1',
+              zoneId: 'z1',
+              consent: client.consent('NONE'),
+              initialDecision: preset,
+              onOpenLanding: (Uri u) => opened = u,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('adsos_native_narrow_col')), findsOneWidget);
+    expect(find.text('Studio Wireless Headphones'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('adsos_native_cta')));
+    await tester.pump();
+    expect(opened?.toString(), 'https://advertiser.example/headphones');
+
+    // Wide (>=480px) card
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(
+            width: 560,
+            child: AdsosNativeAd(
+              client: client,
+              siteId: 's1',
+              zoneId: 'z1',
+              consent: client.consent('NONE'),
+              initialDecision: preset,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('adsos_native_wide_row')), findsOneWidget);
+    final closeSize = tester.getSize(find.byKey(const Key('adsos_native_close')));
+    expect(closeSize.width, greaterThanOrEqualTo(44));
+    expect(closeSize.height, greaterThanOrEqualTo(44));
+  });
+
+  testWidgets('AdsosInterstitialAd locks close during countdown then unlocks 44x44 close and End-Card', (WidgetTester tester) async {
+    final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:9'));
+    var dismissed = 0;
+    final decision = <String, dynamic>{
+      'requestId': 'flt_inter_1',
+      'campaignId': 'cmp_inter',
+      'creativeId': 'cre_inter',
+      'sponsor': 'Nimbus Cloud',
+      'title': 'Launch Week Offer',
+      'body': 'Save 30% on team plans.',
+      'cta': 'Claim Offer',
+      'landingUrl': 'https://advertiser.example/inter',
+      'trackers': const <String, String>{
+        'impression': 'http://127.0.0.1:9/v1/imp?rid=flt_inter_1&exp=1999999999&sig=s1',
+        'viewability': 'http://127.0.0.1:9/v1/view?rid=flt_inter_1&exp=1999999999&sig=s2',
+        'click': 'http://127.0.0.1:9/v1/click?rid=flt_inter_1&exp=1999999999&sig=s3',
+      },
+    };
+
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Stack(
+          children: [
+            AdsosInterstitialAd(
+              client: client,
+              decision: decision,
+              countdownSeconds: 2,
+              onDismissed: () => dismissed += 1,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('2s'), findsOneWidget);
+    final closeSize = tester.getSize(find.byKey(const Key('adsos_interstitial_close')));
+    expect(closeSize.width, greaterThanOrEqualTo(44));
+    expect(closeSize.height, greaterThanOrEqualTo(44));
+
+    // Tap before countdown expires must NOT dismiss.
+    await tester.tap(find.byKey(const Key('adsos_interstitial_close')));
+    await tester.pump();
+    expect(dismissed, 0);
+
+    // Advance 2 seconds to unlock close and show End-Card.
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byKey(const Key('adsos_interstitial_endcard')), findsOneWidget);
+    expect(find.text('×'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('adsos_interstitial_close')));
+    await tester.pump();
+    expect(dismissed, 1);
+  });
+
+  testWidgets('AdsosRewardedAd transitions reward capsule, toggles mute, and fires reward exactly once', (WidgetTester tester) async {
+    final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:9'));
+    final earned = <AdsosRewardItem>[];
+    final decision = <String, dynamic>{
+      'requestId': 'flt_rew_1',
+      'campaignId': 'cmp_rew',
+      'creativeId': 'cre_rew',
+      'sponsor': 'Quest Studio',
+      'title': 'Epic Quest Rewards',
+      'body': 'Claim your bonus chest now.',
+      'cta': 'Install Game',
+      'landingUrl': 'https://advertiser.example/quest',
+      'trackers': const <String, String>{
+        'impression': 'http://127.0.0.1:9/v1/imp?rid=flt_rew_1&exp=1999999999&sig=s1',
+        'viewability': 'http://127.0.0.1:9/v1/view?rid=flt_rew_1&exp=1999999999&sig=s2',
+        'click': 'http://127.0.0.1:9/v1/click?rid=flt_rew_1&exp=1999999999&sig=s3',
+      },
+    };
+
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Stack(
+          children: [
+            AdsosRewardedAd(
+              client: client,
+              decision: decision,
+              durationSeconds: 2,
+              rewardItem: const AdsosRewardItem(type: 'gems', amount: 50),
+              onUserEarnedReward: earned.add,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Watch 2s for Reward'), findsOneWidget);
+    final muteSize = tester.getSize(find.byKey(const Key('adsos_rewarded_mute')));
+    final closeSize = tester.getSize(find.byKey(const Key('adsos_rewarded_close')));
+    expect(muteSize.width, greaterThanOrEqualTo(44));
+    expect(closeSize.width, greaterThanOrEqualTo(44));
+
+    await tester.tap(find.byKey(const Key('adsos_rewarded_mute')));
+    await tester.pump();
+    expect(find.text('Audio muted'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('Reward Unlocked ✓'), findsOneWidget);
+    expect(find.byKey(const Key('adsos_rewarded_endcard')), findsOneWidget);
+    expect(earned, const <AdsosRewardItem>[AdsosRewardItem(type: 'gems', amount: 50)]);
+
+    // Extra ticks must never duplicate reward callback.
+    await tester.pump(const Duration(seconds: 3));
+    expect(earned.length, 1);
   });
 }

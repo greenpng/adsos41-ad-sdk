@@ -290,6 +290,7 @@ async function requestAd(cfg, input) {
     geo: { country: input.country || 'CN' },
     consent: normalizeConsent(input.consent)
   };
+  if (input && input.presentation) body.presentation = String(input.presentation);
   if (brand) body.brand_id = brand;
   var resp = await reqFn({
     url: base + '/v1/ad/request',
@@ -486,11 +487,115 @@ async function releaseReservation(cfg, decision, reason) {
   });
 }
 
+var SAFE_STYLE_TOKEN_RE = /^[A-Za-z0-9#(),.% _:/'"-]{1,128}$/;
+
+function sanitizeStyleTokenValue(raw) {
+  var val = String(raw == null ? '' : raw).trim();
+  if (!val || val.length > 128) return '';
+  var low = val.toLowerCase();
+  if (
+    low.indexOf('url(') >= 0 ||
+    low.indexOf('javascript:') >= 0 ||
+    low.indexOf('vbscript:') >= 0 ||
+    low.indexOf('expression(') >= 0 ||
+    /[;{}<>\\]/.test(val) ||
+    !SAFE_STYLE_TOKEN_RE.test(val)
+  ) {
+    return '';
+  }
+  return val;
+}
+
+function resolveStyleTokens(style, opts) {
+  var raw = style && typeof style === 'object'
+    ? (style.tokens && typeof style.tokens === 'object' ? style.tokens : style)
+    : {};
+  var clean = {};
+  var keys = Object.keys(raw);
+  for (var i = 0; i < keys.length; i++) {
+    var nk = String(keys[i] || '').toLowerCase().trim();
+    if (!nk || nk === 'layout' || nk === 'tokens') continue;
+    var nv = sanitizeStyleTokenValue(raw[keys[i]]);
+    if (nv) clean[nk] = nv;
+  }
+  var theme = String((opts && opts.theme) || clean.theme || clean.mode || 'light').toLowerCase() === 'dark' ? 'dark' : 'light';
+  var isDark = theme === 'dark';
+  return {
+    theme: theme,
+    bgColor: clean.bg_color || clean.bg || clean.background || (isDark ? '#0f172a' : '#ffffff'),
+    surfaceColor: clean.surface_color || clean.card_bg || (isDark ? '#1e293b' : '#ffffff'),
+    textColor: clean.text_color || clean.text || clean.color || (isDark ? '#f8fafc' : '#0f172a'),
+    mutedColor: clean.muted_color || clean.muted || (isDark ? '#cbd5e1' : '#475569'),
+    borderColor: clean.border_color || clean.border || (isDark ? '#334155' : '#e2e8f0'),
+    borderRadius: clean.border_radius || clean.radius || '12px',
+    ctaBg: clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8'),
+    ctaText: clean.cta_text || clean.cta_color || clean.ctatext || '#ffffff',
+    badgeBg: clean.badge_bg || 'rgba(15, 23, 42, 0.82)',
+    badgeText: clean.badge_text || clean.badge_color || '#f8fafc',
+    rewardBg: clean.reward_bg || '#fbbf24',
+    rewardText: clean.reward_text || '#0f172a'
+  };
+}
+
+function buildStyleVarString(style, opts) {
+  var t = resolveStyleTokens(style, opts);
+  return [
+    '--adsos-bg:' + t.bgColor,
+    '--adsos-surface:' + t.surfaceColor,
+    '--adsos-text:' + t.textColor,
+    '--adsos-muted:' + t.mutedColor,
+    '--adsos-border:' + t.borderColor,
+    '--adsos-radius:' + t.borderRadius,
+    '--adsos-cta-bg:' + t.ctaBg,
+    '--adsos-cta-text:' + t.ctaText,
+    '--adsos-badge-bg:' + t.badgeBg,
+    '--adsos-badge-text:' + t.badgeText,
+    '--adsos-reward-bg:' + t.rewardBg,
+    '--adsos-reward-text:' + t.rewardText
+  ].join(';') + ';';
+}
+
+function resolvePresentation(decision, explicit) {
+  var raw = String(explicit || (decision && (decision.presentation || decision.format)) || 'banner').toLowerCase().trim();
+  if (raw.indexOf('reward') >= 0) return 'rewarded';
+  if (raw.indexOf('interstitial') >= 0 || raw.indexOf('modal') >= 0 || raw.indexOf('splash') >= 0) return 'interstitial';
+  if (raw.indexOf('native') >= 0 || raw.indexOf('feed') >= 0 || raw.indexOf('card') >= 0) return 'native';
+  return 'banner';
+}
+
+async function trackVastComplete(cfg, decision, completionPctBps) {
+  if (!decision || decision.passback) return { status: 204, body: null };
+  var reqFn = cfg.request || myTransport;
+  var url = (decision.trackers && (decision.trackers.complete || decision.trackers.progress || decision.trackers.viewability || decision.trackers.impression)) || '';
+  var proof = parseProof(url);
+  return reqFn({
+    url: resolveEventsBatchUrl(cfg),
+    method: 'POST',
+    headers: buildHeaders(cfg),
+    body: {
+      events: [{
+        request_id: proof.rid,
+        event_type: 'vast_complete',
+        exp: proof.exp,
+        sig: proof.sig,
+        publisher_type: 'mini_app',
+        completion_pct_bps: typeof completionPctBps === 'number' ? completionPctBps : 10000,
+        visible_ratio_bps: 10000,
+        page_visible: true
+      }]
+    }
+  });
+}
+
 module.exports = {
   license: 'MIT',
   platform: 'alipay',
   COMPLIANCE_I18N_LABELS: COMPLIANCE_I18N_LABELS,
   sanitizePassbackHtml: sanitizePassbackHtml,
+  sanitizeStyleTokenValue: sanitizeStyleTokenValue,
+  resolveStyleTokens: resolveStyleTokens,
+  buildStyleVarString: buildStyleVarString,
+  resolvePresentation: resolvePresentation,
   normalizeConsent: normalizeConsent,
   parseProof: parseProof,
   getViewAnchor: getViewAnchor,
@@ -501,6 +606,7 @@ module.exports = {
   fetchSdkConfig: fetchSdkConfig,
   requestAd: requestAd,
   trackEvent: trackEvent,
+  trackVastComplete: trackVastComplete,
   reportAd: reportAd,
   reportAdFeedback: reportAd,
   submitCmpReceipt: submitCmpReceipt,

@@ -2,8 +2,10 @@
 <div class="adsos4-shopify-zone"
   data-adsos-zone="{{ block.settings.zone_id | default: block.settings.default_zone_id | escape }}"
   data-adsos-format="{{ block.settings.format | default: 'banner' | escape }}"
+  data-adsos-presentation="{{ block.settings.format | default: 'banner' | escape }}"
   data-site="{{ block.settings.site_id | escape }}"
-  data-brand="{{ block.settings.brand_id | escape }}"></div>
+  data-brand="{{ block.settings.brand_id | escape }}"
+  style="position:relative;max-width:100%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;"></div>
 <script>
 window.__ADSOS4_SHOPIFY_CONFIG__ = {
   endpoint: {{ block.settings.display_origin | json }},
@@ -53,6 +55,8 @@ window.__ADSOS4_SHOPIFY_CONFIG__ = {
         {"value": "interstitial_countdown", "label": "Interstitial Countdown"},
         {"value": "rewarded_card", "label": "Rewarded Card"},
         {"value": "native_widget", "label": "Native Widget"},
+        {"value": "dpa", "label": "DPA Product Carousel"},
+        {"value": "in_page_push", "label": "In-Page Push"},
         {"value": "out_stream", "label": "Out-Stream Video"},
         {"value": "slider", "label": "Slider"}
       ]

@@ -118,7 +118,11 @@ function adsos4ZoneHelper(options) {
   const width = Number(hash.width || 300) || 300;
   const height = Number(hash.height || 250) || 250;
   const brandAttr = brandId ? ` data-adsos-brand="${escapeAttr(brandId)}"` : '';
-  return `<div class="adsos4-zone" data-adsos-zone="${escapeAttr(zoneId)}" data-adsos-site="${escapeAttr(siteId)}" data-adsos-format="${escapeAttr(format)}"${brandAttr} style="width:${width}px;min-height:${height}px;aspect-ratio:${width}/${height};"></div>`;
+  const isFluid = ['native', 'native_widget', 'native_feed', 'native_content', 'dpa', 'carousel', 'out_stream'].includes(format.toLowerCase());
+  const styleStr = isFluid
+    ? 'position:relative;width:100%;max-width:100%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
+    : `position:relative;width:${width}px;height:${height}px;max-width:100%;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;`;
+  return `<div class="adsos4-zone" data-adsos-zone="${escapeAttr(zoneId)}" data-adsos-site="${escapeAttr(siteId)}" data-adsos-format="${escapeAttr(format)}" data-adsos-presentation="${escapeAttr(format)}"${brandAttr} style="${styleStr}"></div>`;
 }
 
 function signProxyRequest(secret, ts, siteId, forwardedFor, forwardedUa, method, requestUri) {

@@ -1,27 +1,36 @@
 // AdsOS 4.0 Wave 8 Cocos Adapter delegating single-source to ../../cocos-creator/src/* — MIT License
 import {
   AdsosClient,
+  buildCircularProgressRingSvg,
   COMPLIANCE_I18N_LABELS,
   computeRectVisibilityBps,
   parseTrackerProof,
   resolveEventsBatchUrl,
   resolveSafeLanding,
+  resolveStyleTokens,
   sanitizePassbackHtml,
+  sanitizeStyleTokenValue,
 } from '../../cocos-creator/src/AdsosClient.ts';
 import type { SdkConfigResponse } from '../../cocos-creator/src/AdsosClient.ts';
-import { AdsosBannerView } from '../../cocos-creator/src/AdsosBannerView.ts';
+import { AdsosBannerView, renderCocosBannerHtml } from '../../cocos-creator/src/AdsosBannerView.ts';
+import { AdsosInterstitialAd } from '../../cocos-creator/src/AdsosInterstitialAd.ts';
 import { AdsosRewardedAd } from '../../cocos-creator/src/AdsosRewardedAd.ts';
 
 export {
   AdsosClient,
   AdsosBannerView,
+  AdsosInterstitialAd,
   AdsosRewardedAd,
+  buildCircularProgressRingSvg,
+  renderCocosBannerHtml,
   COMPLIANCE_I18N_LABELS,
   computeRectVisibilityBps,
   parseTrackerProof,
   resolveEventsBatchUrl,
   resolveSafeLanding,
+  resolveStyleTokens,
   sanitizePassbackHtml,
+  sanitizeStyleTokenValue,
 };
 
 export interface CocosAdRequest {
@@ -72,6 +81,27 @@ export class AdsosCocosAdapter {
       publisherId: req.publisherId || '',
       userKey: req.userKey || '',
       presentation: 'rewarded',
+      device: { type: 'mobile', os: 'cocos' },
+      consent: (req.consent as any) || { region: 'NONE', withdrawn: false, denied: false },
+    });
+    if (res.passback) {
+      return {
+        status: 200,
+        body: { ok: true, fill: false, passback: true, passback_html: res.passbackHtml, decision: res.decision },
+      };
+    }
+    if (!res.filled) return { status: 204, body: null };
+    return { status: 200, body: { ok: true, decision: res.decision, endpoint: AD_REQUEST_PATH } };
+  }
+
+  async requestInterstitialAd(req: CocosAdRequest): Promise<{ status: number; body: any }> {
+    const res = await this.client.requestAd({
+      brandId: req.brandId,
+      siteId: req.siteId,
+      zoneId: req.zoneId,
+      publisherId: req.publisherId || '',
+      userKey: req.userKey || '',
+      presentation: 'interstitial',
       device: { type: 'mobile', os: 'cocos' },
       consent: (req.consent as any) || { region: 'NONE', withdrawn: false, denied: false },
     });

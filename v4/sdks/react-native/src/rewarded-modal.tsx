@@ -1,0 +1,374 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Image, Linking, Modal, Pressable, Text, View } from 'react-native';
+import {
+  AdsosRnConfig,
+  COMPLIANCE_I18N_LABELS,
+  Decision,
+  reportAdFeedback,
+  resolveDualTrackClick,
+  resolveSafeLanding,
+  resolveStyleTokens,
+  trackClick,
+  trackImpression,
+  trackVastComplete,
+} from './index';
+
+export interface RewardGrantPayload {
+  amount: number;
+  label: string;
+}
+
+export interface AdsosRewardedModalProps {
+  visible: boolean;
+  decision: Decision | null;
+  config?: AdsosRnConfig;
+  locale?: string;
+  durationSec?: number;
+  rewardAmount?: number;
+  rewardLabel?: string;
+  inline?: boolean;
+  initialCompleted?: boolean;
+  onUserEarnedReward?: (decision: Decision, reward: RewardGrantPayload) => void;
+  onClose?: (completed: boolean) => void;
+  onOpenLanding?: (url: string) => void;
+  onReportFeedback?: (decision: Decision, reasonCode: string, action: string) => void;
+}
+
+/**
+ * AdsOS 4.1 React Native commercial rewarded ad modal (RN + RN-Web compatible).
+ * Features frosted dark backdrop, golden reward countdown capsule -> "Reward Unlocked ✓",
+ * 44x44 circular close button, post-view End-Card, and onUserEarnedReward callback.
+ */
+export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
+  const {
+    visible,
+    decision,
+    config,
+    locale = 'en',
+    durationSec = 15,
+    rewardAmount = 100,
+    rewardLabel = 'Coins',
+    inline = false,
+    initialCompleted = false,
+    onUserEarnedReward,
+    onClose,
+    onOpenLanding,
+    onReportFeedback,
+  } = props;
+
+  const totalSec = Math.max(1, Math.floor(decision?.durationSec ?? durationSec));
+  const [remaining, setRemaining] = useState(initialCompleted ? 0 : totalSec);
+  const [unlocked, setUnlocked] = useState(initialCompleted);
+  const [showFeedback, setShowFeedback] = useState(false);
+  const rewardSentRef = useRef(false);
+
+  const grantReward = (current: Decision) => {
+    if (rewardSentRef.current) return;
+    rewardSentRef.current = true;
+    setUnlocked(true);
+    setRemaining(0);
+    if (config) {
+      void trackVastComplete(config, current, 10000);
+    }
+    onUserEarnedReward?.(current, {
+      amount: current.rewardAmount ?? rewardAmount,
+      label: current.rewardLabel ?? rewardLabel,
+    });
+  };
+
+  useEffect(() => {
+    if (!visible || !decision) return;
+    rewardSentRef.current = false;
+    setShowFeedback(false);
+    if (config) {
+      void trackImpression(config, decision, true);
+    }
+    if (initialCompleted) {
+      grantReward(decision);
+      return;
+    }
+    const sec = Math.max(1, Math.floor(decision.durationSec ?? durationSec));
+    setRemaining(sec);
+    setUnlocked(false);
+    const id = setInterval(() => {
+      setRemaining((prev) => {
+        if (prev <= 1) {
+          clearInterval(id);
+          grantReward(decision);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [visible, decision?.requestId, durationSec, initialCompleted, config]);
+
+  if (!visible || !decision) return null;
+
+  const tokens = resolveStyleTokens(decision.style);
+  const i18n = COMPLIANCE_I18N_LABELS[locale] || COMPLIANCE_I18N_LABELS.en;
+  const isZh = locale.startsWith('zh');
+  const adBadgeText = decision.compliance?.ad_label_text || i18n.adLabel;
+  const sponsorName = decision.sponsorName || decision.brandName || i18n.adLabel;
+  const initials = sponsorName.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
+  const ctaText = decision.cta || (isZh ? '立即领取' : 'Install & Claim');
+  const capsuleText = unlocked
+    ? (isZh ? '已解锁奖励 ✓' : 'Reward Unlocked ✓')
+    : (isZh ? `观看 ${remaining}s 解锁奖励` : `Reward in ${remaining}s`);
+
+  const handleCtaPress = () => {
+    const clickPlan = resolveDualTrackClick(decision);
+    if (config && (!clickPlan || clickPlan.shouldPostAsyncClick)) {
+      void trackClick(config, decision, { visibleRatioBps: 10000, pageVisible: true });
+    }
+    const target = clickPlan ? clickPlan.url : resolveSafeLanding(decision);
+    if (!target) return;
+    if (onOpenLanding) onOpenLanding(target);
+    else void Linking.openURL(target);
+  };
+
+  const handleClosePress = () => {
+    if (!unlocked) return;
+    onClose?.(unlocked);
+  };
+
+  const handleReport = (reasonCode: 'misleading' | 'repetitive', action: 'report' | 'mute') => {
+    setShowFeedback(false);
+    if (config) {
+      void reportAdFeedback(config, { decision, reasonCode, action });
+    }
+    onReportFeedback?.(decision, reasonCode, action);
+    onClose?.(unlocked);
+  };
+
+  const content = (
+    <View
+      testID="adsos-rewarded-backdrop"
+      style={{
+        flex: 1,
+        width: '100%',
+        height: '100%',
+        backgroundColor: 'rgba(2, 6, 23, 0.86)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 20,
+      }}
+    >
+      <View
+        testID="adsos-rewarded-card"
+        style={{
+          position: 'relative',
+          width: '100%',
+          maxWidth: 360,
+          borderRadius: Math.max(14, tokens.borderRadiusNum),
+          backgroundColor: tokens.surfaceColor,
+          borderColor: tokens.borderColor,
+          borderWidth: 1,
+          overflow: 'hidden',
+        }}
+      >
+        {/* Top bar: Golden reward capsule + AdChoices pill + 44x44 circular close */}
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            backgroundColor: '#0f172a',
+            gap: 8,
+          }}
+        >
+          <View
+            testID="adsos-rewarded-capsule"
+            style={{
+              backgroundColor: tokens.rewardBg,
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              borderRadius: 999,
+            }}
+          >
+            <Text style={{ color: tokens.rewardText, fontSize: 12, fontWeight: '800' }}>{capsuleText}</Text>
+          </View>
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Pressable
+              onPress={() => setShowFeedback((v) => !v)}
+              style={{
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 999,
+                backgroundColor: tokens.badgeBg,
+              }}
+            >
+              <Text style={{ color: tokens.badgeText, fontSize: 10, fontWeight: '600' }}>{`${adBadgeText} · ⓘ`}</Text>
+            </Pressable>
+            {unlocked ? (
+              <Pressable
+                onPress={handleClosePress}
+                testID="adsos-rewarded-close"
+                accessibilityRole="button"
+                accessibilityLabel="Close rewarded ad"
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 22,
+                  backgroundColor: 'rgba(30, 41, 59, 0.95)',
+                  borderWidth: 1.5,
+                  borderColor: 'rgba(255, 255, 255, 0.35)',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ color: '#ffffff', fontSize: 22, fontWeight: '700', lineHeight: 24 }}>×</Text>
+              </Pressable>
+            ) : (
+              <View
+                testID="adsos-rewarded-countdown"
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 22,
+                  backgroundColor: 'rgba(30, 41, 59, 0.95)',
+                  borderWidth: 2,
+                  borderColor: tokens.rewardBg,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ color: '#f8fafc', fontSize: 12, fontWeight: '800' }}>{`${remaining}s`}</Text>
+              </View>
+            )}
+          </View>
+        </View>
+
+        {/* Post-view End-Card once unlocked, or active creative stage while watching */}
+        {unlocked ? (
+          <View
+            testID="adsos-rewarded-endcard"
+            style={{
+              padding: 24,
+              alignItems: 'center',
+              gap: 12,
+              backgroundColor: tokens.surfaceColor,
+            }}
+          >
+            {decision.iconUrl || decision.imageUrl ? (
+              <Image
+                source={{ uri: decision.iconUrl || decision.imageUrl }}
+                style={{ width: 72, height: 72, borderRadius: 18 }}
+                resizeMode="cover"
+              />
+            ) : (
+              <View
+                style={{
+                  width: 72,
+                  height: 72,
+                  borderRadius: 18,
+                  backgroundColor: tokens.ctaBg,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <Text style={{ color: tokens.ctaText, fontSize: 24, fontWeight: '800' }}>{initials}</Text>
+              </View>
+            )}
+            <Text style={{ color: tokens.textColor, fontSize: 18, fontWeight: '800', textAlign: 'center' }}>
+              {decision.title || sponsorName}
+            </Text>
+            <Text style={{ color: tokens.mutedColor, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>
+              {decision.body || sponsorName}
+            </Text>
+            <Pressable
+              onPress={handleCtaPress}
+              testID="adsos-rewarded-cta"
+              style={{
+                width: '100%',
+                backgroundColor: tokens.ctaBg,
+                paddingVertical: 12,
+                paddingHorizontal: 18,
+                borderRadius: 999,
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginTop: 4,
+              }}
+            >
+              <Text style={{ color: tokens.ctaText, fontSize: 14, fontWeight: '700' }}>{ctaText}</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View>
+            <View style={{ width: '100%', height: 210, backgroundColor: '#020617', justifyContent: 'center', alignItems: 'center' }}>
+              {decision.imageUrl ? (
+                <Image source={{ uri: decision.imageUrl }} style={{ width: '100%', height: 210 }} resizeMode="cover" />
+              ) : (
+                <Text style={{ color: '#f8fafc', fontSize: 16, fontWeight: '700', paddingHorizontal: 16, textAlign: 'center' }}>
+                  {decision.title || sponsorName}
+                </Text>
+              )}
+            </View>
+            <View style={{ padding: 14, gap: 10 }}>
+              <Text style={{ color: tokens.textColor, fontSize: 15, fontWeight: '700' }}>
+                {decision.title || sponsorName}
+              </Text>
+              <Pressable
+                onPress={handleCtaPress}
+                style={{
+                  width: '100%',
+                  backgroundColor: tokens.ctaBg,
+                  paddingVertical: 10,
+                  borderRadius: 999,
+                  alignItems: 'center',
+                }}
+              >
+                <Text style={{ color: tokens.ctaText, fontSize: 13, fontWeight: '700' }}>{ctaText}</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        {showFeedback && (
+          <View
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 30,
+              backgroundColor: 'rgba(15, 23, 42, 0.90)',
+              justifyContent: 'center',
+              alignItems: 'center',
+              padding: 16,
+            }}
+          >
+            <View style={{ width: '100%', backgroundColor: '#ffffff', borderRadius: 12, padding: 14, gap: 10 }}>
+              <Text style={{ color: '#0f172a', fontSize: 13, fontWeight: '700' }}>{`${adBadgeText} · ${i18n.reportOrMute}`}</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                <Pressable onPress={() => handleReport('misleading', 'report')} style={{ backgroundColor: '#f1f5f9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                  <Text style={{ color: '#0f172a', fontSize: 12, fontWeight: '600' }}>{i18n.reportOrMute}</Text>
+                </Pressable>
+                <Pressable onPress={() => handleReport('repetitive', 'mute')} style={{ backgroundColor: '#f1f5f9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                  <Text style={{ color: '#0f172a', fontSize: 12, fontWeight: '600' }}>{i18n.closeAd}</Text>
+                </Pressable>
+                <Pressable onPress={() => setShowFeedback(false)} style={{ backgroundColor: tokens.ctaBg, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                  <Text style={{ color: tokens.ctaText, fontSize: 12, fontWeight: '700' }}>✕</Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        )}
+      </View>
+    </View>
+  );
+
+  if (inline || typeof Modal === 'undefined') {
+    return content;
+  }
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={handleClosePress}>
+      {content}
+    </Modal>
+  );
+}

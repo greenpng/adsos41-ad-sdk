@@ -199,3 +199,75 @@ test('WeChat Mini-Program P2-6 two-brand eventsOrigin and sdkConfig routing with
     'https://events-cfg.example.com/v1/events/batch',
   ]);
 });
+
+
+test('WeChat Mini-Program commercial UI: in-frame corner pill, 4 presentations, L1 style tokens, and rewarded end-card', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const wxml = fs.readFileSync(path.resolve(__dirname, '../components/adsos-ad/adsos-ad.wxml'), 'utf8');
+  const wxss = fs.readFileSync(path.resolve(__dirname, '../components/adsos-ad/adsos-ad.wxss'), 'utf8');
+  assert.ok(!wxml.includes('adsos-mp-bar'), 'external .adsos-mp-bar strip must be removed');
+  assert.ok(!wxss.includes('.adsos-mp-bar'), 'external .adsos-mp-bar CSS must be removed');
+  assert.match(wxml, /adsos-mp-corner-pill/);
+  assert.match(wxml, /presentationMode === 'banner'/);
+  assert.match(wxml, /presentationMode === 'native'/);
+  assert.match(wxml, /presentationMode === 'interstitial'/);
+  assert.match(wxml, /presentationMode === 'rewarded'/);
+  assert.match(wxml, /adsos-mp-endcard/);
+  assert.match(wxss, /position:\s*absolute;/);
+  assert.match(wxss, /width:\s*44px;\s*\n\s*height:\s*44px;/);
+  assert.match(wxss, /var\(--adsos-cta-bg/);
+
+  const tokens = wxSdk.resolveStyleTokens({ tokens: { theme: 'dark', cta_bg: '#1e40af', bg_color: 'url(javascript:alert(1))' } });
+  assert.equal(tokens.theme, 'dark');
+  assert.equal(tokens.ctaBg, '#1e40af');
+  assert.equal(tokens.bgColor, '#0f172a');
+  const cssVars = wxSdk.buildStyleVarString({ tokens: { cta_bg: '#1e40af' } });
+  assert.match(cssVars, /--adsos-cta-bg:#1e40af;/);
+
+  assert.equal(wxSdk.resolvePresentation({ format: 'banner' }), 'banner');
+  assert.equal(wxSdk.resolvePresentation({ format: 'native_feed' }), 'native');
+  assert.equal(wxSdk.resolvePresentation({ presentation: 'interstitial' }), 'interstitial');
+  assert.equal(wxSdk.resolvePresentation({ presentation: 'rewarded_video' }), 'rewarded');
+
+  // Exercise Component() rewarded countdown -> unlock -> end-card lifecycle
+  let capturedDef = null;
+  const prevComp = globalThis.Component;
+  globalThis.Component = (def) => { capturedDef = def; };
+  try {
+    const compPath = require.resolve('../components/adsos-ad/adsos-ad.js');
+    delete require.cache[compPath];
+    require(compPath);
+  } finally {
+    if (prevComp === undefined) delete globalThis.Component;
+    else globalThis.Component = prevComp;
+  }
+  assert.ok(capturedDef);
+  const events = [];
+  const inst = {
+    data: Object.assign({}, capturedDef.data, { endpoint: '', zoneId: 'z1', locale: 'zh-CN', countdownSec: 2 }),
+    setData(patch) { Object.assign(this.data, patch); },
+    triggerEvent(name, detail) { events.push({ name, detail }); },
+  };
+  Object.keys(capturedDef.methods).forEach((k) => { inst[k] = capturedDef.methods[k].bind(inst); });
+  inst.applyDecision({
+    requestId: 'r_rew_wx',
+    presentation: 'rewarded',
+    title: '限时福利',
+    cta: '立即领取',
+    style: { tokens: { cta_bg: '#1d4ed8' } },
+    trackers: { impression: 'https://a.test/i?rid=r_rew_wx&exp=9&sig=s', viewability: '', click: '' }
+  });
+  assert.equal(inst.data.presentationMode, 'rewarded');
+  assert.equal(inst.data.canCloseModal, false);
+  inst.onClose();
+  assert.equal(inst.data.visible, true, 'must not close before countdown completes');
+  inst.tickCountdown();
+  assert.equal(inst.data.rewardUnlocked, false);
+  inst.tickCountdown();
+  assert.equal(inst.data.rewardUnlocked, true);
+  assert.equal(inst.data.showEndCard, true);
+  assert.equal(inst.data.canCloseModal, true);
+  assert.ok(events.some((e) => e.name === 'reward' && e.detail.rewardUnlocked === true));
+  inst.cleanupObservers();
+});

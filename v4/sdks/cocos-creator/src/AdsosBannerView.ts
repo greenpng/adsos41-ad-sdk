@@ -1,10 +1,12 @@
-// AdsOS 4.0 Cocos Creator Banner View — MIT License
+// AdsOS 4.1 Cocos Creator Banner View — MIT License
 import type { AdsosClient, AdRequestInput, Decision } from './AdsosClient.ts';
 import {
   COMPLIANCE_I18N_LABELS,
   computeRectVisibilityBps,
+  escapeHtml,
   resolveDualTrackClick,
   resolveSafeLanding,
+  resolveStyleTokens,
   sanitizePassbackHtml,
 } from './AdsosClient.ts';
 
@@ -12,6 +14,8 @@ export interface CocosBannerCallbacks {
   parentNode?: any;
   domContainer?: any;
   locale?: string;
+  width?: number;
+  height?: number;
   requireViewportPixelForImpression?: boolean;
   onRendered?: (decision: Decision) => void;
   onPassback?: (passbackHtml: string) => void;
@@ -20,6 +24,42 @@ export interface CocosBannerCallbacks {
   onDoNotSell?: (decision: Decision) => void;
   onReportFeedback?: (decision: Decision, reasonCode: string, action: string) => void;
   onClose?: () => void;
+}
+
+export function renderCocosBannerHtml(
+  decision: Decision,
+  opts?: { width?: number; height?: number; locale?: string; showFeedback?: boolean },
+): string {
+  const loc = opts?.locale || 'en';
+  const base = COMPLIANCE_I18N_LABELS[loc] || COMPLIANCE_I18N_LABELS.en;
+  const tokens = resolveStyleTokens(decision.style, { theme: decision.style?.tokens?.theme === 'light' ? 'light' : 'dark' });
+  const width = Math.max(120, Math.floor(opts?.width || decision.width || 320));
+  const height = Math.max(40, Math.floor(opts?.height || decision.height || 50));
+  const adLabel = escapeHtml(decision.compliance?.ad_label_text || base.adLabel);
+  const title = escapeHtml(decision.title || decision.sponsorName || base.adLabel);
+  const closeBtn = decision.compliance?.one_click_close_required
+    ? '<button type="button" data-adsos-banner-close="1" aria-label="Close ad" style="border:0;background:transparent;color:#ffffff;font-size:13px;font-weight:700;cursor:pointer;padding:0 2px;line-height:1">×</button>'
+    : '';
+  const mediaHtml = decision.imageUrl
+    ? `<img data-adsos-banner-img="1" src="${escapeHtml(decision.imageUrl)}" alt="${title}" style="display:block;width:${width}px;height:${height}px;object-fit:cover;border:0" />`
+    : `<div style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;padding:0 12px;box-sizing:border-box;background:${escapeHtml(tokens.surfaceColor)};color:${escapeHtml(tokens.textColor)};font-size:13px;font-weight:700">${title}</div>`;
+  const feedbackHtml = opts?.showFeedback
+    ? `<div data-adsos-banner-feedback="1" style="position:absolute;inset:0;z-index:20;background:rgba(15,23,42,0.90);display:flex;align-items:center;justify-content:center;gap:6px;padding:4px 8px;box-sizing:border-box">` +
+        `<button type="button" data-adsos-fb-action="report" style="border:0;border-radius:6px;background:#ffffff;color:#0f172a;font-size:10px;font-weight:700;padding:4px 8px;cursor:pointer">${escapeHtml(base.reportOrMute)}</button>` +
+        `<button type="button" data-adsos-fb-action="close-menu" style="border:0;border-radius:6px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};font-size:10px;font-weight:700;padding:4px 8px;cursor:pointer">${escapeHtml(base.closeAd)}</button>` +
+      '</div>'
+    : '';
+
+  return (
+    `<div data-adsos-cocos-banner="1" style="position:relative;width:${width}px;height:${height}px;overflow:hidden;box-sizing:border-box;border-radius:8px;background:${escapeHtml(tokens.bgColor)};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">` +
+      mediaHtml +
+      `<div data-adsos-corner-pill="1" style="position:absolute;top:4px;right:4px;z-index:10;display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:${escapeHtml(tokens.badgeBg)};color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;line-height:1.4">` +
+        `<button type="button" data-adsos-adchoices="1" style="border:0;background:transparent;color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;padding:0;cursor:pointer">${adLabel} · ⓘ</button>` +
+        closeBtn +
+      '</div>' +
+      feedbackHtml +
+    '</div>'
+  );
 }
 
 export class AdsosBannerView {
@@ -70,6 +110,16 @@ export class AdsosBannerView {
 
     this.mountCreativeTree(this.decision);
     return this.decision;
+  }
+
+  renderHtml(opts?: { width?: number; height?: number; showFeedback?: boolean }): string {
+    if (!this.decision) return '';
+    return renderCocosBannerHtml(this.decision, {
+      width: opts?.width ?? this.callbacks.width,
+      height: opts?.height ?? this.callbacks.height,
+      locale: this.callbacks.locale || 'en',
+      showFeedback: opts?.showFeedback,
+    });
   }
 
   isRendered(): boolean {
@@ -264,6 +314,7 @@ export class AdsosBannerView {
 
   private mountCreativeTree(decision: Decision): void {
     const labels = this.complianceLabels(this.callbacks.locale || 'en');
+    const tokens = resolveStyleTokens(decision.style, { theme: decision.style?.tokens?.theme === 'light' ? 'light' : 'dark' });
     const ccObj = (globalThis as any).cc;
     if (ccObj && typeof ccObj.Node === 'function') {
       const root = new ccObj.Node('AdsosBannerRoot');
@@ -316,7 +367,7 @@ export class AdsosBannerView {
         root.addChild?.(child);
       };
 
-      addLabelBtn('AdBadge', labels.adLabel, () => {});
+      addLabelBtn('AdBadge', `${labels.adLabel} · ⓘ`, () => {});
       if (labels.whyThisAdUrl) {
         addLabelBtn('WhyThisAd', labels.whyThisAd, () => { this.handleWhyThisAd(); });
       }
@@ -332,15 +383,32 @@ export class AdsosBannerView {
       return;
     }
 
-    // HTML5 / Cocos Web Preview DOM fallback
+    // HTML5 / Cocos Web Preview DOM fallback (in-frame translucent corner pill, 0px height inflation)
     const doc = (globalThis as any).document;
     const container = this.callbacks.domContainer;
     if (doc && container && typeof doc.createElement === 'function') {
+      const width = Math.max(120, Math.floor(this.callbacks.width || decision.width || 320));
+      const height = Math.max(40, Math.floor(this.callbacks.height || decision.height || 50));
       const wrap = doc.createElement('div');
       wrap.setAttribute?.('data-adsos-cocos-banner', '1');
+      if (wrap.style) {
+        wrap.style.position = 'relative';
+        wrap.style.width = `${width}px`;
+        wrap.style.height = `${height}px`;
+        wrap.style.overflow = 'hidden';
+        wrap.style.boxSizing = 'border-box';
+        wrap.style.borderRadius = '8px';
+        wrap.style.background = tokens.bgColor;
+      }
       if (decision.imageUrl) {
         const img = doc.createElement('img');
         img.src = decision.imageUrl;
+        if (img.style) {
+          img.style.display = 'block';
+          img.style.width = `${width}px`;
+          img.style.height = `${height}px`;
+          img.style.objectFit = 'cover';
+        }
         img.addEventListener?.('load', () => { void this.confirmRendered(); });
         img.addEventListener?.('error', () => { void this.failRender('asset_load_error'); });
         img.addEventListener?.('click', () => { void this.handleClick(); });
@@ -349,25 +417,88 @@ export class AdsosBannerView {
         const frame = doc.createElement('iframe');
         frame.setAttribute?.('sandbox', 'allow-popups');
         frame.srcdoc = decision.html;
+        if (frame.style) {
+          frame.style.width = `${width}px`;
+          frame.style.height = `${height}px`;
+          frame.style.border = '0';
+          frame.style.display = 'block';
+        }
         frame.addEventListener?.('load', () => { void this.confirmRendered(); });
         wrap.appendChild?.(frame);
       }
-      const bar = doc.createElement('div');
-      const mkBtn = (txt: string, fn: () => void) => {
+
+      // In-frame translucent corner pill (0px height inflation)
+      const pill = doc.createElement('div');
+      pill.setAttribute?.('data-adsos-corner-pill', '1');
+      if (pill.style) {
+        pill.style.position = 'absolute';
+        pill.style.top = '4px';
+        pill.style.right = '4px';
+        pill.style.zIndex = '10';
+        pill.style.display = 'inline-flex';
+        pill.style.alignItems = 'center';
+        pill.style.gap = '4px';
+        pill.style.padding = '2px 7px';
+        pill.style.borderRadius = '999px';
+        pill.style.background = tokens.badgeBg;
+        pill.style.color = tokens.badgeText;
+        pill.style.fontSize = '10px';
+        pill.style.fontWeight = '600';
+      }
+
+      // In-slot feedback overlay (hidden until corner pill clicked)
+      const fbOverlay = doc.createElement('div');
+      fbOverlay.setAttribute?.('data-adsos-banner-feedback', '1');
+      if (fbOverlay.style) {
+        fbOverlay.style.position = 'absolute';
+        fbOverlay.style.inset = '0';
+        fbOverlay.style.zIndex = '20';
+        fbOverlay.style.display = 'none';
+        fbOverlay.style.alignItems = 'center';
+        fbOverlay.style.justifyContent = 'center';
+        fbOverlay.style.gap = '6px';
+        fbOverlay.style.background = 'rgba(15, 23, 42, 0.90)';
+      }
+
+      const mkBtn = (txt: string, fn: () => void, bg = '#ffffff', color = '#0f172a') => {
         const b = doc.createElement('button');
         b.textContent = txt;
+        if (b.style) {
+          b.style.border = '0';
+          b.style.borderRadius = '6px';
+          b.style.background = bg;
+          b.style.color = color;
+          b.style.fontSize = '10px';
+          b.style.fontWeight = '700';
+          b.style.padding = '3px 7px';
+          b.style.cursor = 'pointer';
+        }
         b.addEventListener?.('click', (ev?: any) => {
           ev?.stopPropagation?.();
           fn();
         });
-        bar.appendChild?.(b);
+        return b;
       };
-      mkBtn(labels.adLabel, () => {});
-      if (labels.whyThisAdUrl) mkBtn(labels.whyThisAd, () => { this.handleWhyThisAd(); });
-      if (labels.doNotSellLink) mkBtn(labels.doNotSell, () => { this.handleDoNotSell(); });
-      mkBtn(labels.reportOrMute, () => { void this.reportAd('misleading', 'report'); });
-      if (labels.oneClickCloseRequired) mkBtn('×', () => { void this.close(); });
-      wrap.appendChild?.(bar);
+
+      const adBtn = mkBtn(`${labels.adLabel} · ⓘ`, () => {
+        if (fbOverlay.style) {
+          fbOverlay.style.display = fbOverlay.style.display === 'none' ? 'flex' : 'none';
+        }
+      }, 'transparent', tokens.badgeText);
+      pill.appendChild?.(adBtn);
+      if (labels.oneClickCloseRequired) {
+        pill.appendChild?.(mkBtn('×', () => { void this.close(); }, 'transparent', '#ffffff'));
+      }
+
+      if (labels.whyThisAdUrl) fbOverlay.appendChild?.(mkBtn(labels.whyThisAd, () => { this.handleWhyThisAd(); }));
+      if (labels.doNotSellLink) fbOverlay.appendChild?.(mkBtn(labels.doNotSell, () => { this.handleDoNotSell(); }));
+      fbOverlay.appendChild?.(mkBtn(labels.reportOrMute, () => { void this.reportAd('misleading', 'report'); }));
+      fbOverlay.appendChild?.(mkBtn(labels.closeAd, () => {
+        if (fbOverlay.style) fbOverlay.style.display = 'none';
+      }, tokens.ctaBg, tokens.ctaText));
+
+      wrap.appendChild?.(pill);
+      wrap.appendChild?.(fbOverlay);
       container.appendChild?.(wrap);
       this.domRoot = wrap;
     }

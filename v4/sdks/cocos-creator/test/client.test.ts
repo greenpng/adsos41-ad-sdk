@@ -460,3 +460,115 @@ test('Cocos Creator LOG-01: coarsens all no-fill reasons to strict 5-value publi
     assert.equal(res.noFillReason, want);
   }
 });
+
+
+test('Cocos Creator commercial UI: AdsosBannerView corner pill, AdsosInterstitialAd countdown/close, AdsosRewardedAd SVG ring & End-Card, L1 tokens', async () => {
+  const { buildCircularProgressRingSvg, resolveStyleTokens, sanitizeStyleTokenValue } = await import('../src/AdsosClient.ts');
+  const { AdsosInterstitialAd } = await import('../src/AdsosInterstitialAd.ts');
+
+  assert.equal(sanitizeStyleTokenValue('url(javascript:alert(1))'), '');
+  const tokens = resolveStyleTokens({ tokens: { cta_bg: '#1d4ed8', bg_color: 'expression(1)', border_radius: '18px' } });
+  assert.equal(tokens.ctaBg, '#1d4ed8');
+  assert.equal(tokens.bgColor, '#0b1120');
+  assert.equal(tokens.borderRadius, '18px');
+
+  const ring5 = buildCircularProgressRingSvg(5, 5);
+  assert.match(ring5, /<svg width="44" height="44"/);
+  assert.match(ring5, />5s<\/text>/);
+  const ring0 = buildCircularProgressRingSvg(0, 5);
+  assert.match(ring0, />×<\/text>/);
+
+  const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      seen.push({ url: req.url || '', body });
+      if (req.url === '/v1/ad/request') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: body.requestId,
+            title: 'Dragon Arena Legends',
+            body: 'Join 2M players and claim your starter chest',
+            cta: 'Play Free',
+            sponsorName: 'NovaGames',
+            imageUrl: 'https://cdn.example/dragon.png',
+            iconUrl: 'https://cdn.example/dragon-icon.png',
+            countdownSec: 3,
+            durationSec: 4,
+            landingUrl: 'https://advertiser.example/dragon',
+            style: { tokens: { cta_bg: '#1d4ed8', border_radius: '16px' } },
+            compliance: { ad_label_required: true, ad_label_text: 'Ad', one_click_close_required: true },
+            trackers: {
+              impression: `https://ads.example/v1/imp?rid=${body.requestId}&exp=1999999999&sig=i`,
+              viewability: `https://ads.example/v1/view?rid=${body.requestId}&exp=1999999999&sig=v`,
+              click: `https://ads.example/v1/click?rid=${body.requestId}&exp=1999999999&sig=c`,
+            },
+          },
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const client = new AdsosClient({ endpoint: `http://127.0.0.1:${port}` });
+
+    // 1. Banner commercial renderHtml (in-frame translucent corner pill, 0px height inflation)
+    const banner = new AdsosBannerView(client, { width: 320, height: 50 });
+    await banner.load({ siteId: 's_b', zoneId: 'z_b', consent: { region: 'NONE' } });
+    const bannerHtml = banner.renderHtml();
+    assert.match(bannerHtml, /data-adsos-corner-pill="1"/);
+    assert.match(bannerHtml, /position:absolute;top:4px;right:4px/);
+    assert.match(bannerHtml, /width:320px;height:50px/);
+
+    // 2. Interstitial full lifecycle (countdown -> 44x44 close)
+    let closedCount = 0;
+    const inter = new AdsosInterstitialAd(client, { onClosed: () => { closedCount++; } });
+    await inter.load('s_int', 'z_int', 'US');
+    await inter.show();
+    assert.equal(inter.isShown(), true);
+    assert.equal(inter.isCloseEnabled(), false);
+    assert.equal(await inter.close(), false, 'must block close while countdown active');
+    const htmlBefore = inter.renderHtml();
+    assert.match(htmlBefore, /data-adsos-cocos-interstitial="1"/);
+    assert.match(htmlBefore, /<svg width="44" height="44"/);
+    assert.match(htmlBefore, />3s<\/text>/);
+
+    inter.tickCountdown(3000);
+    assert.equal(inter.isCloseEnabled(), true);
+    const htmlAfter = inter.renderHtml();
+    assert.match(htmlAfter, />×<\/text>/);
+    assert.equal(await inter.handleClick(), 'https://advertiser.example/dragon');
+    assert.equal(await inter.close(), true);
+    assert.equal(closedCount, 1);
+
+    // 3. Rewarded commercial UI (golden capsule + SVG circular progress ring + post-video End-Card)
+    let rewardedCount = 0;
+    const rewarded = new AdsosRewardedAd(client, { onRewardEarned: () => { rewardedCount++; } });
+    await rewarded.load('s_rew', 'z_rew', 'US');
+    await rewarded.show();
+    const rewBefore = rewarded.renderHtml();
+    assert.match(rewBefore, /data-adsos-reward-capsule="1"/);
+    assert.match(rewBefore, /Reward in 4s/);
+    assert.match(rewBefore, /<svg width="44" height="44"/);
+    assert.ok(!rewBefore.includes('data-adsos-rewarded-endcard="1"'));
+
+    await rewarded.tickCountdown(4000);
+    assert.equal(rewardedCount, 1);
+    const rewAfter = rewarded.renderHtml();
+    assert.match(rewAfter, /Reward Unlocked ✓/);
+    assert.match(rewAfter, /data-adsos-rewarded-endcard="1"/);
+    assert.match(rewAfter, /dragon-icon\.png/);
+    assert.match(rewAfter, /Play Free/);
+  } finally {
+    srv.close();
+  }
+});

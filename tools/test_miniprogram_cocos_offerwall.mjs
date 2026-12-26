@@ -5,6 +5,7 @@
  * Zero external npm dependencies; runs on Node 22+ across Linux/macOS/Windows.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -654,8 +655,159 @@ async function testCmpMidSessionRevocationE2E() {
   console.log('[PASS] DEEP-GAP-04 adsos-cmp.js mid-session consent revocation E2E (consent -> revoke -> personalized tracking blocked)');
 }
 
+async function testCommercialMultiSdkUiContracts(endpoint) {
+  // 1. Offerwall Commercial Task Hall UI (renderOfferwallHtml + mountOfferwall + light/dark L1 tokens + XSS)
+  const offerwall = require(path.join(sdksRoot, 'offerwall', 'index.js'));
+  assert.equal(typeof offerwall.renderOfferwallHtml, 'function', 'offerwall must export renderOfferwallHtml');
+  assert.equal(typeof offerwall.mountOfferwall, 'function', 'offerwall must export mountOfferwall');
+  assert.equal(typeof offerwall.resolveOfferwallStyleTokens, 'function', 'offerwall must export resolveOfferwallStyleTokens');
+  const owHtml = offerwall.renderOfferwallHtml(
+    [
+      {
+        id: 'ow_lane_e_1',
+        taskId: 't_lane_e_1',
+        brandName: 'NovaBank <script>bad()</script>',
+        title: 'Complete Quick Verification',
+        subtitle: 'Instant credit in 2 minutes',
+        rewardAmount: 500,
+        currency: 'Coins',
+        steps: ['Install', 'Verify'],
+        status: 'available',
+        landingUrl: 'https://advertiser.example/novabank',
+      },
+    ],
+    { balance: 1200, currency: 'Coins', theme: 'dark', style: { tokens: { cta_bg: '#2563eb' } } },
+  );
+  assert.match(owHtml, /data-adsos-offerwall="1"/);
+  assert.match(owHtml, /data-adsos-theme="dark"/);
+  assert.match(owHtml, /\+500 Coins/);
+  assert.ok(!owHtml.includes('<script>bad()</script>'), 'offerwall HTML must escape script tags');
+
+  const owCli = new offerwall.AdsosOfferwallClient(endpoint, 'br_ow_ui');
+  const fakeContainer = { innerHTML: '' };
+  const ctrl = offerwall.mountOfferwall(fakeContainer, owCli, {
+    siteId: 's_ow',
+    zoneId: 'z_ow',
+    publisherId: 'p_ow',
+    userId: 'u_ow_ui',
+    balance: 200,
+    currency: 'Coins',
+    autoLoad: false,
+  });
+  await ctrl.refresh();
+  assert.equal(ctrl.getState().offers.length, 1);
+  assert.match(fakeContainer.innerHTML, /data-adsos-offerwall="1"/);
+
+  // 2. Mini-Program WeChat / Alipay / Douyin: zero-clipping in-frame corner pill + 4 presentations + L1 tokens
+  const mpPlatforms = [
+    { name: 'wechat', tpl: 'adsos-ad.wxml', css: 'adsos-ad.wxss' },
+    { name: 'alipay', tpl: 'adsos-ad.axml', css: 'adsos-ad.acss' },
+    { name: 'douyin', tpl: 'adsos-ad.ttml', css: 'adsos-ad.ttss' },
+  ];
+  for (const mp of mpPlatforms) {
+    const compDir = path.join(sdksRoot, 'miniprogram', mp.name, 'components', 'adsos-ad');
+    const tplSrc = fs.readFileSync(path.join(compDir, mp.tpl), 'utf8');
+    const cssSrc = fs.readFileSync(path.join(compDir, mp.css), 'utf8');
+    assert.ok(!cssSrc.includes('.adsos-mp-bar'), `${mp.name} must remove external .adsos-mp-bar strip`);
+    assert.match(cssSrc, /position:\s*absolute/, `${mp.name} must position corner AdChoices pill absolutely`);
+    for (const pres of ['banner', 'native', 'interstitial', 'rewarded']) {
+      assert.ok(tplSrc.includes(pres), `${mp.name} ${mp.tpl} missing presentation ${pres}`);
+    }
+    const mod = require(path.join(sdksRoot, 'miniprogram', mp.name, 'index.js'));
+    assert.equal(typeof mod.resolveStyleTokens, 'function', `${mp.name} missing resolveStyleTokens`);
+    assert.equal(typeof mod.buildStyleVarString, 'function', `${mp.name} missing buildStyleVarString`);
+    assert.equal(typeof mod.resolvePresentation, 'function', `${mp.name} missing resolvePresentation`);
+    const toks = mod.resolveStyleTokens({ tokens: { theme: 'dark', cta_bg: '#2563eb' } });
+    assert.equal(toks.ctaBg, '#2563eb');
+    assert.equal(mod.resolvePresentation({ presentation: 'rewarded_card' }), 'rewarded');
+    assert.equal(mod.resolvePresentation({ presentation: 'interstitial_countdown' }), 'interstitial');
+    assert.equal(mod.resolvePresentation({ presentation: 'native_widget' }), 'native');
+  }
+
+  // 3. uni-app: zero-clipping adsos-banner.vue + 5 presentations (banner, native, dpa scroll-view, interstitial, rewarded) + L1/L2
+  const uniVue = fs.readFileSync(path.join(sdksRoot, 'uni-app', 'src', 'adsos-banner.vue'), 'utf8');
+  assert.match(uniVue, /position:\s*absolute/, 'uni-app adsos-banner.vue must use absolute in-frame corner pill');
+  assert.match(uniVue, /<scroll-view[^>]*scroll-x/, 'uni-app adsos-banner.vue must support DPA horizontal scroll-view carousel');
+  for (const pres of ['banner', 'native', 'dpa', 'interstitial', 'rewarded']) {
+    assert.ok(uniVue.includes(pres), `uni-app adsos-banner.vue missing presentation ${pres}`);
+  }
+  const uniSdk = require(path.join(sdksRoot, 'uni-app', 'src', 'adsos.js'));
+  assert.equal(typeof uniSdk.resolveStyleTokens, 'function');
+  assert.equal(typeof uniSdk.resolveStyleLayout, 'function');
+  assert.equal(typeof uniSdk.buildStyleCssVars, 'function');
+  assert.equal(uniSdk.resolvePresentation({ presentation: 'dpa' }), 'dpa');
+
+  // 4. React Native: 4 commercial components exported + L1/L2 style tokens
+  const rnSrcDir = path.join(sdksRoot, 'react-native', 'src');
+  const rnBarrel = fs.readFileSync(path.join(rnSrcDir, 'components.tsx'), 'utf8');
+  for (const comp of ['AdsosBanner', 'AdsosNativeCard', 'AdsosInterstitialModal', 'AdsosRewardedModal']) {
+    assert.ok(rnBarrel.includes(comp), `react-native components.tsx must export ${comp}`);
+  }
+  for (const f of ['banner.tsx', 'native-card.tsx', 'interstitial-modal.tsx', 'rewarded-modal.tsx']) {
+    assert.ok(fs.existsSync(path.join(rnSrcDir, f)), `react-native missing ${f}`);
+  }
+  const rnIndexPath = path.join(rnSrcDir, 'index.ts');
+  await runNodeCmd('React Native L1/L2 style token contract', [
+    '--experimental-strip-types',
+    '--input-type=module',
+    '-e',
+    `import assert from 'node:assert/strict';
+     import { resolveStyleTokens, resolveStyleLayout } from ${JSON.stringify(rnIndexPath)};
+     const t = resolveStyleTokens({ tokens: { theme: 'dark', cta_bg: '#1d4ed8' } });
+     assert.equal(t.ctaBg, '#1d4ed8');
+     const l = resolveStyleLayout({ layout: { cta_position: 'bottom' } });
+     assert.ok(l && typeof l === 'object');`,
+  ]);
+
+  // 5. Cocos & Cocos Creator: Banner HTML, InterstitialAd, RewardedAd SVG ring + End-Card, Adapter requestInterstitialAd
+  const cocosBannerPath = path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosBannerView.ts');
+  const cocosInterPath = path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosInterstitialAd.ts');
+  const cocosRewPath = path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosRewardedAd.ts');
+  const cocosCliPath = path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosClient.ts');
+  const cocosAdapterPath = path.join(sdksRoot, 'cocos', 'src', 'AdsosCocosAdapter.ts');
+  await runNodeCmd('Cocos Commercial Banner/Interstitial/Rewarded UI & Adapter contract', [
+    '--experimental-strip-types',
+    '--input-type=module',
+    '-e',
+    `import assert from 'node:assert/strict';
+     import { AdsosClient, buildCircularProgressRingSvg } from ${JSON.stringify(cocosCliPath)};
+     import { renderCocosBannerHtml } from ${JSON.stringify(cocosBannerPath)};
+     import { AdsosInterstitialAd } from ${JSON.stringify(cocosInterPath)};
+     import { AdsosRewardedAd } from ${JSON.stringify(cocosRewPath)};
+     import { AdsosCocosAdapter } from ${JSON.stringify(cocosAdapterPath)};
+     const svg = buildCircularProgressRingSvg(5, 2, '#f59e0b');
+     assert.match(svg, /<svg[\\s\\S]*<circle/);
+     const cli = new AdsosClient({ endpoint: ${JSON.stringify(endpoint)}, brandId: 'br_cc_ui' });
+     const inter = new AdsosInterstitialAd(cli);
+     const rew = new AdsosRewardedAd(cli);
+     assert.equal(typeof inter.load, 'function');
+     assert.equal(typeof rew.load, 'function');
+     const loadedInter = await inter.load({ siteId: 's_cc', zoneId: 'z_cc', consent: { region: 'NONE' } });
+     assert.ok(loadedInter && loadedInter.campaignId === 'cmp_mp_1');
+     const loadedRew = await rew.load({ siteId: 's_cc', zoneId: 'z_cc', consent: { region: 'NONE' } });
+     assert.ok(loadedRew && loadedRew.campaignId === 'cmp_mp_1');
+     const bannerHtml = renderCocosBannerHtml({
+       requestId: 'req_b1',
+       width: 320,
+       height: 50,
+       imageUrl: 'https://cdn.example/banner.png',
+       landingUrl: 'https://adv.example/offer',
+       compliance: { ad_label_required: true, ad_label_text: 'Ad' },
+       trackers: { impression: 'https://ep/imp', viewability: 'https://ep/view', click: 'https://ep/clk' },
+     });
+     assert.match(bannerHtml, /position:\\s*absolute/i);
+     const adapter = new AdsosCocosAdapter(${JSON.stringify(endpoint)}, 'br_cc_ui');
+     const interRes = await adapter.requestInterstitialAd({ siteId: 's_cc', zoneId: 'z_cc', publisherId: 'p_cc', userKey: 'u_cc' });
+     assert.equal(interRes.status, 200);
+     console.log('cocos-commercial-ui ok');`,
+  ]);
+
+  console.log('[PASS] Commercial Multi-SDK UI contracts (Offerwall UI, Mini-Program 4 formats, uni-app 5 formats, RN 4 components, Cocos Interstitial/Rewarded)');
+}
+
 async function main() {
-  // 1. Run built-in Mini-Program & uni-app unit suites
+  // 1. Run built-in Mini-Program, uni-app & Offerwall unit suites
+  await runNodeCmd('Offerwall unit tests', ['--test', path.join(sdksRoot, 'offerwall', 'test', 'offerwall.test.js')]);
   await runNodeCmd('Mini-Program WeChat unit tests', ['--test', path.join(sdksRoot, 'miniprogram', 'wechat', 'test', 'wechat.test.js')]);
   await runNodeCmd('Mini-Program Alipay unit tests', ['--test', path.join(sdksRoot, 'miniprogram', 'alipay', 'test', 'alipay.test.js')]);
   await runNodeCmd('Mini-Program Douyin unit tests', ['--test', path.join(sdksRoot, 'miniprogram', 'douyin', 'test', 'douyin.test.js')]);
@@ -664,12 +816,13 @@ async function main() {
   // 2. Run Cocos-Creator TypeScript unit suite
   await runNodeCmd('Cocos-Creator TypeScript unit tests', ['--experimental-strip-types', '--test', path.join(sdksRoot, 'cocos-creator', 'test', 'client.test.ts')]);
 
-  // 3. Run wrapper transport + Cocos adapter + Offerwall wire round-trips
+  // 3. Run wrapper transport + Cocos adapter + Offerwall wire round-trips + Lane C commercial UI contracts
   const { srv, calls, endpoint } = await startLocalWireServer();
   try {
     await testMiniProgramWrapperTransports(endpoint, calls);
     await testOfferwallSdk(endpoint, calls);
     await testCocosAdapter(endpoint);
+    await testCommercialMultiSdkUiContracts(endpoint);
   } finally {
     await new Promise((resolve) => srv.close(resolve));
   }

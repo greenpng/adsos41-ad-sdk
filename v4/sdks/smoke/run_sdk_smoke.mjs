@@ -146,12 +146,43 @@ function startOfflineMockServer() {
           requestId: body.requestId,
           decision: {
             requestId: body.requestId,
+            title: 'Commercial Partner Offer',
+            body: 'Discover high-craft tools designed for modern teams.',
+            cta: 'Learn more',
+            sponsor: 'Aurora Studio',
             clickId: `clk_${body.requestId}`,
             resolvedLandingUrl: `https://advertiser.adsos.local/offer?cid=clk_${body.requestId}`,
             resolvedDeepLinkUrl: `adsosapp://promo?cid=clk_${body.requestId}`,
             clickRedirectUrl: `http://127.0.0.1/v1/click?rid=${body.requestId}&exp=1999999999&sig=c&redirect=1`,
             clickNavigationMode: 'direct_async',
             viewAnchorToken: `vas_seed_${body.requestId}`,
+            style: {
+              schema_version: 'adsos.ad-style/v1',
+              style_id: `smoke_style_${ctry.toLowerCase()}`,
+              version: '1.0.0',
+              level: 'L2',
+              tokens: {
+                bg_color: '#FFFFFF',
+                text_color: '#0F172A',
+                muted_text_color: '#475569',
+                border_color: '#E2E8F0',
+                cta_bg: '#2563EB',
+                cta_text: '#FFFFFF',
+                accent_color: '#2563EB',
+                badge_bg: '#B30F172A',
+                badge_text: '#F8FAFC',
+                border_radius: '12px',
+                padding: '12px',
+                countdown_seconds: '5'
+              },
+              layout: {
+                direction: 'column',
+                gap: '8px',
+                align: 'stretch',
+                blocks: ['media', 'title', 'body', 'cta'],
+                required_blocks: ['title', 'cta']
+              }
+            },
             compliance: {
               matched_packs: matched,
               matched_pack_versions: matched.map(() => '2'),
@@ -315,6 +346,11 @@ async function run() {
           }
           if (sc.expectDoNotSell) {
             assert.equal(comp.do_not_sell_link, true, `${sdk.id}/${sc.name} do_not_sell_link`);
+          }
+          if (args.offline || (parsed.decision && parsed.decision.style)) {
+            const st = parsed.decision && parsed.decision.style;
+            assert.ok(st, `${sdk.id}/${sc.name} missing decision.style`);
+            assert.equal(st.schema_version, 'adsos.ad-style/v1', `${sdk.id}/${sc.name} style.schema_version`);
           }
 
           const trk = parsed.decision.trackers || {};

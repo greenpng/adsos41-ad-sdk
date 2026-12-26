@@ -2,10 +2,13 @@
 const {
   requestAd,
   trackEvent,
+  trackVastComplete,
   reportAd,
   releaseReservation,
   resolveDualTrackClick,
   resolveSafeLanding,
+  buildStyleVarString,
+  resolvePresentation,
   COMPLIANCE_I18N_LABELS
 } = require('../../index.js');
 
@@ -24,24 +27,41 @@ Component({
     siteId: '',
     zoneId: '',
     publisherId: '',
+    presentation: '',
+    countdownSec: 0,
+    width: 0,
+    height: 0,
     locale: 'zh-CN',
+    requireViewportPixelForImpression: false,
     consent: { region: 'PIPL', piplConsent: false, piplCrossBorderConsent: false }
   },
   data: {
     visible: true,
     decision: null,
+    presentationMode: 'banner',
+    styleVars: buildStyleVarString(null),
+    slotSizeStyle: '',
     passbackHtml: '',
     rendered: false,
     renderFailed: false,
     feedbackSubmitted: false,
     showFeedbackSheet: false,
     visibleRatioBps: 0,
+    countdownRemaining: 0,
+    canCloseModal: true,
+    rewardUnlocked: false,
+    showEndCard: false,
+    rewardCapsuleText: '',
+    ctaText: '立即了解',
+    sponsorName: '精选推荐',
+    brandInitials: 'AD',
     localConsentOverride: null,
     adLabel: COMPLIANCE_I18N_LABELS['zh-CN'].adLabel,
     whyThisAdLabel: COMPLIANCE_I18N_LABELS['zh-CN'].whyThisAd,
     doNotSellLabel: COMPLIANCE_I18N_LABELS['zh-CN'].doNotSell,
     reportOrMuteLabel: COMPLIANCE_I18N_LABELS['zh-CN'].reportOrMute,
-    feedbackSubmittedLabel: COMPLIANCE_I18N_LABELS['zh-CN'].feedbackSubmitted
+    feedbackSubmittedLabel: COMPLIANCE_I18N_LABELS['zh-CN'].feedbackSubmitted,
+    closeAdLabel: COMPLIANCE_I18N_LABELS['zh-CN'].closeAd
   },
   didMount() {
     this.loadAd();
@@ -62,6 +82,115 @@ Component({
       const override = (this.data && this.data.localConsentOverride && typeof this.data.localConsentOverride === 'object') ? this.data.localConsentOverride : {};
       return Object.assign({}, defaults, propConsent, override);
     },
+    formatRewardCapsule(remaining, unlocked) {
+      const isZh = String(this.props.locale || 'zh-CN').indexOf('zh') === 0;
+      if (unlocked) return isZh ? '已解锁奖励 ✓' : 'Reward Unlocked ✓';
+      return isZh ? ('观看 ' + remaining + 's 解锁奖励') : ('Reward in ' + remaining + 's');
+    },
+    applyDecision(dec) {
+      if (!dec) return;
+      const pack = COMPLIANCE_I18N_LABELS[this.props.locale] || COMPLIANCE_I18N_LABELS['zh-CN'];
+      const isZh = String(this.props.locale || 'zh-CN').indexOf('zh') === 0;
+      const mode = resolvePresentation(dec, this.props.presentation);
+      const lbl = (dec.compliance && dec.compliance.ad_label_text) || pack.adLabel;
+      const styleVars = buildStyleVarString(dec.style || null);
+      const w = Number(this.props.width || dec.width || 0);
+      const h = Number(this.props.height || dec.height || 0);
+      const slotSizeStyle = mode === 'banner' && w > 0 && h > 0 ? ('width:' + w + 'px;height:' + h + 'px;') : '';
+      const rawSponsor = String(dec.sponsorName || dec.brandName || (isZh ? '精选品牌' : 'Sponsored'));
+      const initials = rawSponsor.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
+      const defaultCountdown = mode === 'rewarded'
+        ? Math.max(1, Number(this.props.countdownSec || dec.durationSec || 15))
+        : (mode === 'interstitial' ? Math.max(1, Number(this.props.countdownSec || dec.countdownSec || 5)) : 0);
+      const canCloseModal = mode !== 'interstitial' && mode !== 'rewarded';
+
+      this.setData({
+        decision: dec,
+        presentationMode: mode,
+        styleVars: styleVars,
+        slotSizeStyle: slotSizeStyle,
+        adLabel: lbl,
+        whyThisAdLabel: pack.whyThisAd,
+        doNotSellLabel: pack.doNotSell,
+        reportOrMuteLabel: pack.reportOrMute,
+        feedbackSubmittedLabel: pack.feedbackSubmitted,
+        closeAdLabel: pack.closeAd,
+        ctaText: String(dec.cta || (isZh ? '立即了解' : 'Learn More')),
+        sponsorName: rawSponsor,
+        brandInitials: initials,
+        countdownRemaining: defaultCountdown,
+        canCloseModal: canCloseModal,
+        rewardUnlocked: false,
+        showEndCard: false,
+        rewardCapsuleText: mode === 'rewarded' ? this.formatRewardCapsule(defaultCountdown, false) : ''
+      });
+
+      if (mode === 'interstitial' || mode === 'rewarded') {
+        this.startModalCountdown();
+      }
+      if (!dec.imageUrl && !dec.videoUrl) {
+        this.onAssetLoad();
+      }
+    },
+    startModalCountdown() {
+      if (this._countdownTimer) {
+        clearInterval(this._countdownTimer);
+        this._countdownTimer = null;
+      }
+      if (this.data.countdownRemaining <= 0) {
+        this.setData({ canCloseModal: true });
+        return;
+      }
+      this._countdownTimer = setInterval(() => {
+        this.tickCountdown();
+      }, 1000);
+    },
+    tickCountdown() {
+      if (!this.data.decision || !this.data.visible) return;
+      const next = Math.max(0, Number(this.data.countdownRemaining || 0) - 1);
+      if (next <= 0) {
+        if (this._countdownTimer) {
+          clearInterval(this._countdownTimer);
+          this._countdownTimer = null;
+        }
+        if (this.data.presentationMode === 'rewarded') {
+          this.unlockReward();
+        } else {
+          this.setData({ countdownRemaining: 0, canCloseModal: true });
+        }
+        return;
+      }
+      this.setData({
+        countdownRemaining: next,
+        rewardCapsuleText: this.data.presentationMode === 'rewarded' ? this.formatRewardCapsule(next, false) : ''
+      });
+    },
+    onVideoEnded() {
+      if (this.data.presentationMode === 'rewarded') {
+        this.unlockReward();
+      }
+    },
+    unlockReward() {
+      if (!this.data.decision || this.data.rewardUnlocked) return;
+      if (this._countdownTimer) {
+        clearInterval(this._countdownTimer);
+        this._countdownTimer = null;
+      }
+      this.setData({
+        countdownRemaining: 0,
+        canCloseModal: true,
+        rewardUnlocked: true,
+        showEndCard: true,
+        rewardCapsuleText: this.formatRewardCapsule(0, true)
+      });
+      const cfg = this.buildCfg();
+      if (cfg.endpoint) {
+        void trackVastComplete(cfg, this.data.decision, 10000).catch(() => {});
+      }
+      if (typeof this.props.onReward === 'function') {
+        this.props.onReward({ decision: this.data.decision, rewardUnlocked: true });
+      }
+    },
     async loadAd() {
       if (!this.props.endpoint || !this.props.zoneId) return;
       this.cleanupObservers();
@@ -69,11 +198,21 @@ Component({
       this._renderedAtMs = 0;
       this._anchored = false;
       this._continuousStartMs = 0;
-      this.setData({ visible: true, rendered: false, renderFailed: false, passbackHtml: '', feedbackSubmitted: false });
+      this.setData({
+        visible: true,
+        rendered: false,
+        renderFailed: false,
+        passbackHtml: '',
+        feedbackSubmitted: false,
+        showFeedbackSheet: false,
+        rewardUnlocked: false,
+        showEndCard: false
+      });
       const res = await requestAd(this.buildCfg(), {
         siteId: this.props.siteId,
         zoneId: this.props.zoneId,
         publisherId: this.props.publisherId,
+        presentation: this.props.presentation || undefined,
         consent: this.resolveConsent()
       });
       if (res.passback) {
@@ -82,19 +221,7 @@ Component({
         return;
       }
       if (res.filled && res.decision) {
-        const pack = COMPLIANCE_I18N_LABELS[this.props.locale] || COMPLIANCE_I18N_LABELS['zh-CN'];
-        const lbl = (res.decision.compliance && res.decision.compliance.ad_label_text) || pack.adLabel;
-        this.setData({
-          decision: res.decision,
-          adLabel: lbl,
-          whyThisAdLabel: pack.whyThisAd,
-          doNotSellLabel: pack.doNotSell,
-          reportOrMuteLabel: pack.reportOrMute,
-          feedbackSubmittedLabel: pack.feedbackSubmitted
-        });
-        if (!res.decision.imageUrl && !res.decision.videoUrl) {
-          this.onAssetLoad();
-        }
+        this.applyDecision(res.decision);
       }
     },
     requiresPixelGate(decision) {
@@ -105,7 +232,10 @@ Component({
       if (!this.data.decision || this.data.rendered || this.data.renderFailed || this.data.passbackHtml) return;
       this._renderedAtMs = Date.now();
       this.setData({ rendered: true });
-      void trackEvent(this.buildCfg(), this.data.decision, 'impression', { rendered: true });
+      const cfg = this.buildCfg();
+      if (cfg.endpoint) {
+        void trackEvent(cfg, this.data.decision, 'impression', { rendered: true }).catch(() => {});
+      }
     },
     onAssetLoad() {
       if (!this.data.decision || this._assetLoaded || this.data.renderFailed || this.data.passbackHtml) return;
@@ -121,7 +251,7 @@ Component({
       void releaseReservation(this.buildCfg(), this.data.decision, 'asset_load_error');
     },
     startIntersectionObserver() {
-      this.cleanupObservers();
+      this.cleanupViewabilityObservers();
       if (typeof my !== 'undefined' && typeof my.createIntersectionObserver === 'function') {
         const io = my.createIntersectionObserver({ thresholds: [0, 0.5, 1] });
         io.relativeToViewport().observe('.adsos-mp-ad', (res) => {
@@ -167,7 +297,7 @@ Component({
       }
       const elapsed = now - this._continuousStartMs;
       if (elapsed >= minVisibleMs) {
-        this.cleanupObservers();
+        this.cleanupViewabilityObservers();
         void trackEvent(this.buildCfg(), this.data.decision, 'viewability', {
           visibleRatioBps: ratioBps,
           continuousVisibleMs: elapsed,
@@ -206,25 +336,16 @@ Component({
         piplConsent: false,
         piplCrossBorderConsent: false
       });
-      this.setData({ localConsentOverride: nextConsent });
+      this.setData({ localConsentOverride: nextConsent, showFeedbackSheet: false });
       if (this.data.decision && typeof this.props.onDoNotSell === 'function') {
         this.props.onDoNotSell(this.data.decision, nextConsent);
       }
     },
     onOpenFeedback() {
-      if (typeof my !== 'undefined' && typeof my.showActionSheet === 'function') {
-        my.showActionSheet({
-          items: FEEDBACK_REASONS.map((r) => r.label),
-          success: (res) => {
-            if (res.index >= 0) {
-              const pick = FEEDBACK_REASONS[res.index] || FEEDBACK_REASONS[0];
-              void this.submitFeedback(pick.code, pick.action);
-            }
-          }
-        });
-        return;
-      }
       this.setData({ showFeedbackSheet: !this.data.showFeedbackSheet });
+    },
+    onDismissFeedback() {
+      this.setData({ showFeedbackSheet: false });
     },
     onSelectFeedback(e) {
       const ds = (e && e.target && e.target.dataset) || (e && e.currentTarget && e.currentTarget.dataset) || {};
@@ -245,14 +366,17 @@ Component({
       if (typeof this.props.onFeedback === 'function') this.props.onFeedback({ reasonCode, action });
     },
     onClose() {
+      if ((this.data.presentationMode === 'interstitial' || this.data.presentationMode === 'rewarded') && !this.data.canCloseModal) {
+        return;
+      }
       this.cleanupObservers();
       if (this.data.decision && !this.data.rendered && !this.data.renderFailed && !this.data.passbackHtml) {
         void releaseReservation(this.buildCfg(), this.data.decision, 'user_closed');
       }
-      this.setData({ visible: false });
-      if (typeof this.props.onClose === 'function') this.props.onClose();
+      this.setData({ visible: false, showFeedbackSheet: false });
+      if (typeof this.props.onClose === 'function') this.props.onClose({ completed: this.data.rewardUnlocked });
     },
-    cleanupObservers() {
+    cleanupViewabilityObservers() {
       if (this._viewTimer) {
         clearInterval(this._viewTimer);
         this._viewTimer = null;
@@ -260,6 +384,13 @@ Component({
       if (this._io) {
         this._io.disconnect();
         this._io = null;
+      }
+    },
+    cleanupObservers() {
+      this.cleanupViewabilityObservers();
+      if (this._countdownTimer) {
+        clearInterval(this._countdownTimer);
+        this._countdownTimer = null;
       }
     }
   }

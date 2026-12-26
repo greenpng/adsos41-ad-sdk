@@ -477,5 +477,310 @@ final class AdsosSDKTests: XCTestCase {
         banner.onForeground()
         banner.destroy()
     }
+
+    @MainActor
+    private func distinctRGBColorCount(for view: UIView) -> Int {
+        let renderer = UIGraphicsImageRenderer(bounds: view.bounds)
+        let img = renderer.image { ctx in
+            view.layer.render(in: ctx.cgContext)
+        }
+        guard let cg = img.cgImage else { return 0 }
+        let w = cg.width
+        let h = cg.height
+        guard w > 0, h > 0 else { return 0 }
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &bytes,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return 0 }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var distinct = Set<UInt32>()
+        let step = max(1, (w * h) / 4096)
+        var idx = 0
+        while idx < w * h {
+            let off = idx * 4
+            let rgb = (UInt32(bytes[off]) << 16) | (UInt32(bytes[off + 1]) << 8) | UInt32(bytes[off + 2])
+            distinct.insert(rgb)
+            idx += step
+        }
+        return distinct.count
+    }
+
+    @MainActor
+    func testCommercialBannerChromeZeroInflationAndFeedbackOverlay() {
+        MockURLProtocol.configure { _, _ in (200, Data("{\"ok\":true}".utf8)) }
+        let client = makeClient()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.isHidden = false
+        let banner = AdsosBannerView(client: client, frame: CGRect(x: 35, y: 80, width: 320, height: 50))
+        window.addSubview(banner)
+
+        let comp = AdsosClient.ComplianceDecision(
+            ad_label_required: true,
+            ad_label_text: "Ad",
+            one_click_close_required: true,
+            why_this_ad_required: true,
+            why_this_ad_url: "https://dsa.adsos.example/why",
+            ai_generated: false,
+            do_not_sell_link: true
+        )
+        let trackers = AdsosClient.Decision.Trackers(
+            impression: "https://ads.example.com/v1/imp?rid=r_c1&exp=1999999999&sig=s1",
+            viewability: "https://ads.example.com/v1/view?rid=r_c1&exp=1999999999&sig=s2",
+            click: "https://ads.example.com/v1/click?rid=r_c1&exp=1999999999&sig=s3"
+        )
+        let dec = AdsosClient.Decision(
+            requestId: "r_c1",
+            campaignId: "cmp_c1",
+            creativeId: "cre_c1",
+            format: "banner",
+            kind: "html",
+            html: "<div style='width:320px;height:50px;background:#1E293B;color:#FFF'>Commercial Banner</div>",
+            trackers: trackers,
+            landingUrl: "https://advertiser.example/offer",
+            compliance: comp
+        )
+        banner.renderDecision(dec)
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(banner.frame.size, CGSize(width: 320, height: 50))
+        XCTAssertTrue(banner.isAdChoicesPillVisible)
+        XCTAssertTrue(banner.bounds.contains(banner.adChoicesPillFrame))
+        XCTAssertGreaterThanOrEqual(banner.closeButtonFrame.width, 44)
+        XCTAssertGreaterThanOrEqual(banner.closeButtonFrame.height, 44)
+
+        banner.openFeedbackOverlay()
+        window.layoutIfNeeded()
+        XCTAssertTrue(banner.isFeedbackOverlayVisible)
+        XCTAssertGreaterThan(distinctRGBColorCount(for: banner), 3)
+
+        var reportedReason = ""
+        banner.onReportFeedback = { _, reason, _ in reportedReason = reason }
+        banner.submitAdFeedback(reasonCode: "not_interested", action: "mute")
+        XCTAssertEqual(reportedReason, "not_interested")
+        banner.closeFeedbackOverlay()
+        XCTAssertFalse(banner.isFeedbackOverlayVisible)
+        banner.destroy()
+    }
+
+    @MainActor
+    func testNativeAdViewLayoutNoOverlapAndSnapshotVariance() {
+        MockURLProtocol.configure { _, _ in (200, Data("{\"ok\":true}".utf8)) }
+        let client = makeClient()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.isHidden = false
+        let nativeView = AdsosNativeAdView(client: client, frame: CGRect(x: 24, y: 100, width: 342, height: 270))
+        window.addSubview(nativeView)
+
+        let styleDesc = AdsosClient.StyleDescriptor(
+            schema_version: "adsos.ad-style/v1",
+            style_id: "ios_dark_editorial",
+            version: "1.0.0",
+            level: "L2",
+            tokens: [
+                "dark_mode": "true",
+                "bg_color": "#0F172A",
+                "text_color": "#F8FAFC",
+                "muted_text_color": "#94A3B8",
+                "cta_bg": "#2563EB",
+                "cta_text": "#FFFFFF",
+                "border_radius": "14px",
+                "padding": "12px",
+            ],
+            layout: AdsosClient.StyleLayout(direction: "column", gap: "8px", align: "stretch", blocks: ["media", "title", "body", "cta"])
+        )
+        let comp = AdsosClient.ComplianceDecision(ad_label_required: true, ad_label_text: "Sponsored", one_click_close_required: true)
+        let trackers = AdsosClient.Decision.Trackers(
+            impression: "https://ads.example.com/v1/imp?rid=r_nat&exp=1999999999&sig=s1",
+            viewability: "https://ads.example.com/v1/view?rid=r_nat&exp=1999999999&sig=s2",
+            click: "https://ads.example.com/v1/click?rid=r_nat&exp=1999999999&sig=s3"
+        )
+        let dec = AdsosClient.Decision(
+            requestId: "r_nat",
+            campaignId: "cmp_nat",
+            creativeId: "cre_nat",
+            format: "native",
+            kind: "native",
+            trackers: trackers,
+            landingUrl: "https://advertiser.example/native",
+            compliance: comp,
+            title: "Precision Audio Headphones",
+            body: "Studio-grade wireless listening with 40-hour battery life.",
+            cta: "Shop Now",
+            sponsor: "Aurora Audio",
+            style: styleDesc
+        )
+        nativeView.bind(dec)
+        window.layoutIfNeeded()
+
+        XCTAssertTrue(nativeView.activeStyleTokens.darkMode)
+        XCTAssertGreaterThan(nativeView.titleFrame.height, 0)
+        XCTAssertGreaterThan(nativeView.bodyFrame.height, 0)
+        XCTAssertGreaterThan(nativeView.ctaFrame.height, 30)
+        XCTAssertFalse(nativeView.titleFrame.intersects(nativeView.bodyFrame))
+        XCTAssertFalse(nativeView.titleFrame.intersects(nativeView.ctaFrame))
+        XCTAssertFalse(nativeView.bodyFrame.intersects(nativeView.ctaFrame))
+        XCTAssertGreaterThanOrEqual(nativeView.closeButtonFrame.width, 44)
+        XCTAssertGreaterThanOrEqual(nativeView.closeButtonFrame.height, 44)
+        XCTAssertGreaterThan(distinctRGBColorCount(for: nativeView), 5)
+        nativeView.destroy()
+    }
+
+    @MainActor
+    func testInterstitialAndRewardedAdCountdownCloseAndSingleFireReward() {
+        MockURLProtocol.configure { _, _ in (200, Data("{\"ok\":true}".utf8)) }
+        let client = makeClient()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.isHidden = false
+
+        let trackers = AdsosClient.Decision.Trackers(
+            impression: "https://ads.example.com/v1/imp?rid=r_fs&exp=1999999999&sig=s1",
+            viewability: "https://ads.example.com/v1/view?rid=r_fs&exp=1999999999&sig=s2",
+            click: "https://ads.example.com/v1/click?rid=r_fs&exp=1999999999&sig=s3"
+        )
+        let interDec = AdsosClient.Decision(
+            requestId: "r_inter",
+            campaignId: "cmp_inter",
+            creativeId: "cre_inter",
+            format: "interstitial",
+            kind: "native",
+            trackers: trackers,
+            landingUrl: "https://advertiser.example/interstitial",
+            title: "Launch Week Sale",
+            body: "Save 30% on annual cloud workspaces.",
+            cta: "Claim Offer",
+            sponsor: "Nimbus Cloud",
+            style: AdsosClient.StyleDescriptor(tokens: ["countdown_seconds": "2", "dark_mode": "true"])
+        )
+
+        let inter = AdsosInterstitialAd(client: client)
+        var interDismissed = 0
+        inter.onDismissed = { interDismissed += 1 }
+        inter.loadDecision(interDec)
+        inter.show(in: window)
+        window.layoutIfNeeded()
+
+        XCTAssertTrue(inter.isShowing)
+        XCTAssertFalse(inter.isCloseEnabled)
+        XCTAssertFalse(inter.attemptClose())
+        XCTAssertGreaterThanOrEqual(inter.closeButtonFrame.width, 44)
+        XCTAssertGreaterThanOrEqual(inter.closeButtonFrame.height, 44)
+        if let stage = inter.currentOverlayView {
+            XCTAssertGreaterThan(distinctRGBColorCount(for: stage), 5)
+        }
+        inter.tickCountdown()
+        XCTAssertEqual(inter.remainingCountdownSeconds, 1)
+        inter.tickCountdown()
+        XCTAssertEqual(inter.remainingCountdownSeconds, 0)
+        XCTAssertTrue(inter.isCloseEnabled)
+        XCTAssertTrue(inter.isEndCardVisible)
+        XCTAssertTrue(inter.attemptClose())
+        XCTAssertEqual(interDismissed, 1)
+
+        // Rewarded ad: capsule transition + mute toggle + single-fire onUserEarnedReward.
+        let rew = AdsosRewardedAd(client: client)
+        var rewards: [AdsosRewardItem] = []
+        rew.onUserEarnedReward = { rewards.append($0) }
+        rew.loadDecision(interDec, durationSeconds: 2, rewardItem: AdsosRewardItem(type: "gems", amount: 50))
+        rew.show(in: window)
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(rew.rewardCapsuleText, "Watch 2s for Reward")
+        XCTAssertGreaterThanOrEqual(rew.closeButtonFrame.width, 44)
+        XCTAssertGreaterThanOrEqual(rew.muteButtonFrame.width, 44)
+        rew.toggleMute()
+        XCTAssertTrue(rew.isMuted)
+        if let stage = rew.currentOverlayView {
+            XCTAssertGreaterThan(distinctRGBColorCount(for: stage), 5)
+        }
+
+        rew.tickSecond()
+        XCTAssertEqual(rew.rewardCapsuleText, "Watch 1s for Reward")
+        XCTAssertTrue(rewards.isEmpty)
+
+        rew.tickSecond()
+        XCTAssertEqual(rew.rewardCapsuleText, "Reward Unlocked ✓")
+        XCTAssertTrue(rew.hasEarnedReward)
+        XCTAssertTrue(rew.isEndCardVisible)
+        XCTAssertEqual(rewards, [AdsosRewardItem(type: "gems", amount: 50)])
+
+        // Repeated completion ticks must NEVER double-fire reward.
+        rew.tickSecond()
+        rew.tickSecond()
+        XCTAssertEqual(rewards.count, 1)
+        rew.dismiss()
+    }
     #endif
+
+    func testStyleTokensParsingSanitizationAndHtmlBuilders() throws {
+        let rawJSON = """
+        {
+          "requestId": "r_tok",
+          "campaignId": "cmp_tok",
+          "creativeId": "cre_tok",
+          "title": "<script>xss</script> Clean Title",
+          "body": "Body & copy",
+          "cta": "Install",
+          "sponsor": "Acme",
+          "trackers": {
+            "impression": "https://ads.example.com/v1/imp?rid=r_tok&exp=1999999999&sig=s",
+            "viewability": "https://ads.example.com/v1/view?rid=r_tok&exp=1999999999&sig=s",
+            "click": "https://ads.example.com/v1/click?rid=r_tok&exp=1999999999&sig=s"
+          },
+          "style": {
+            "schema_version": "adsos.ad-style/v1",
+            "style_id": "st_1",
+            "version": "1.2.0",
+            "level": "L2",
+            "tokens": {
+              "dark_mode": true,
+              "bg_color": "#111",
+              "cta_bg": "#2563eb; background:url(javascript:alert(1))",
+              "accent_color": "#10b981",
+              "border_radius": "16px",
+              "countdown_seconds": 7
+            },
+            "layout": {
+              "direction": "row",
+              "gap": "10px",
+              "blocks": ["title", "media", "evil_block", "cta", "title"]
+            }
+          }
+        }
+        """
+        let dec = try JSONDecoder().decode(AdsosClient.Decision.self, from: Data(rawJSON.utf8))
+        let tokens = AdsosStyleTokens.parse(descriptor: dec.style)
+        XCTAssertEqual(tokens.schemaVersion, "adsos.ad-style/v1")
+        XCTAssertEqual(tokens.level, "L2")
+        XCTAssertTrue(tokens.darkMode)
+        XCTAssertEqual(tokens.bgColor, "#111111")
+        // Malicious cta_bg rejected, falls back to sanitized accent_color (#10B981).
+        XCTAssertEqual(tokens.ctaBgColor, "#10B981")
+        XCTAssertEqual(tokens.cornerRadiusPt, 16.0)
+        XCTAssertEqual(tokens.countdownSeconds, 7)
+        XCTAssertEqual(tokens.layout.direction, "row")
+        XCTAssertEqual(tokens.layout.sanitizedBlockOrder(), ["title", "media", "cta"])
+        XCTAssertTrue(tokens.toCssVariables().contains("--adsos-bg:#111111;"))
+        XCTAssertNil(AdsosStyleTokens.sanitizeTokenValue("expression(alert(1))"))
+        XCTAssertNil(AdsosStyleTokens.sanitizeTokenValue("url(https://evil.example/x)"))
+
+        let nativeHtml = AdsosNativeAdHTMLBuilder.buildHTML(decision: dec, style: tokens)
+        XCTAssertTrue(nativeHtml.contains("&lt;script&gt;xss&lt;/script&gt;"))
+        XCTAssertFalse(nativeHtml.contains("<script>xss</script>"))
+        XCTAssertTrue(nativeHtml.contains("data-format=\"native\""))
+
+        let interHtml = AdsosInterstitialHTMLBuilder.buildHTML(decision: dec, style: tokens)
+        XCTAssertTrue(interHtml.contains("data-format=\"interstitial\""))
+        XCTAssertTrue(interHtml.contains("7s"))
+
+        let rewHtml = AdsosRewardedHTMLBuilder.buildHTML(decision: dec, style: tokens, durationSeconds: 12, rewardItem: AdsosRewardItem(type: "coins", amount: 25))
+        XCTAssertTrue(rewHtml.contains("Watch 12s for Reward"))
+        XCTAssertTrue(rewHtml.contains("data-reward-amount=\"25\""))
+    }
 }

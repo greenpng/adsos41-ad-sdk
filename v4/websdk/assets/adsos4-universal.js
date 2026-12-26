@@ -194,7 +194,20 @@
       }
 
       var promises = [];
+      if (!hasExplicitScriptZone && typeof document.querySelectorAll === 'function' && typeof adsosApi.scanSlots === 'function') {
+        var insSlots = document.querySelectorAll('ins.adsos-slot, ins[data-adsos-zone], ins[data-revive-zoneid]');
+        if (insSlots && insSlots.length > 0) {
+          var scanOpts = { endpoint: origin, siteId: siteId, brandId: brandId, locale: locale, consent: consent };
+          if (eventsOrigin) scanOpts.eventsOrigin = eventsOrigin;
+          if (probeScriptUrl) scanOpts.probeScriptUrl = probeScriptUrl;
+          promises.push(adsosApi.scanSlots(scanOpts));
+          if (typeof adsosApi.observeInsSlots === 'function') {
+            adsosApi.observeInsSlots(scanOpts);
+          }
+        }
+      }
       targets.forEach(function (t) {
+        if (t.el && t.el.getAttribute && t.el.getAttribute('data-adsos-mounted') === '1') return;
         if (t.el && typeof t.el.setAttribute === 'function') {
           t.el.setAttribute('data-adsos-universal-mounted', '1');
         }

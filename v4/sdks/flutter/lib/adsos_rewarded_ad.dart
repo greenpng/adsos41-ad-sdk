@@ -1,0 +1,458 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'package:flutter/widgets.dart';
+import 'adsos.dart';
+
+/// Reward payload delivered strictly once upon rewarded ad completion.
+class AdsosRewardItem {
+  final String type;
+  final int amount;
+
+  const AdsosRewardItem({this.type = 'coins', this.amount = 1});
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AdsosRewardItem && other.type == type && other.amount == amount;
+
+  @override
+  int get hashCode => Object.hash(type, amount);
+}
+
+/// AdsOS 4.1 Flutter commercial full-screen Rewarded Ad widget.
+/// Features top-left dynamic reward capsule ("Watch Xs for Reward" -> golden "Reward Unlocked ✓"),
+/// circular `44×44` mute toggle + `44×44` close button, branded post-play End-Card,
+/// and strict single-fire `onUserEarnedReward`.
+/// Built exclusively with `package:flutter/widgets.dart` primitives (zero Material dependency).
+class AdsosRewardedAd extends StatefulWidget {
+  final AdsosClient client;
+  final Map<String, dynamic> decision;
+  final String locale;
+  final int durationSeconds;
+  final AdsosRewardItem rewardItem;
+  final bool initiallyMuted;
+  final bool darkMode;
+  final void Function(AdsosRewardItem reward)? onUserEarnedReward;
+  final void Function(Uri target)? onOpenLanding;
+  final VoidCallback? onDismissed;
+  final VoidCallback? onShown;
+
+  const AdsosRewardedAd({
+    super.key,
+    required this.client,
+    required this.decision,
+    this.locale = 'en',
+    this.durationSeconds = 15,
+    this.rewardItem = const AdsosRewardItem(),
+    this.initiallyMuted = false,
+    this.darkMode = true,
+    this.onUserEarnedReward,
+    this.onOpenLanding,
+    this.onDismissed,
+    this.onShown,
+  });
+
+  @override
+  State<AdsosRewardedAd> createState() => _AdsosRewardedAdState();
+}
+
+class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
+  late int _totalSeconds;
+  late int _remainingSeconds;
+  late bool _muted;
+  bool _rewardEarned = false;
+  bool _dismissed = false;
+  Timer? _timer;
+  DateTime? _shownAt;
+
+  @override
+  void initState() {
+    super.initState();
+    _totalSeconds = math.max(1, widget.durationSeconds);
+    _remainingSeconds = _totalSeconds;
+    _muted = widget.initiallyMuted;
+    _shownAt = DateTime.now();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.onShown?.call();
+      unawaited(
+        widget.client.trackImpressionWithAnchor(widget.decision, rendered: true).then<void>((_) {}).catchError((Object _) {}),
+      );
+    });
+
+    _timer = Timer.periodic(const Duration(seconds: 1), (Timer t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      var triggerReward = false;
+      setState(() {
+        if (_remainingSeconds > 0) {
+          _remainingSeconds -= 1;
+        }
+        if (_remainingSeconds <= 0) {
+          t.cancel();
+          _timer = null;
+          if (!_rewardEarned) {
+            _rewardEarned = true;
+            triggerReward = true;
+          }
+        }
+      });
+      if (triggerReward) {
+        widget.onUserEarnedReward?.call(widget.rewardItem);
+      }
+    });
+  }
+
+  void _toggleMute() {
+    setState(() => _muted = !_muted);
+  }
+
+  void _handleClose() {
+    if (_dismissed) return;
+    _timer?.cancel();
+    _timer = null;
+    setState(() => _dismissed = true);
+    widget.onDismissed?.call();
+  }
+
+  void _handleCtaTap() {
+    final elapsed = _shownAt != null ? math.max(0, DateTime.now().difference(_shownAt!).inMilliseconds) : 0;
+    final clickPlan = widget.client.resolveDualTrackClick(widget.decision);
+    if (clickPlan == null || clickPlan['shouldPostAsyncClick'] == true) {
+      unawaited(widget.client.trackClick(
+        widget.decision,
+        timeToClickMs: elapsed,
+        visibleRatioBps: 10000,
+        pageVisible: widget.client.isForeground,
+      ).catchError((Object _) => 0));
+    }
+    final target = (clickPlan?['url'] as Uri?) ?? widget.client.resolveSafeLanding(widget.decision);
+    if (target != null) {
+      widget.onOpenLanding?.call(target);
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_dismissed) return const SizedBox.shrink();
+    final rawStyle = widget.decision['style'];
+    final tokens = AdsosStyleTokens.parse(
+      rawStyle is Map<String, dynamic> ? rawStyle : null,
+      systemDark: widget.darkMode,
+    );
+    final comp = widget.decision['compliance'] as Map<String, dynamic>?;
+    final i18n = AdsosClient.complianceI18nLabels[widget.locale] ?? AdsosClient.complianceI18nLabels['en']!;
+    final rawAdLabel = (comp?['ad_label_text'] as String? ?? '').trim();
+    final badgeLabel = rawAdLabel.isNotEmpty ? rawAdLabel : (i18n['adLabel'] ?? 'Ad');
+
+    final sponsor = ((widget.decision['sponsor'] as String?) ?? '').trim().isNotEmpty
+        ? (widget.decision['sponsor'] as String).trim()
+        : (i18n['adLabel'] ?? 'Sponsored');
+    final title = ((widget.decision['title'] as String?) ?? '').trim().isNotEmpty
+        ? (widget.decision['title'] as String).trim()
+        : 'Rewarded Video';
+    final body = ((widget.decision['body'] as String?) ?? '').trim().isNotEmpty
+        ? (widget.decision['body'] as String).trim()
+        : 'Watch through to unlock your in-app reward.';
+    final cta = ((widget.decision['cta'] as String?) ?? '').trim().isNotEmpty
+        ? (widget.decision['cta'] as String).trim()
+        : tokens.ctaLabel;
+
+    final unlocked = _rewardEarned || _remainingSeconds <= 0;
+    final progress = ((_totalSeconds - _remainingSeconds) / _totalSeconds).clamp(0.0, 1.0);
+
+    return SizedBox.expand(
+      child: Container(
+        color: const Color(0xE6020617),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 28),
+        alignment: Alignment.center,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              decoration: BoxDecoration(
+                color: Color(tokens.bgColorArgb),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Color(tokens.borderColorArgb), width: 1),
+                boxShadow: const <BoxShadow>[
+                  BoxShadow(
+                    color: Color(0x73000000),
+                    blurRadius: 34,
+                    offset: Offset(0, 16),
+                  ),
+                ],
+              ),
+              child: Stack(
+                children: [
+                  SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!unlocked)
+                          Container(
+                            height: 224,
+                            color: const Color(0xFF0F172A),
+                            child: Stack(
+                              children: [
+                                Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          title,
+                                          textAlign: TextAlign.center,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xFFF8FAFC),
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          _muted ? 'Audio muted' : 'Audio playing',
+                                          key: const Key('adsos_rewarded_audio_state'),
+                                          style: const TextStyle(
+                                            color: Color(0xFF94A3B8),
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  left: 0,
+                                  right: 0,
+                                  bottom: 0,
+                                  child: Container(
+                                    height: 4,
+                                    color: const Color(0x2EFFFFFF),
+                                    alignment: Alignment.centerLeft,
+                                    child: FractionallySizedBox(
+                                      widthFactor: progress,
+                                      child: Container(color: const Color(0xFFF59E0B)),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        Padding(
+                          key: unlocked ? const Key('adsos_rewarded_endcard') : const Key('adsos_rewarded_footer'),
+                          padding: EdgeInsets.fromLTRB(18, unlocked ? 68 : 16, 18, 18),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (unlocked) ...[
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x29F59E0B),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(color: const Color(0x88F59E0B), width: 1),
+                                    ),
+                                    child: Text(
+                                      '+${widget.rewardItem.amount} ${widget.rewardItem.type}',
+                                      style: const TextStyle(
+                                        color: Color(0xFFFBBF24),
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                              ],
+                              Text(
+                                sponsor.toUpperCase(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Color(tokens.mutedTextColorArgb),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Color(tokens.textColorArgb),
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                body,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Color(tokens.mutedTextColorArgb),
+                                  fontSize: 13.5,
+                                  height: 1.4,
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              GestureDetector(
+                                key: const Key('adsos_rewarded_cta'),
+                                onTap: _handleCtaTap,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 20),
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: Color(tokens.ctaBgColorArgb),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    cta,
+                                    style: TextStyle(
+                                      color: Color(tokens.ctaTextColorArgb),
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Positioned(
+                    top: 12,
+                    left: 12,
+                    child: Container(
+                      key: const Key('adsos_rewarded_capsule'),
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: unlocked ? const Color(0xFFF59E0B) : const Color(0xD60F172A),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: unlocked ? const Color(0xFFFDE68A) : const Color(0x33FFFFFF),
+                          width: 1,
+                        ),
+                      ),
+                      child: Text(
+                        unlocked ? 'Reward Unlocked ✓' : 'Watch ${_remainingSeconds}s for Reward',
+                        style: TextStyle(
+                          color: unlocked ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 8,
+                    right: 54,
+                    child: GestureDetector(
+                      key: const Key('adsos_rewarded_mute'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _toggleMute,
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: const Color(0xCC0F172A),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: const Color(0x33FFFFFF), width: 1),
+                            ),
+                            child: Text(
+                              _muted ? '🔇' : '🔊',
+                              style: const TextStyle(fontSize: 14),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: GestureDetector(
+                      key: const Key('adsos_rewarded_close'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _handleClose,
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: const Color(0xCC0F172A),
+                              shape: BoxShape.circle,
+                              border: Border.all(color: const Color(0x33FFFFFF), width: 1),
+                            ),
+                            child: const Text(
+                              '×',
+                              style: TextStyle(
+                                color: Color(0xFFF8FAFC),
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 12,
+                    bottom: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Color(tokens.badgeBgColorArgb),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '$badgeLabel · ⓘ',
+                        style: TextStyle(
+                          color: Color(tokens.badgeTextColorArgb),
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -47,6 +47,8 @@ class Adsos4ZoneBlock extends BlockBase {
         'rewarded_card' => 'Rewarded Card',
         'takeover' => 'Takeover',
         'native_widget' => 'Native Widget',
+        'dpa' => 'DPA Product Carousel',
+        'in_page_push' => 'In-Page Push',
         'out_stream' => 'Out-Stream Video',
         'slider' => 'Slider',
       ],
@@ -85,19 +87,23 @@ class Adsos4ZoneBlock extends BlockBase {
     if ($zoneId === '') {
       return [];
     }
+    $fmt = (string) ($blockCfg['format'] ?? 'banner');
+    $isFluid = in_array(strtolower($fmt), ['native', 'native_widget', 'native_feed', 'native_content', 'dpa', 'carousel', 'out_stream'], TRUE);
+    $slotStyle = $isFluid
+      ? 'position:relative;width:100%;max-width:100%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
+      : sprintf(
+        'position:relative;width:%dpx;height:%dpx;max-width:100%%;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;',
+        max(1, (int) ($blockCfg['width'] ?? 300)),
+        max(1, (int) ($blockCfg['height'] ?? 250))
+      );
     $attrs = [
       'class' => ['adsos4-zone'],
       'data-adsos-zone' => $zoneId,
       'data-adsos-site' => $settings['site_id'],
-      'data-adsos-format' => (string) ($blockCfg['format'] ?? 'banner'),
+      'data-adsos-format' => $fmt,
+      'data-adsos-presentation' => $fmt,
       'data-adsos-locale' => $settings['locale'],
-      'style' => sprintf(
-        'width:%dpx;min-height:%dpx;aspect-ratio:%d/%d;',
-        max(1, (int) ($blockCfg['width'] ?? 300)),
-        max(1, (int) ($blockCfg['height'] ?? 250)),
-        max(1, (int) ($blockCfg['width'] ?? 300)),
-        max(1, (int) ($blockCfg['height'] ?? 250))
-      ),
+      'style' => $slotStyle,
     ];
     if ($settings['brand_id'] !== '') {
       $attrs['data-adsos-brand'] = $settings['brand_id'];

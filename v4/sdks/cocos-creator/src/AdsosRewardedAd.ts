@@ -1,6 +1,13 @@
-// AdsOS 4.0 Cocos Creator Rewarded Video Ad — MIT License
+// AdsOS 4.1 Cocos Creator Commercial Rewarded Video Ad — MIT License
 import type { AdsosClient, Decision } from './AdsosClient.ts';
-import { COMPLIANCE_I18N_LABELS, resolveSafeLanding } from './AdsosClient.ts';
+import {
+  buildCircularProgressRingSvg,
+  COMPLIANCE_I18N_LABELS,
+  escapeHtml,
+  resolveDualTrackClick,
+  resolveSafeLanding,
+  resolveStyleTokens,
+} from './AdsosClient.ts';
 
 export interface RewardedAdCallbacks {
   parentNode?: any;
@@ -43,6 +50,7 @@ export class AdsosRewardedAd {
     this.closed = false;
     this.elapsedMs = 0;
     this.stopTimer();
+    this.teardownOverlay();
 
     const res = await this.client.requestAd({
       siteId,
@@ -71,6 +79,10 @@ export class AdsosRewardedAd {
     return this.rewardGranted;
   }
 
+  getRemainingSec(): number {
+    return Math.max(0, Math.ceil((this.durationMs - this.elapsedMs) / 1000));
+  }
+
   async show(): Promise<boolean> {
     if (!this.decision || this.closed) return false;
     this.started = true;
@@ -87,6 +99,7 @@ export class AdsosRewardedAd {
       this.stopTimer();
       await this.complete();
     }
+    this.refreshDomOverlay();
     return this.completed;
   }
 
@@ -95,7 +108,9 @@ export class AdsosRewardedAd {
     this.elapsedMs = this.durationMs;
     this.completed = true;
     this.stopTimer();
-    return this.complete();
+    const status = await this.complete();
+    this.refreshDomOverlay();
+    return status;
   }
 
   async complete(): Promise<number> {
@@ -111,17 +126,21 @@ export class AdsosRewardedAd {
       this.rewardGranted = true;
       await this.callbacks.onRewardEarned?.(this.decision);
     }
+    this.refreshDomOverlay();
     return status;
   }
 
   async handleClick(): Promise<string | null> {
     if (!this.decision || this.closed) return null;
-    await this.client.trackClick(this.decision, {
-      timeToClickMs: this.elapsedMs,
-      visibleRatioBps: 10000,
-      pageVisible: true,
-    });
-    const safeUrl = resolveSafeLanding(this.decision);
+    const clickPlan = resolveDualTrackClick(this.decision);
+    if (!clickPlan || clickPlan.shouldPostAsyncClick) {
+      await this.client.trackClick(this.decision, {
+        timeToClickMs: this.elapsedMs,
+        visibleRatioBps: 10000,
+        pageVisible: true,
+      });
+    }
+    const safeUrl = clickPlan ? clickPlan.url : resolveSafeLanding(this.decision);
     if (safeUrl) {
       const ccObj = (globalThis as any).cc;
       if (ccObj?.sys?.openURL) ccObj.sys.openURL(safeUrl);
@@ -152,6 +171,71 @@ export class AdsosRewardedAd {
     this.callbacks.onClosed?.(this.completed);
   }
 
+  renderHtml(): string {
+    if (!this.decision) return '';
+    const d = this.decision;
+    const loc = this.callbacks.locale || 'en';
+    const isZh = loc.startsWith('zh');
+    const labels = COMPLIANCE_I18N_LABELS[loc] || COMPLIANCE_I18N_LABELS.en;
+    const tokens = resolveStyleTokens(d.style, { theme: d.style?.tokens?.theme === 'light' ? 'light' : 'dark' });
+    const adLabel = escapeHtml(d.compliance?.ad_label_text || labels.adLabel);
+    const sponsor = escapeHtml(d.sponsorName || d.brandName || labels.adLabel);
+    const initials = escapeHtml((d.sponsorName || d.brandName || 'AD').replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD');
+    const title = escapeHtml(d.title || sponsor);
+    const body = escapeHtml(d.body || (isZh ? '奖励已到账，立即体验精选内容' : 'Your reward has been credited to your account'));
+    const cta = escapeHtml(d.cta || (isZh ? '立即安装领取' : 'Install & Claim'));
+    const remSec = this.getRemainingSec();
+    const totalSec = Math.max(1, Math.round(this.durationMs / 1000));
+    const unlocked = this.completed || this.rewardGranted;
+    const capsuleText = unlocked
+      ? (isZh ? '已解锁奖励 ✓' : 'Reward Unlocked ✓')
+      : (isZh ? `观看 ${remSec}s 解锁奖励` : `Reward in ${remSec}s`);
+    const ringSvg = buildCircularProgressRingSvg(unlocked ? 0 : remSec, totalSec, { ringColor: tokens.rewardBg, size: 44 });
+
+    const endCardIconHtml = d.iconUrl || d.imageUrl
+      ? `<img src="${escapeHtml(d.iconUrl || d.imageUrl)}" alt="${title}" style="width:76px;height:76px;border-radius:18px;object-fit:cover;box-shadow:0 10px 24px rgba(2,6,23,0.4)" />`
+      : `<div style="width:76px;height:76px;border-radius:18px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800">${initials}</div>`;
+
+    const stageHtml = unlocked
+      ? (
+        '<div data-adsos-rewarded-endcard="1" style="padding:28px 22px 24px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px">' +
+          endCardIconHtml +
+          `<div data-adsos-reward-badge="1" style="display:inline-flex;align-items:center;padding:5px 14px;border-radius:999px;background:${escapeHtml(tokens.rewardBg)};color:${escapeHtml(tokens.rewardText)};font-size:12px;font-weight:800">${escapeHtml(capsuleText)}</div>` +
+          `<h3 style="margin:0;font-size:20px;font-weight:800;color:${escapeHtml(tokens.textColor)}">${title}</h3>` +
+          `<p style="margin:0;font-size:13px;line-height:1.45;color:${escapeHtml(tokens.mutedColor)}">${body}</p>` +
+          `<button type="button" data-adsos-rewarded-cta="1" style="width:100%;border:0;border-radius:999px;padding:13px 20px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};font-size:15px;font-weight:800;cursor:pointer;margin-top:6px">${cta}</button>` +
+        '</div>'
+      )
+      : (
+        '<div data-adsos-rewarded-stage="1">' +
+          (d.videoUrl
+            ? `<video src="${escapeHtml(d.videoUrl)}" autoplay playsinline controls style="display:block;width:100%;height:260px;object-fit:cover;background:#020617"></video>`
+            : (d.imageUrl
+                ? `<img src="${escapeHtml(d.imageUrl)}" alt="${title}" style="display:block;width:100%;height:260px;object-fit:cover;border:0" />`
+                : `<div style="width:100%;height:260px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;color:#f8fafc;font-size:19px;font-weight:800;text-align:center">${title}</div>`)) +
+          '<div style="padding:16px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px">' +
+            `<div style="min-width:0;flex:1"><div style="font-size:16px;font-weight:800;color:${escapeHtml(tokens.textColor)}">${title}</div><div style="font-size:12px;color:${escapeHtml(tokens.mutedColor)};margin-top:2px">${sponsor}</div></div>` +
+            `<button type="button" data-adsos-rewarded-cta="1" style="border:0;border-radius:999px;padding:10px 18px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};font-size:13px;font-weight:800;cursor:pointer;white-space:nowrap">${cta}</button>` +
+          '</div>' +
+        '</div>'
+      );
+
+    return (
+      '<div data-adsos-cocos-rewarded="1" style="position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.88);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif">' +
+        `<div data-adsos-rewarded-card="1" style="position:relative;width:100%;max-width:440px;border-radius:${escapeHtml(tokens.borderRadius)};background:${escapeHtml(tokens.surfaceColor)};color:${escapeHtml(tokens.textColor)};border:1px solid ${escapeHtml(tokens.borderColor)};overflow:hidden;box-shadow:0 24px 56px rgba(2,6,23,0.58)">` +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#0f172a;border-bottom:1px solid rgba(148,163,184,0.2)">' +
+            `<div data-adsos-reward-capsule="1" style="display:inline-flex;align-items:center;padding:6px 13px;border-radius:999px;background:${escapeHtml(tokens.rewardBg)};color:${escapeHtml(tokens.rewardText)};font-size:12px;font-weight:800">${escapeHtml(capsuleText)}</div>` +
+            '<div style="display:flex;align-items:center;gap:8px">' +
+              `<button type="button" data-adsos-rewarded-adchoices="1" style="border:0;border-radius:999px;padding:4px 9px;background:${escapeHtml(tokens.badgeBg)};color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;cursor:pointer">${adLabel} · ⓘ</button>` +
+              `<button type="button" data-adsos-rewarded-close="1" ${unlocked ? '' : 'disabled '}aria-label="${unlocked ? 'Close rewarded ad' : `${remSec}s remaining`}" style="width:44px;height:44px;min-width:44px;min-height:44px;padding:0;border:0;border-radius:999px;background:transparent;cursor:${unlocked ? 'pointer' : 'default'};display:flex;align-items:center;justify-content:center">${ringSvg}</button>` +
+            '</div>' +
+          '</div>' +
+          stageHtml +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   private mountRewardedOverlay(decision: Decision): void {
     const loc = this.callbacks.locale || 'en';
     const labels = COMPLIANCE_I18N_LABELS[loc] || COMPLIANCE_I18N_LABELS.en;
@@ -170,7 +254,7 @@ export class AdsosRewardedAd {
       if (ccObj.Label) {
         const badge = new ccObj.Node('AdBadge');
         const lbl = badge.addComponent(ccObj.Label);
-        if (lbl) lbl.string = decision.compliance?.ad_label_text || labels.adLabel;
+        if (lbl) lbl.string = `${decision.compliance?.ad_label_text || labels.adLabel} · ⓘ`;
         node.addChild?.(badge);
       }
       this.callbacks.parentNode?.addChild?.(node);
@@ -182,21 +266,32 @@ export class AdsosRewardedAd {
     const container = this.callbacks.domContainer;
     if (doc && container && typeof doc.createElement === 'function') {
       const wrap = doc.createElement('div');
-      wrap.setAttribute?.('data-adsos-cocos-rewarded', '1');
+      wrap.innerHTML = this.renderHtml();
+      wrap.addEventListener?.('click', (ev?: any) => {
+        const tgt = ev?.target?.closest?.('[data-adsos-rewarded-close],[data-adsos-rewarded-cta],[data-adsos-rewarded-adchoices]');
+        if (!tgt) return;
+        if (tgt.hasAttribute?.('data-adsos-rewarded-close')) {
+          if (this.completed || this.rewardGranted) void this.close();
+        } else if (tgt.hasAttribute?.('data-adsos-rewarded-cta')) {
+          void this.handleClick();
+        } else if (tgt.hasAttribute?.('data-adsos-rewarded-adchoices')) {
+          void this.reportAd('misleading', 'report');
+        }
+      });
       if (decision.videoUrl) {
-        const video = doc.createElement('video');
-        video.src = decision.videoUrl;
-        video.addEventListener?.('ended', () => { void this.onVideoEnded(); });
-        wrap.appendChild?.(video);
+        const vid = wrap.querySelector?.('video');
+        vid?.addEventListener?.('ended', () => { void this.onVideoEnded(); });
       } else {
         this.timer = setInterval(() => { void this.tickCountdown(1000); }, 1000);
       }
-      const closeBtn = doc.createElement('button');
-      closeBtn.textContent = '×';
-      closeBtn.addEventListener?.('click', () => { void this.close(); });
-      wrap.appendChild?.(closeBtn);
       container.appendChild?.(wrap);
       this.domOverlay = wrap;
+    }
+  }
+
+  private refreshDomOverlay(): void {
+    if (this.domOverlay && 'innerHTML' in this.domOverlay) {
+      this.domOverlay.innerHTML = this.renderHtml();
     }
   }
 

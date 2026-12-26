@@ -748,12 +748,23 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     private let mraidResizeCloseButton = UIButton(type: .system)
     private nonisolated let cleanupBox = BannerLifecycleCleanupBox()
     private let complianceBar = UIStackView()
+    private let adPillIconLabel = UILabel()
     private let adLabel = UILabel()
     private let aiLabel = UILabel()
+    private let closeButton = UIButton(type: .system)
+    private let closeVisualBadge = UILabel()
+    private let feedbackOverlay = UIView()
+    private let feedbackTitleLabel = UILabel()
+    private let feedbackActionsStack = UIStackView()
+    private let muteActionButton = UIButton(type: .system)
+    private let reportButton = UIButton(type: .system)
     private let whyThisAdButton = UIButton(type: .system)
     private let doNotSellButton = UIButton(type: .system)
-    private let reportButton = UIButton(type: .system)
-    private let closeButton = UIButton(type: .system)
+    private let feedbackDismissButton = UIButton(type: .system)
+    private let feedbackConfirmationLabel = UILabel()
+    private var pillTrailingToEdgeConstraint: NSLayoutConstraint?
+    private var pillTrailingToCloseConstraint: NSLayoutConstraint?
+    public private(set) var activeStyleTokens: AdsosStyleTokens = AdsosStyleTokens.defaults()
     public var locale: String = "en"
 
     public var onFilled: ((AdsosClient.Decision) -> Void)?
@@ -814,9 +825,12 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     private func setupMraidResizeCloseControl() {
         mraidResizeCloseButton.isHidden = true
         mraidResizeCloseButton.setTitle("×", for: .normal)
-        mraidResizeCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 16, weight: .bold)
-        mraidResizeCloseButton.setTitleColor(.white, for: .normal)
-        mraidResizeCloseButton.backgroundColor = UIColor.black.withAlphaComponent(0.68)
+        mraidResizeCloseButton.titleLabel?.font = UIFont.systemFont(ofSize: 18, weight: .semibold)
+        mraidResizeCloseButton.setTitleColor(UIColor(red: 0.973, green: 0.98, blue: 0.988, alpha: 1.0), for: .normal)
+        mraidResizeCloseButton.backgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.78)
+        mraidResizeCloseButton.layer.cornerRadius = 25
+        mraidResizeCloseButton.layer.borderWidth = 1.0
+        mraidResizeCloseButton.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         mraidResizeCloseButton.accessibilityLabel = "Close resized ad"
         mraidResizeCloseButton.frame = CGRect(x: max(0, bounds.width - 50), y: 0, width: 50, height: 50)
         mraidResizeCloseButton.autoresizingMask = [.flexibleLeftMargin, .flexibleBottomMargin]
@@ -834,6 +848,35 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
 
     public var mraidResizeCloseControlSize: CGSize {
         return mraidResizeCloseButton.frame.size
+    }
+
+    public var isAdChoicesPillVisible: Bool {
+        return !complianceBar.isHidden
+    }
+
+    public var isFeedbackOverlayVisible: Bool {
+        return !feedbackOverlay.isHidden
+    }
+
+    public var adChoicesPillFrame: CGRect {
+        return complianceBar.frame
+    }
+
+    public var closeButtonFrame: CGRect {
+        return closeButton.frame
+    }
+
+    public func openFeedbackOverlay() {
+        guard activeDecision != nil, !passbackActive else { return }
+        feedbackConfirmationLabel.isHidden = true
+        feedbackActionsStack.isHidden = false
+        feedbackTitleLabel.isHidden = false
+        feedbackOverlay.isHidden = false
+        bringSubviewToFront(feedbackOverlay)
+    }
+
+    public func closeFeedbackOverlay() {
+        feedbackOverlay.isHidden = true
     }
 
     public var isCreativeTapGestureEnabled: Bool {
@@ -903,6 +946,8 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
                         self.activeDecision = nil
                         self.passbackActive = true
                         self.complianceBar.isHidden = true
+                        self.closeButton.isHidden = true
+                        self.feedbackOverlay.isHidden = true
                         self.renderPassbackHTML(html)
                         self.onPassback?(html)
                     case .filled(let decision):
@@ -920,62 +965,187 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     }
 
     private func setupComplianceBar() {
+        clipsToBounds = true
+
+        // Translucent floating AdChoices corner pill ("Ad · ⓘ") — 0pt height inflation over banner bounds.
         complianceBar.axis = .horizontal
-        complianceBar.spacing = 6
+        complianceBar.spacing = 4
         complianceBar.alignment = .center
         complianceBar.isHidden = true
-        complianceBar.backgroundColor = UIColor.black.withAlphaComponent(0.72)
-        complianceBar.layer.cornerRadius = 4
+        complianceBar.backgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.70)
+        complianceBar.layer.cornerRadius = 9
+        complianceBar.layer.borderWidth = 0.5
+        complianceBar.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
         complianceBar.layoutMargins = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
         complianceBar.isLayoutMarginsRelativeArrangement = true
         complianceBar.translatesAutoresizingMaskIntoConstraints = false
 
-        adLabel.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
-        adLabel.textColor = .white
-        aiLabel.font = UIFont.systemFont(ofSize: 10)
-        aiLabel.textColor = .lightGray
+        adLabel.font = UIFont.systemFont(ofSize: 9.5, weight: .semibold)
+        adLabel.textColor = UIColor(red: 0.973, green: 0.98, blue: 0.988, alpha: 1.0)
+        aiLabel.font = UIFont.systemFont(ofSize: 9, weight: .medium)
+        aiLabel.textColor = UIColor(red: 0.796, green: 0.835, blue: 0.882, alpha: 1.0)
 
-        whyThisAdButton.titleLabel?.font = UIFont.systemFont(ofSize: 10)
-        whyThisAdButton.setTitleColor(.cyan, for: .normal)
-        whyThisAdButton.addTarget(self, action: #selector(handleWhyThisAdTap), for: .touchUpInside)
-
-        doNotSellButton.titleLabel?.font = UIFont.systemFont(ofSize: 10)
-        doNotSellButton.setTitleColor(.lightGray, for: .normal)
-        doNotSellButton.addTarget(self, action: #selector(handleDoNotSellTap), for: .touchUpInside)
-
-        reportButton.titleLabel?.font = UIFont.systemFont(ofSize: 10)
-        reportButton.setTitleColor(.lightGray, for: .normal)
-        reportButton.addTarget(self, action: #selector(handleReportTap), for: .touchUpInside)
-
-        closeButton.setTitle("×", for: .normal)
-        closeButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .bold)
-        closeButton.setTitleColor(.white, for: .normal)
-        closeButton.accessibilityLabel = "Close ad"
-        closeButton.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)
+        adPillIconLabel.text = "ⓘ"
+        adPillIconLabel.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+        adPillIconLabel.textColor = UIColor(red: 0.973, green: 0.98, blue: 0.988, alpha: 1.0)
+        adPillIconLabel.accessibilityLabel = "Ad choices and feedback"
 
         complianceBar.addArrangedSubview(adLabel)
         complianceBar.addArrangedSubview(aiLabel)
-        complianceBar.addArrangedSubview(whyThisAdButton)
-        complianceBar.addArrangedSubview(doNotSellButton)
-        complianceBar.addArrangedSubview(reportButton)
-        complianceBar.addArrangedSubview(closeButton)
+        complianceBar.addArrangedSubview(adPillIconLabel)
+        complianceBar.isUserInteractionEnabled = true
+        complianceBar.accessibilityLabel = "Ad choices and feedback"
+        let pillTap = UITapGestureRecognizer(target: self, action: #selector(handleAdChoicesPillTap))
+        complianceBar.addGestureRecognizer(pillTap)
         addSubview(complianceBar)
+
+        // 44x44pt HIG hit-target close button with compact visual circle inside so banners never bloat.
+        closeButton.isHidden = true
+        closeButton.backgroundColor = .clear
+        closeButton.accessibilityLabel = "Close ad"
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)
+
+        closeVisualBadge.text = "×"
+        closeVisualBadge.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        closeVisualBadge.textColor = UIColor(red: 0.973, green: 0.98, blue: 0.988, alpha: 1.0)
+        closeVisualBadge.textAlignment = .center
+        closeVisualBadge.backgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.74)
+        closeVisualBadge.layer.cornerRadius = 9
+        closeVisualBadge.layer.masksToBounds = true
+        closeVisualBadge.layer.borderWidth = 0.5
+        closeVisualBadge.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
+        closeVisualBadge.isUserInteractionEnabled = false
+        closeVisualBadge.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.addSubview(closeVisualBadge)
+        addSubview(closeButton)
+
+        let toEdge = complianceBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4)
+        let toClose = complianceBar.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -2)
+        toClose.isActive = false
+        pillTrailingToEdgeConstraint = toEdge
+        pillTrailingToCloseConstraint = toClose
+
         NSLayoutConstraint.activate([
-            complianceBar.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            complianceBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            complianceBar.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            toEdge,
+            closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            closeButton.widthAnchor.constraint(equalToConstant: 44),
+            closeButton.heightAnchor.constraint(equalToConstant: 44),
+            closeVisualBadge.topAnchor.constraint(equalTo: closeButton.topAnchor, constant: 2),
+            closeVisualBadge.trailingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: -2),
+            closeVisualBadge.widthAnchor.constraint(equalToConstant: 18),
+            closeVisualBadge.heightAnchor.constraint(equalToConstant: 18),
         ])
+
+        // In-frame translucent feedback overlay triggered on tapping "Ad · ⓘ".
+        feedbackOverlay.isHidden = true
+        feedbackOverlay.backgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.92)
+        feedbackOverlay.translatesAutoresizingMaskIntoConstraints = false
+
+        feedbackTitleLabel.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+        feedbackTitleLabel.textColor = UIColor(red: 0.886, green: 0.91, blue: 0.941, alpha: 1.0)
+        feedbackTitleLabel.text = "Ad Choices"
+        feedbackTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        feedbackActionsStack.axis = .horizontal
+        feedbackActionsStack.spacing = 6
+        feedbackActionsStack.alignment = .center
+        feedbackActionsStack.distribution = .fillProportionally
+        feedbackActionsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        styleFeedbackChip(muteActionButton, title: "Mute ad", accent: false)
+        muteActionButton.addTarget(self, action: #selector(handleMuteTap), for: .touchUpInside)
+
+        styleFeedbackChip(reportButton, title: "Report", accent: false)
+        reportButton.addTarget(self, action: #selector(handleReportTap), for: .touchUpInside)
+
+        styleFeedbackChip(whyThisAdButton, title: "Why this ad", accent: true)
+        whyThisAdButton.addTarget(self, action: #selector(handleWhyThisAdTap), for: .touchUpInside)
+
+        styleFeedbackChip(doNotSellButton, title: "Do Not Sell", accent: false)
+        doNotSellButton.addTarget(self, action: #selector(handleDoNotSellTap), for: .touchUpInside)
+
+        feedbackDismissButton.setTitle("×", for: .normal)
+        feedbackDismissButton.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        feedbackDismissButton.setTitleColor(UIColor(red: 0.796, green: 0.835, blue: 0.882, alpha: 1.0), for: .normal)
+        feedbackDismissButton.accessibilityLabel = "Dismiss feedback"
+        feedbackDismissButton.translatesAutoresizingMaskIntoConstraints = false
+        feedbackDismissButton.addTarget(self, action: #selector(handleDismissFeedbackTap), for: .touchUpInside)
+
+        feedbackConfirmationLabel.isHidden = true
+        feedbackConfirmationLabel.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+        feedbackConfirmationLabel.textColor = UIColor(red: 0.973, green: 0.98, blue: 0.988, alpha: 1.0)
+        feedbackConfirmationLabel.textAlignment = .center
+        feedbackConfirmationLabel.text = "Ad closed · Feedback received ✓"
+        feedbackConfirmationLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        feedbackActionsStack.addArrangedSubview(muteActionButton)
+        feedbackActionsStack.addArrangedSubview(reportButton)
+        feedbackActionsStack.addArrangedSubview(whyThisAdButton)
+        feedbackActionsStack.addArrangedSubview(doNotSellButton)
+
+        feedbackOverlay.addSubview(feedbackTitleLabel)
+        feedbackOverlay.addSubview(feedbackActionsStack)
+        feedbackOverlay.addSubview(feedbackDismissButton)
+        feedbackOverlay.addSubview(feedbackConfirmationLabel)
+        addSubview(feedbackOverlay)
+
+        NSLayoutConstraint.activate([
+            feedbackOverlay.topAnchor.constraint(equalTo: topAnchor),
+            feedbackOverlay.bottomAnchor.constraint(equalTo: bottomAnchor),
+            feedbackOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
+            feedbackOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
+            feedbackTitleLabel.leadingAnchor.constraint(equalTo: feedbackOverlay.leadingAnchor, constant: 8),
+            feedbackTitleLabel.centerYAnchor.constraint(equalTo: feedbackOverlay.centerYAnchor),
+            feedbackDismissButton.trailingAnchor.constraint(equalTo: feedbackOverlay.trailingAnchor, constant: -4),
+            feedbackDismissButton.centerYAnchor.constraint(equalTo: feedbackOverlay.centerYAnchor),
+            feedbackDismissButton.widthAnchor.constraint(equalToConstant: 28),
+            feedbackDismissButton.heightAnchor.constraint(equalToConstant: 28),
+            feedbackActionsStack.leadingAnchor.constraint(greaterThanOrEqualTo: feedbackTitleLabel.trailingAnchor, constant: 6),
+            feedbackActionsStack.trailingAnchor.constraint(equalTo: feedbackDismissButton.leadingAnchor, constant: -4),
+            feedbackActionsStack.centerYAnchor.constraint(equalTo: feedbackOverlay.centerYAnchor),
+            feedbackConfirmationLabel.centerXAnchor.constraint(equalTo: feedbackOverlay.centerXAnchor),
+            feedbackConfirmationLabel.centerYAnchor.constraint(equalTo: feedbackOverlay.centerYAnchor),
+            feedbackConfirmationLabel.leadingAnchor.constraint(greaterThanOrEqualTo: feedbackOverlay.leadingAnchor, constant: 8),
+            feedbackConfirmationLabel.trailingAnchor.constraint(lessThanOrEqualTo: feedbackOverlay.trailingAnchor, constant: -8),
+        ])
+    }
+
+    private func styleFeedbackChip(_ button: UIButton, title: String, accent: Bool) {
+        var cfg = UIButton.Configuration.filled()
+        cfg.baseBackgroundColor = UIColor.white.withAlphaComponent(accent ? 0.14 : 0.10)
+        cfg.baseForegroundColor = accent
+            ? UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
+            : UIColor(red: 0.973, green: 0.98, blue: 0.988, alpha: 1.0)
+        cfg.cornerStyle = .capsule
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 7, bottom: 3, trailing: 7)
+        cfg.attributedTitle = AttributedString(
+            title,
+            attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 9.5, weight: .semibold)])
+        )
+        button.configuration = cfg
     }
 
     private func applyComplianceUI(_ decision: AdsosClient.Decision) {
         let pack = AdsosClient.complianceI18nLabels[locale] ?? AdsosClient.complianceI18nLabels["en"]!
+        let tokens = AdsosStyleTokens.resolve(for: decision, traitCollection: traitCollection)
+        activeStyleTokens = tokens
         let comp = decision.compliance
-        let showAd = (comp?.ad_label_required ?? false) || !(comp?.ad_label_text ?? "").isEmpty
-        adLabel.isHidden = !showAd
-        adLabel.text = (comp?.ad_label_text?.isEmpty == false) ? comp?.ad_label_text : pack["adLabel"]
+
+        complianceBar.backgroundColor = tokens.badgeBgUIColor
+        adLabel.textColor = tokens.badgeTextUIColor
+        adPillIconLabel.textColor = tokens.badgeTextUIColor
+
+        let rawAdText = (comp?.ad_label_text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let compactLabel = !rawAdText.isEmpty ? rawAdText : (pack["adLabel"] ?? "Ad")
+        adLabel.isHidden = false
+        adLabel.text = "\(compactLabel) ·"
 
         let showAI = comp?.ai_generated ?? false
         aiLabel.isHidden = !showAI
-        aiLabel.text = (comp?.ai_disclosure_text?.isEmpty == false) ? comp?.ai_disclosure_text : pack["aiLabel"]
+        aiLabel.text = (comp?.ai_disclosure_text?.isEmpty == false) ? comp?.ai_disclosure_text : (pack["aiLabel"] ?? "AI")
 
         let showWhy = (comp?.why_this_ad_required ?? false) && !(comp?.why_this_ad_url ?? "").isEmpty
         whyThisAdButton.isHidden = !showWhy
@@ -983,26 +1153,51 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
 
         let showDNS = comp?.do_not_sell_link ?? false
         doNotSellButton.isHidden = !showDNS
-        doNotSellButton.setTitle(pack["doNotSell"] ?? "Do Not Sell My Info", for: .normal)
+        doNotSellButton.setTitle(pack["doNotSell"] ?? "Do Not Sell", for: .normal)
 
         reportButton.isHidden = false
-        reportButton.setTitle(pack["reportOrMute"] ?? "Report / Mute", for: .normal)
+        reportButton.setTitle(pack["reportOrMute"] ?? "Report", for: .normal)
 
         let showClose = comp?.one_click_close_required ?? false
         closeButton.isHidden = !showClose
+        pillTrailingToEdgeConstraint?.isActive = !showClose
+        pillTrailingToCloseConstraint?.isActive = showClose
 
+        feedbackOverlay.isHidden = true
         complianceBar.isHidden = false
+        bringSubviewToFront(complianceBar)
+        if showClose {
+            bringSubviewToFront(closeButton)
+        }
+    }
+
+    @objc private func handleAdChoicesPillTap() {
+        if feedbackOverlay.isHidden {
+            openFeedbackOverlay()
+        } else {
+            closeFeedbackOverlay()
+        }
+    }
+
+    @objc private func handleDismissFeedbackTap() {
+        closeFeedbackOverlay()
+    }
+
+    @objc private func handleMuteTap() {
+        submitAdFeedback(reasonCode: "not_interested", action: "mute")
     }
 
     @objc private func handleWhyThisAdTap() {
         guard let raw = activeDecision?.compliance?.why_this_ad_url,
               let url = URL(string: raw),
               url.scheme?.lowercased() == "https" || url.scheme?.lowercased() == "http" else { return }
+        closeFeedbackOverlay()
         onWhyThisAd?(url)
     }
 
     @objc private func handleDoNotSellTap() {
         guard let decision = activeDecision else { return }
+        closeFeedbackOverlay()
         onDoNotSell?(decision)
     }
 
@@ -1013,7 +1208,11 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     public func submitAdFeedback(reasonCode: String = "misleading", action: String = "report", comment: String = "") {
         guard let decision = activeDecision else { return }
         let inp = activeInput
-        isHidden = true
+        feedbackActionsStack.isHidden = true
+        feedbackTitleLabel.isHidden = true
+        feedbackConfirmationLabel.isHidden = false
+        feedbackOverlay.isHidden = false
+        bringSubviewToFront(feedbackOverlay)
         cleanupBox.invalidateTimer()
         Task { [client] in
             _ = try? await client.reportAdFeedback(

@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
@@ -18,7 +20,6 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -648,6 +649,9 @@ class AdsosBannerView @JvmOverloads constructor(
     private var defaultLayoutWidth: Int? = null
     private var defaultLayoutHeight: Int? = null
     private var mraidResizeCloseView: View? = null
+    private var compliancePillView: View? = null
+    private var complianceCloseView: View? = null
+    private var feedbackOverlayView: View? = null
     private var activeBundleEntryUrl: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var webView: WebView? = null
@@ -697,9 +701,25 @@ class AdsosBannerView @JvmOverloads constructor(
     }
 
     internal fun getMraidResizeCloseRegion(): View? = mraidResizeCloseView
+    internal fun getCompliancePillView(): View? = compliancePillView
+    internal fun getComplianceCloseView(): View? = complianceCloseView
+    internal fun getFeedbackOverlayView(): View? = feedbackOverlayView
     internal fun hasRenderedImpression(): Boolean = rendered
     internal fun hasRenderFailed(): Boolean = renderFailed
     internal fun getActiveBundleEntryUrl(): String? = activeBundleEntryUrl
+
+    private fun dp(value: Float): Int =
+        max(1, (value * max(1f, context.resources.displayMetrics.density)).roundToInt())
+
+    private fun buildPillDrawable(fillColor: Int, radiusDp: Float, strokeColor: Int? = null): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusDp * max(1f, context.resources.displayMetrics.density)
+            setColor(fillColor)
+            if (strokeColor != null) {
+                setStroke(max(1, dp(1f)), strokeColor)
+            }
+        }
 
     private fun removeMraidResizeCloseRegion() {
         val closeView = mraidResizeCloseView
@@ -796,12 +816,21 @@ class AdsosBannerView @JvmOverloads constructor(
         // MRAID 3.0 spec: host MUST always render an active >=50x50dp close tap target on resize().
         removeMraidResizeCloseRegion()
         val closeSizePx = max(50, (50f * density).roundToInt())
-        val closeRegion = Button(context).apply {
+        val closeRegion = TextView(context).apply {
             tag = "adsos-mraid-resize-close"
             text = if (useCustomClose) "" else "×"
-            textSize = 14f
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setBackgroundColor(if (useCustomClose) Color.TRANSPARENT else Color.argb(170, 15, 23, 42))
+            background = if (useCustomClose) {
+                null
+            } else {
+                GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xB30F172A.toInt())
+                }
+            }
             contentDescription = "Close resized ad"
             minimumWidth = closeSizePx
             minimumHeight = closeSizePx
@@ -1249,69 +1278,73 @@ class AdsosBannerView @JvmOverloads constructor(
     }
 
     private fun renderComplianceOverlay(decision: AdsosClient.Decision) {
+        compliancePillView = null
+        complianceCloseView = null
+        feedbackOverlayView = null
         val comp = decision.compliance ?: return
         val c = client ?: return
+        val style = decision.style ?: AdsosStyleTokens.defaults()
         val strings = c.resolveComplianceUiStrings(decision, locale)
-        val bar = LinearLayout(context).apply {
+
+        // In-frame translucent corner pill (#B30F172A, 12dp radius) with 0dp banner height inflation.
+        val pill = LinearLayout(context).apply {
+            tag = "adsos-compliance-pill"
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.argb(200, 15, 23, 42))
-            setPadding(8, 4, 8, 4)
+            background = buildPillDrawable(style.badgeBgColorInt(), 12f)
+            setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
         }
-        if (comp.adLabelRequired || comp.adLabelText.isNotEmpty()) {
-            bar.addView(TextView(context).apply {
-                text = strings["adLabel"] ?: comp.adLabelText
-                setTextColor(Color.WHITE)
-                textSize = 10f
-                setPadding(0, 0, 12, 0)
-            })
+        val adText = if (comp.adLabelRequired || comp.adLabelText.isNotEmpty()) {
+            strings["adLabel"] ?: comp.adLabelText.ifEmpty { "Ad" }
+        } else {
+            "Ad"
         }
-        if (comp.aiGenerated) {
-            bar.addView(TextView(context).apply {
-                text = strings["aiLabel"] ?: comp.aiDisclosureText
-                setTextColor(Color.LTGRAY)
-                textSize = 10f
-                setPadding(0, 0, 12, 0)
-            })
-        }
-        if (comp.whyThisAdRequired && comp.whyThisAdUrl.isNotEmpty()) {
-            bar.addView(TextView(context).apply {
-                text = strings["whyThisAd"] ?: "Why this ad"
-                setTextColor(Color.CYAN)
-                textSize = 10f
-                setPadding(0, 0, 12, 0)
-                setOnClickListener {
-                    if (comp.whyThisAdUrl.startsWith("https://") || comp.whyThisAdUrl.startsWith("http://")) {
-                        onWhyThisAd?.invoke(comp.whyThisAdUrl)
-                    }
-                }
-            })
-        }
-        if (comp.doNotSellLink) {
-            bar.addView(TextView(context).apply {
-                text = strings["doNotSell"] ?: "Do Not Sell My Info"
-                setTextColor(Color.LTGRAY)
-                textSize = 10f
-                setPadding(0, 0, 12, 0)
-                setOnClickListener {
-                    onDoNotSell?.invoke(decision)
-                }
-            })
-        }
-        bar.addView(TextView(context).apply {
-            text = strings["reportOrMute"] ?: "Report / Mute"
-            setTextColor(Color.LTGRAY)
+        pill.addView(TextView(context).apply {
+            tag = "adsos-compliance-ad-label"
+            text = adText
+            setTextColor(style.badgeTextColorInt())
             textSize = 10f
-            setPadding(0, 0, 12, 0)
-            setOnClickListener {
-                submitAdFeedback(decision, "misleading", "report")
-            }
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, dp(4f), 0)
         })
+        if (comp.aiGenerated) {
+            pill.addView(TextView(context).apply {
+                tag = "adsos-compliance-ai-label"
+                text = "· ${strings["aiLabel"] ?: comp.aiDisclosureText.ifEmpty { "AI" }}"
+                setTextColor(0xFFCBD5E1.toInt())
+                textSize = 9.5f
+                setPadding(0, 0, dp(4f), 0)
+            })
+        }
+        pill.addView(TextView(context).apply {
+            tag = "adsos-compliance-info"
+            text = "ⓘ"
+            setTextColor(style.badgeTextColorInt())
+            textSize = 11f
+            contentDescription = strings["reportOrMute"] ?: "Report / Mute"
+            setPadding(dp(2f), 0, dp(2f), 0)
+            setOnClickListener { openFeedbackOverlay(decision) }
+        })
+        pill.setOnClickListener { openFeedbackOverlay(decision) }
+        compliancePillView = pill
+
+        val cornerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val pillLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        )
+        cornerRow.addView(pill, pillLp)
+
         if (comp.oneClickCloseRequired) {
-            bar.addView(Button(context).apply {
-                text = "×"
-                textSize = 11f
-                contentDescription = "Close ad"
+            val touchPx = dp(44f)
+            val closeTarget = FrameLayout(context).apply {
+                tag = "adsos-compliance-close"
+                contentDescription = strings["closeAd"] ?: "Close ad"
+                minimumWidth = touchPx
+                minimumHeight = touchPx
                 setOnClickListener {
                     visibility = View.GONE
                     if (!rendered && !renderFailed && !passbackActive) {
@@ -1319,11 +1352,121 @@ class AdsosBannerView @JvmOverloads constructor(
                     }
                     onClose?.invoke()
                 }
-            })
+            }
+            val badgePx = dp(24f)
+            closeTarget.addView(
+                TextView(context).apply {
+                    text = "×"
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(style.badgeTextColorInt())
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(style.badgeBgColorInt())
+                    }
+                },
+                LayoutParams(badgePx, badgePx, Gravity.CENTER),
+            )
+            complianceCloseView = closeTarget
+            cornerRow.addView(closeTarget, LinearLayout.LayoutParams(touchPx, touchPx))
         }
-        if (bar.childCount > 0) {
-            addView(bar, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
+
+        val overlayLp = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(4f)
+            marginEnd = dp(4f)
         }
+        addView(cornerRow, overlayLp)
+    }
+
+    fun openFeedbackOverlay(decision: AdsosClient.Decision? = activeDecision) {
+        val d = decision ?: return
+        val c = client ?: return
+        closeFeedbackOverlay()
+        val comp = d.compliance
+        val strings = c.resolveComplianceUiStrings(d, locale)
+        val panel = LinearLayout(context).apply {
+            tag = "adsos-feedback-overlay"
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = buildPillDrawable(0xEB0F172A.toInt(), 12f, 0xFF334155.toInt())
+            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            isClickable = true
+        }
+        val chipsRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        val reasons = listOf(
+            Triple(strings["reportOrMute"] ?: "Mute ad", "repetitive", "mute"),
+            Triple("Misleading", "misleading", "report"),
+            Triple("Irrelevant", "irrelevant", "report"),
+        )
+        for ((label, reasonCode, action) in reasons) {
+            chipsRow.addView(
+                TextView(context).apply {
+                    tag = "adsos-feedback-chip-$reasonCode"
+                    text = label
+                    textSize = 10f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(0xFFF8FAFC.toInt())
+                    background = buildPillDrawable(0xFF1E293B.toInt(), 10f, 0xFF475569.toInt())
+                    setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+                    setOnClickListener { submitAdFeedback(d, reasonCode, action) }
+                },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(4f) },
+            )
+        }
+        if (comp != null && comp.whyThisAdRequired && comp.whyThisAdUrl.isNotEmpty()) {
+            chipsRow.addView(
+                TextView(context).apply {
+                    tag = "adsos-feedback-why"
+                    text = strings["whyThisAd"] ?: "Why this ad"
+                    textSize = 10f
+                    setTextColor(0xFF38BDF8.toInt())
+                    setPadding(dp(6f), dp(4f), dp(6f), dp(4f))
+                    setOnClickListener {
+                        if (comp.whyThisAdUrl.startsWith("https://") || comp.whyThisAdUrl.startsWith("http://")) {
+                            onWhyThisAd?.invoke(comp.whyThisAdUrl)
+                        }
+                    }
+                },
+            )
+        }
+        if (comp != null && comp.doNotSellLink) {
+            chipsRow.addView(
+                TextView(context).apply {
+                    tag = "adsos-feedback-dns"
+                    text = strings["doNotSell"] ?: "Do Not Sell My Info"
+                    textSize = 10f
+                    setTextColor(0xFFCBD5E1.toInt())
+                    setPadding(dp(6f), dp(4f), dp(6f), dp(4f))
+                    setOnClickListener { onDoNotSell?.invoke(d) }
+                },
+            )
+        }
+        chipsRow.addView(
+            TextView(context).apply {
+                tag = "adsos-feedback-cancel"
+                text = "✕"
+                textSize = 11f
+                setTextColor(0xFFCBD5E1.toInt())
+                setPadding(dp(6f), dp(4f), dp(4f), dp(4f))
+                setOnClickListener { closeFeedbackOverlay() }
+            },
+        )
+        panel.addView(chipsRow)
+        feedbackOverlayView = panel
+        addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun closeFeedbackOverlay() {
+        val existing = feedbackOverlayView ?: return
+        removeView(existing)
+        feedbackOverlayView = null
     }
 
     fun submitAdFeedback(

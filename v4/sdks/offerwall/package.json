@@ -4,5 +4,8 @@
   "description": "AdsOS 4.1 Offerwall & WiFi captive portal SDK for offerwall_wifi publisher inventory",
   "license": "MIT",
   "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
   "private": true
 }

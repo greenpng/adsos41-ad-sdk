@@ -279,3 +279,48 @@ test('uni-app P2-6 two-brand eventsOrigin and sdkConfig routing with endpoint fa
     'https://events-cfg.example.com/v1/events/batch',
   ]);
 });
+
+
+test('uni-app commercial UI: zero-clipping banner, 5 presentations (banner/native/dpa/interstitial/rewarded), and L1/L2 style tokens', () => {
+  const tokens = adsos.resolveStyleTokens({
+    tokens: {
+      theme: 'dark',
+      cta_bg: '#1e40af',
+      bg_color: 'url(javascript:alert(1))',
+      border_radius: '16px',
+    },
+  });
+  assert.equal(tokens.theme, 'dark');
+  assert.equal(tokens.ctaBg, '#1e40af');
+  assert.equal(tokens.bgColor, '#0f172a');
+  assert.equal(tokens.borderRadius, '16px');
+
+  const layout = adsos.resolveStyleLayout({
+    layout: {
+      direction: 'row',
+      gap: '10px',
+      blocks: ['sponsor', 'media', 'title', 'unknown_block', 'cta'],
+    },
+  });
+  assert.equal(layout.direction, 'row');
+  assert.equal(layout.gap, '10px');
+  assert.deepEqual(layout.blocks, ['sponsor', 'media', 'title', 'cta']);
+
+  assert.equal(adsos.resolvePresentation({ format: 'banner' }), 'banner');
+  assert.equal(adsos.resolvePresentation({ format: 'native_feed' }), 'native');
+  assert.equal(adsos.resolvePresentation({ products: [{ id: 'sku_1', title: 'Shoes' }] }), 'dpa');
+  assert.equal(adsos.resolvePresentation({ presentation: 'interstitial' }), 'interstitial');
+  assert.equal(adsos.resolvePresentation({ presentation: 'rewarded_video' }), 'rewarded');
+
+  const vueSrc = fs.readFileSync(path.resolve(__dirname, '../src/adsos-banner.vue'), 'utf8');
+  assert.ok(!vueSrc.includes('adsos-compliance-bar'), 'flow-space compliance bar must be replaced by corner overlay pill');
+  assert.match(vueSrc, /adsos-corner-pill/);
+  assert.match(vueSrc, /position:\s*absolute;\s*\n\s*top:\s*4px;\s*\n\s*right:\s*4px;/);
+  assert.match(vueSrc, /presentationMode === 'banner'/);
+  assert.match(vueSrc, /presentationMode === 'native'/);
+  assert.match(vueSrc, /presentationMode === 'dpa'/);
+  assert.match(vueSrc, /<scroll-view scroll-x="true" class="adsos-dpa-scroll">/);
+  assert.match(vueSrc, /presentationMode === 'interstitial'/);
+  assert.match(vueSrc, /presentationMode === 'rewarded'/);
+  assert.match(vueSrc, /width:\s*44px;\s*\n\s*height:\s*44px;/);
+});

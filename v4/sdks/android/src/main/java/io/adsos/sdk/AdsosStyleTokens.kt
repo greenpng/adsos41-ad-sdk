@@ -1,0 +1,278 @@
+package io.adsos.sdk
+
+import android.graphics.Color
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+
+/**
+ * L2 declarative layout configuration conforming to `adsos.ad-style/v1`.
+ */
+data class AdsosStyleLayout(
+    val direction: String = "column",
+    val gapDp: Float = 8f,
+    val align: String = "stretch",
+    val blocks: List<String> = listOf("media", "title", "body", "cta"),
+    val requiredBlocks: List<String> = listOf("title", "cta"),
+) {
+    fun sanitizedBlockOrder(): List<String> {
+        val allowed = setOf("media", "image", "video", "title", "body", "cta", "sponsor", "badge", "text")
+        val out = ArrayList<String>(blocks.size)
+        for (raw in blocks) {
+            val norm = raw.trim().lowercase(Locale.US)
+            if (norm in allowed && norm !in out) {
+                out.add(norm)
+            }
+        }
+        return if (out.isEmpty()) listOf("media", "title", "body", "cta") else out
+    }
+}
+
+/**
+ * L1/L2 commercial style token parser conforming to `adsos.ad-style/v1`.
+ * Rejects CSS/script injection tokens and falls back cleanly to crisp light/dark palettes.
+ */
+data class AdsosStyleTokens(
+    val schemaVersion: String = SCHEMA_VERSION,
+    val styleId: String = "",
+    val version: String = "1.0.0",
+    val level: String = "L1",
+    val darkMode: Boolean = false,
+    val bgColor: String = DEFAULT_LIGHT_BG,
+    val textColor: String = DEFAULT_LIGHT_TEXT,
+    val mutedTextColor: String = DEFAULT_LIGHT_MUTED,
+    val borderColor: String = DEFAULT_LIGHT_BORDER,
+    val ctaBgColor: String = DEFAULT_ACCENT,
+    val ctaTextColor: String = "#FFFFFF",
+    val ctaLabel: String = "Learn more",
+    val accentColor: String = DEFAULT_ACCENT,
+    val badgeBgColor: String = DEFAULT_BADGE_BG,
+    val badgeTextColor: String = DEFAULT_BADGE_TEXT,
+    val cornerRadiusDp: Float = 12f,
+    val paddingDp: Float = 12f,
+    val countdownSeconds: Int = 5,
+    val layout: AdsosStyleLayout = AdsosStyleLayout(),
+    val rawTokens: Map<String, String> = emptyMap(),
+) {
+    fun bgColorInt(): Int = parseColorInt(bgColor, if (darkMode) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt())
+    fun textColorInt(): Int = parseColorInt(textColor, if (darkMode) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt())
+    fun mutedTextColorInt(): Int = parseColorInt(mutedTextColor, if (darkMode) 0xFF94A3B8.toInt() else 0xFF475569.toInt())
+    fun borderColorInt(): Int = parseColorInt(borderColor, if (darkMode) 0xFF334155.toInt() else 0xFFE2E8F0.toInt())
+    fun ctaBgColorInt(): Int = parseColorInt(ctaBgColor, 0xFF2563EB.toInt())
+    fun ctaTextColorInt(): Int = parseColorInt(ctaTextColor, 0xFFFFFFFF.toInt())
+    fun accentColorInt(): Int = parseColorInt(accentColor, 0xFF2563EB.toInt())
+    fun badgeBgColorInt(): Int = parseColorInt(badgeBgColor, 0xB30F172A.toInt())
+    fun badgeTextColorInt(): Int = parseColorInt(badgeTextColor, 0xFFF8FAFC.toInt())
+
+    fun toCssVariables(): String {
+        val sb = StringBuilder()
+        sb.append("--adsos-bg:").append(toCssColor(bgColor, if (darkMode) DEFAULT_DARK_BG else DEFAULT_LIGHT_BG)).append(';')
+        sb.append("--adsos-text:").append(toCssColor(textColor, if (darkMode) DEFAULT_DARK_TEXT else DEFAULT_LIGHT_TEXT)).append(';')
+        sb.append("--adsos-muted:").append(toCssColor(mutedTextColor, if (darkMode) DEFAULT_DARK_MUTED else DEFAULT_LIGHT_MUTED)).append(';')
+        sb.append("--adsos-border:").append(toCssColor(borderColor, if (darkMode) DEFAULT_DARK_BORDER else DEFAULT_LIGHT_BORDER)).append(';')
+        sb.append("--adsos-cta-bg:").append(toCssColor(ctaBgColor, DEFAULT_ACCENT)).append(';')
+        sb.append("--adsos-cta-text:").append(toCssColor(ctaTextColor, "#FFFFFF")).append(';')
+        sb.append("--adsos-accent:").append(toCssColor(accentColor, DEFAULT_ACCENT)).append(';')
+        sb.append("--adsos-badge-bg:").append(toCssColor(badgeBgColor, DEFAULT_BADGE_BG)).append(';')
+        sb.append("--adsos-badge-text:").append(toCssColor(badgeTextColor, DEFAULT_BADGE_TEXT)).append(';')
+        sb.append("--adsos-radius:").append(cornerRadiusDp.toInt()).append("px;")
+        sb.append("--adsos-pad:").append(paddingDp.toInt()).append("px;")
+        return sb.toString()
+    }
+
+    companion object {
+        const val SCHEMA_VERSION = "adsos.ad-style/v1"
+        const val DEFAULT_LIGHT_BG = "#FFFFFF"
+        const val DEFAULT_LIGHT_TEXT = "#0F172A"
+        const val DEFAULT_LIGHT_MUTED = "#475569"
+        const val DEFAULT_LIGHT_BORDER = "#E2E8F0"
+        const val DEFAULT_DARK_BG = "#0F172A"
+        const val DEFAULT_DARK_TEXT = "#F8FAFC"
+        const val DEFAULT_DARK_MUTED = "#94A3B8"
+        const val DEFAULT_DARK_BORDER = "#334155"
+        const val DEFAULT_ACCENT = "#2563EB"
+        const val DEFAULT_BADGE_BG = "#B30F172A"
+        const val DEFAULT_BADGE_TEXT = "#F8FAFC"
+
+        private val SAFE_TOKEN_REGEX = Regex("^[A-Za-z0-9#(),.% _:/'\"-]{1,128}$")
+        private val HEX_COLOR_REGEX = Regex("^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
+        private val NUMBER_PREFIX_REGEX = Regex("^([0-9]+(?:\\.[0-9]+)?)")
+
+        fun sanitizeTokenValue(raw: String?): String? {
+            val v = raw?.trim().orEmpty()
+            if (v.isEmpty() || v.length > 128) return null
+            val low = v.lowercase(Locale.US)
+            if (low.contains("url(") || low.contains("javascript:") || low.contains("expression(")) {
+                return null
+            }
+            if (v.indexOfAny(charArrayOf(';', '{', '}', '<', '>', '\\')) >= 0) {
+                return null
+            }
+            return if (SAFE_TOKEN_REGEX.matches(v)) v else null
+        }
+
+        fun normalizeHexColor(raw: String?, fallback: String): String {
+            val safe = sanitizeTokenValue(raw) ?: return fallback
+            if (!HEX_COLOR_REGEX.matches(safe)) return fallback
+            if (safe.length == 4) {
+                val r = safe[1]
+                val g = safe[2]
+                val b = safe[3]
+                return "#$r$r$g$g$b$b".uppercase(Locale.US)
+            }
+            return safe.uppercase(Locale.US)
+        }
+
+        fun toCssColor(raw: String?, fallback: String): String {
+            val norm = normalizeHexColor(raw, fallback)
+            if (norm.length == 9 && norm.startsWith("#")) {
+                val a = norm.substring(1, 3).toIntOrNull(16) ?: 255
+                val r = norm.substring(3, 5).toIntOrNull(16) ?: 15
+                val g = norm.substring(5, 7).toIntOrNull(16) ?: 23
+                val b = norm.substring(7, 9).toIntOrNull(16) ?: 42
+                return String.format(Locale.US, "rgba(%d,%d,%d,%.2f)", r, g, b, a / 255.0)
+            }
+            return norm
+        }
+
+        fun parseColorInt(raw: String?, fallback: Int): Int {
+            val hex = raw?.trim().orEmpty()
+            if (!HEX_COLOR_REGEX.matches(hex)) return fallback
+            val normalized = if (hex.length == 4) {
+                "#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}"
+            } else {
+                hex
+            }
+            return runCatching { Color.parseColor(normalized) }.getOrDefault(fallback)
+        }
+
+        fun parseDp(raw: String?, fallback: Float, minVal: Float = 0f, maxVal: Float = 48f): Float {
+            val safe = sanitizeTokenValue(raw) ?: return fallback
+            val m = NUMBER_PREFIX_REGEX.find(safe) ?: return fallback
+            val parsed = m.groupValues[1].toFloatOrNull() ?: return fallback
+            return parsed.coerceIn(minVal, maxVal)
+        }
+
+        fun parseCountdown(raw: String?, fallback: Int = 5): Int {
+            val safe = sanitizeTokenValue(raw) ?: return fallback
+            val m = NUMBER_PREFIX_REGEX.find(safe) ?: return fallback
+            val parsed = m.groupValues[1].toFloatOrNull()?.toInt() ?: return fallback
+            return parsed.coerceIn(0, 60)
+        }
+
+        fun defaults(darkMode: Boolean = false): AdsosStyleTokens = AdsosStyleTokens(
+            darkMode = darkMode,
+            bgColor = if (darkMode) DEFAULT_DARK_BG else DEFAULT_LIGHT_BG,
+            textColor = if (darkMode) DEFAULT_DARK_TEXT else DEFAULT_LIGHT_TEXT,
+            mutedTextColor = if (darkMode) DEFAULT_DARK_MUTED else DEFAULT_LIGHT_MUTED,
+            borderColor = if (darkMode) DEFAULT_DARK_BORDER else DEFAULT_LIGHT_BORDER,
+        )
+
+        fun parse(obj: JSONObject?, systemDark: Boolean = false): AdsosStyleTokens {
+            if (obj == null) return defaults(systemDark)
+            val cleanTokens = LinkedHashMap<String, String>()
+            val tokObj = obj.optJSONObject("tokens")
+            if (tokObj != null) {
+                val keys = tokObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val nk = k.trim().lowercase(Locale.US)
+                    if (nk.isEmpty() || nk.length > 48) continue
+                    val rawVal = if (tokObj.isNull(k)) null else tokObj.opt(k)?.toString()
+                    val cleanVal = sanitizeTokenValue(rawVal)
+                    if (cleanVal != null) {
+                        cleanTokens[nk] = cleanVal
+                    }
+                }
+            }
+
+            fun pick(vararg keys: String): String? {
+                for (k in keys) {
+                    val v = cleanTokens[k]
+                    if (!v.isNullOrEmpty()) return v
+                }
+                return null
+            }
+
+            val darkToken = pick("dark_mode", "theme", "color_scheme")?.lowercase(Locale.US)
+            val isDark = when (darkToken) {
+                "true", "1", "dark" -> true
+                "false", "0", "light" -> false
+                else -> systemDark
+            }
+            val base = defaults(isDark)
+            val accent = normalizeHexColor(pick("accent_color", "cta_bg", "cta_bg_color"), base.accentColor)
+            val ctaBg = normalizeHexColor(pick("cta_bg", "cta_bg_color", "accent_color"), accent)
+
+            val layoutObj = obj.optJSONObject("layout")
+            val layout = if (layoutObj != null) {
+                val dir = layoutObj.optString("direction", "column").trim().lowercase(Locale.US)
+                val safeDir = if (dir == "row") "row" else "column"
+                val align = layoutObj.optString("align", "stretch").trim().lowercase(Locale.US)
+                val safeAlign = if (align in setOf("start", "center", "end", "stretch")) align else "stretch"
+                AdsosStyleLayout(
+                    direction = safeDir,
+                    gapDp = parseDp(layoutObj.optString("gap", ""), 8f, 0f, 32f),
+                    align = safeAlign,
+                    blocks = readStringList(layoutObj.optJSONArray("blocks"), listOf("media", "title", "body", "cta")),
+                    requiredBlocks = readStringList(layoutObj.optJSONArray("required_blocks"), listOf("title", "cta")),
+                )
+            } else {
+                AdsosStyleLayout()
+            }
+
+            val rawLevel = obj.optString("level", "L1").trim().uppercase(Locale.US)
+            val safeLevel = if (rawLevel in setOf("L1", "L2", "L3")) rawLevel else "L1"
+            val schemaVer = obj.optString("schema_version", SCHEMA_VERSION).ifBlank { SCHEMA_VERSION }
+            val ctaLabel = pick("cta_label", "cta_text_label") ?: base.ctaLabel
+
+            return AdsosStyleTokens(
+                schemaVersion = schemaVer,
+                styleId = obj.optString("style_id", "").trim(),
+                version = obj.optString("version", "1.0.0").ifBlank { "1.0.0" },
+                level = safeLevel,
+                darkMode = isDark,
+                bgColor = normalizeHexColor(pick("bg_color", "background_color", "surface_color"), base.bgColor),
+                textColor = normalizeHexColor(pick("text_color", "foreground_color"), base.textColor),
+                mutedTextColor = normalizeHexColor(pick("muted_text_color", "secondary_text_color"), base.mutedTextColor),
+                borderColor = normalizeHexColor(pick("border_color"), base.borderColor),
+                ctaBgColor = ctaBg,
+                ctaTextColor = normalizeHexColor(pick("cta_text", "cta_text_color"), base.ctaTextColor),
+                ctaLabel = ctaLabel,
+                accentColor = accent,
+                badgeBgColor = normalizeHexColor(pick("badge_bg", "badge_bg_color"), base.badgeBgColor),
+                badgeTextColor = normalizeHexColor(pick("badge_text", "badge_text_color"), base.badgeTextColor),
+                cornerRadiusDp = parseDp(pick("border_radius", "corner_radius"), base.cornerRadiusDp, 0f, 32f),
+                paddingDp = parseDp(pick("padding", "card_padding"), base.paddingDp, 4f, 32f),
+                countdownSeconds = parseCountdown(pick("countdown_seconds", "countdown_sec"), base.countdownSeconds),
+                layout = layout,
+                rawTokens = cleanTokens,
+            )
+        }
+
+        private fun readStringList(arr: JSONArray?, fallback: List<String>): List<String> {
+            if (arr == null || arr.length() == 0) return fallback
+            val out = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "").trim().lowercase(Locale.US)
+                if (item.isNotEmpty()) out.add(item)
+            }
+            return if (out.isEmpty()) fallback else out
+        }
+
+        fun escapeHtml(raw: String): String {
+            val sb = StringBuilder(raw.length + 16)
+            for (ch in raw) {
+                when (ch) {
+                    '&' -> sb.append("&amp;")
+                    '<' -> sb.append("&lt;")
+                    '>' -> sb.append("&gt;")
+                    '"' -> sb.append("&quot;")
+                    '\'' -> sb.append("&#39;")
+                    else -> sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+    }
+}

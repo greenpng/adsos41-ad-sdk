@@ -1,5 +1,670 @@
 'use strict';
 
+const COMPLIANCE_I18N_LABELS = {
+  'zh-CN': {
+    adLabel: '广告',
+    whyThisAd: '为什么看到此广告',
+    reportAd: '举报广告',
+    muteAd: '隐藏此任务',
+    feedbackSubmitted: '已提交反馈',
+    close: '关闭',
+    hallTitle: '任务奖励大厅',
+    hallSubtitle: '完成精选任务即可实时领取奖励',
+    balanceLabel: '当前余额',
+    startCta: '去完成',
+    inProgressCta: '领取奖励',
+    claimedCta: '已领取 ✓',
+    availableSuffix: '项任务可领',
+    emptyTitle: '暂无可用任务',
+    emptySubtitle: '请稍后刷新查看最新奖励任务',
+    refreshLabel: '刷新任务'
+  },
+  'en': {
+    adLabel: 'Ad',
+    whyThisAd: 'Why this ad',
+    reportAd: 'Report misleading',
+    muteAd: 'Hide this offer',
+    feedbackSubmitted: 'Feedback submitted',
+    close: 'Close',
+    hallTitle: 'Rewards Task Hall',
+    hallSubtitle: 'Complete quick tasks to earn instant rewards',
+    balanceLabel: 'Reward Balance',
+    startCta: 'Start',
+    inProgressCta: 'In Progress',
+    claimedCta: 'Claimed ✓',
+    availableSuffix: 'Offers Available',
+    emptyTitle: 'No offers available right now',
+    emptySubtitle: 'Check back soon for new reward tasks',
+    refreshLabel: 'Refresh'
+  }
+};
+
+const SAFE_STYLE_TOKEN_RE = /^[A-Za-z0-9#(),.% _:/'"-]{1,128}$/;
+
+function sanitizeStyleTokenValue(raw) {
+  const val = String(raw == null ? '' : raw).trim();
+  if (!val || val.length > 128) return '';
+  const low = val.toLowerCase();
+  if (
+    low.indexOf('url(') >= 0 ||
+    low.indexOf('javascript:') >= 0 ||
+    low.indexOf('vbscript:') >= 0 ||
+    low.indexOf('expression(') >= 0 ||
+    /[;{}<>\\]/.test(val) ||
+    !SAFE_STYLE_TOKEN_RE.test(val)
+  ) {
+    return '';
+  }
+  return val;
+}
+
+function escapeHtml(raw) {
+  return String(raw == null ? '' : raw)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHref(raw) {
+  const val = String(raw == null ? '' : raw).trim();
+  if (!val) return '';
+  if (/^https?:\/\//i.test(val) || (val.charAt(0) === '/' && val.charAt(1) !== '/' && val.charAt(1) !== '\\')) {
+    return val;
+  }
+  return '';
+}
+
+function sanitizeImageUrl(raw) {
+  const val = String(raw == null ? '' : raw).trim();
+  if (!val) return '';
+  if (
+    /^https?:\/\//i.test(val) ||
+    (val.charAt(0) === '/' && val.charAt(1) !== '/' && val.charAt(1) !== '\\') ||
+    /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(val)
+  ) {
+    return val;
+  }
+  return '';
+}
+
+function normalizeTokenMap(style) {
+  const out = {};
+  const raw = style && typeof style === 'object'
+    ? (style.tokens && typeof style.tokens === 'object' ? style.tokens : style)
+    : null;
+  if (!raw) return out;
+  const keys = Object.keys(raw);
+  for (let i = 0; i < keys.length; i++) {
+    const k = String(keys[i] || '').toLowerCase().trim();
+    if (!k || k === 'layout' || k === 'tokens') continue;
+    const v = sanitizeStyleTokenValue(raw[keys[i]]);
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
+function pickToken(tokens, keys, fallback) {
+  for (let i = 0; i < keys.length; i++) {
+    if (tokens[keys[i]]) return tokens[keys[i]];
+  }
+  return fallback;
+}
+
+function isDarkHex(color) {
+  const m = String(color || '').trim().match(/^#([0-9a-f]{6})$/i);
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return lum < 0.35;
+}
+
+function resolveOfferwallStyleTokens(style, opts) {
+  const o = opts || {};
+  const tokens = normalizeTokenMap(style);
+  const explicitTheme = String(o.theme || tokens.theme || tokens.mode || '').toLowerCase().trim();
+  const inferredDark = explicitTheme === 'dark' || (!explicitTheme && isDarkHex(tokens.bg_color || tokens.bg || tokens.background));
+  const theme = inferredDark ? 'dark' : 'light';
+
+  const defaults = theme === 'dark'
+    ? {
+        bgColor: '#0b1120',
+        surfaceColor: '#1e293b',
+        textColor: '#f8fafc',
+        mutedColor: '#cbd5e1',
+        borderColor: '#334155',
+        borderRadius: '14px',
+        ctaBg: '#2563eb',
+        ctaText: '#ffffff',
+        claimedBg: '#15803d',
+        claimedText: '#ffffff',
+        inProgressBg: '#b45309',
+        inProgressText: '#ffffff',
+        badgeBg: 'rgba(15, 23, 42, 0.88)',
+        badgeText: '#f8fafc',
+        tagBg: '#0f172a',
+        tagText: '#e2e8f0',
+        headerBg: 'linear-gradient(135deg, #0f172a 0%, #1e3a8a 58%, #115e59 100%)',
+        headerText: '#ffffff',
+        headerSubtext: '#e2e8f0',
+        balancePillBg: 'rgba(15, 23, 42, 0.65)',
+        balancePillText: '#fbbf24',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
+      }
+    : {
+        bgColor: '#f1f5f9',
+        surfaceColor: '#ffffff',
+        textColor: '#0f172a',
+        mutedColor: '#475569',
+        borderColor: '#e2e8f0',
+        borderRadius: '14px',
+        ctaBg: '#1d4ed8',
+        ctaText: '#ffffff',
+        claimedBg: '#15803d',
+        claimedText: '#ffffff',
+        inProgressBg: '#b45309',
+        inProgressText: '#ffffff',
+        badgeBg: 'rgba(15, 23, 42, 0.82)',
+        badgeText: '#f8fafc',
+        tagBg: '#f1f5f9',
+        tagText: '#334155',
+        headerBg: 'linear-gradient(135deg, #1e3a8a 0%, #1d4ed8 55%, #0f766e 100%)',
+        headerText: '#ffffff',
+        headerSubtext: '#e0f2fe',
+        balancePillBg: 'rgba(15, 23, 42, 0.36)',
+        balancePillText: '#fef08a',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
+      };
+
+  return {
+    theme,
+    bgColor: pickToken(tokens, ['bg_color', 'bg', 'background'], defaults.bgColor),
+    surfaceColor: pickToken(tokens, ['surface_color', 'card_bg', 'panel_bg'], defaults.surfaceColor),
+    textColor: pickToken(tokens, ['text_color', 'text', 'color', 'fg_color'], defaults.textColor),
+    mutedColor: pickToken(tokens, ['muted_color', 'muted', 'secondary_text'], defaults.mutedColor),
+    borderColor: pickToken(tokens, ['border_color', 'border'], defaults.borderColor),
+    borderRadius: pickToken(tokens, ['border_radius', 'radius'], defaults.borderRadius),
+    ctaBg: pickToken(tokens, ['cta_bg', 'ctabg', 'accent_color', 'accent', 'primary_color'], defaults.ctaBg),
+    ctaText: pickToken(tokens, ['cta_text', 'cta_color', 'ctatext'], defaults.ctaText),
+    claimedBg: pickToken(tokens, ['claimed_bg', 'success_bg'], defaults.claimedBg),
+    claimedText: pickToken(tokens, ['claimed_text', 'success_text'], defaults.claimedText),
+    inProgressBg: pickToken(tokens, ['in_progress_bg', 'warning_bg'], defaults.inProgressBg),
+    inProgressText: pickToken(tokens, ['in_progress_text', 'warning_text'], defaults.inProgressText),
+    badgeBg: pickToken(tokens, ['badge_bg'], defaults.badgeBg),
+    badgeText: pickToken(tokens, ['badge_text', 'badge_color'], defaults.badgeText),
+    tagBg: pickToken(tokens, ['tag_bg'], defaults.tagBg),
+    tagText: pickToken(tokens, ['tag_text'], defaults.tagText),
+    headerBg: pickToken(tokens, ['header_bg', 'header_gradient'], defaults.headerBg),
+    headerText: pickToken(tokens, ['header_text'], defaults.headerText),
+    headerSubtext: pickToken(tokens, ['header_subtext'], defaults.headerSubtext),
+    balancePillBg: pickToken(tokens, ['balance_pill_bg'], defaults.balancePillBg),
+    balancePillText: pickToken(tokens, ['balance_pill_text'], defaults.balancePillText),
+    fontFamily: pickToken(tokens, ['font_family'], defaults.fontFamily)
+  };
+}
+
+function formatRewardAmount(amount, currency, rewardLabel) {
+  if (rewardLabel) return String(rewardLabel);
+  const num = Number(amount);
+  const cur = String(currency || 'Coins').trim();
+  if (!Number.isFinite(num) || num <= 0) return '+100 ' + cur;
+  if (cur.toUpperCase() === 'USD' || cur === '$') {
+    return '+$' + num.toFixed(2);
+  }
+  return '+' + Math.round(num).toLocaleString('en-US') + ' ' + cur;
+}
+
+function formatBalance(balance, currency) {
+  const num = Number(balance || 0);
+  const cur = String(currency || 'Coins').trim();
+  if (cur.toUpperCase() === 'USD' || cur === '$') {
+    return '$' + (Number.isFinite(num) ? num : 0).toFixed(2);
+  }
+  return Math.round(Number.isFinite(num) ? num : 0).toLocaleString('en-US') + ' ' + cur;
+}
+
+function normalizeOffer(raw, idx, fallbackCurrency) {
+  const r = raw || {};
+  const id = String(r.id || r.taskId || r.task_id || r.requestId || ('offer_' + (idx + 1)));
+  const taskId = String(r.taskId || r.task_id || id);
+  const rawStatus = String(r.status || 'available').toLowerCase().trim();
+  const status = rawStatus === 'claimed' || rawStatus === 'completed'
+    ? 'claimed'
+    : (rawStatus === 'in_progress' || rawStatus === 'started' ? 'in_progress' : 'available');
+  const payoutMicros = Number(r.payoutMicros != null ? r.payoutMicros : (r.payout_micros || 0)) || 0;
+  const currency = String(r.currency || fallbackCurrency || 'Coins');
+  let rewardAmount = Number(r.rewardAmount != null ? r.rewardAmount : r.reward_amount);
+  if (!Number.isFinite(rewardAmount) || rewardAmount <= 0) {
+    if (payoutMicros > 0) {
+      rewardAmount = currency.toUpperCase() === 'USD' || currency === '$'
+        ? payoutMicros / 1000000
+        : Math.max(10, Math.round(payoutMicros / 1000));
+    } else {
+      rewardAmount = currency.toUpperCase() === 'USD' || currency === '$' ? 1.5 : 500;
+    }
+  }
+  const steps = Array.isArray(r.steps) && r.steps.length > 0
+    ? r.steps.map((s) => String(s || '').trim()).filter(Boolean)
+    : (Array.isArray(r.tags) && r.tags.length > 0
+        ? r.tags.map((s) => String(s || '').trim()).filter(Boolean)
+        : ['1. Open Offer', '2. Complete Action']);
+  const title = String(r.title || r.headline || 'Featured Partner Offer');
+  const subtitle = String(r.subtitle || r.body || r.description || 'Complete the required steps to earn instant credit.');
+  const brandName = String(r.brandName || r.brand_name || r.sponsorName || r.sponsor || 'Partner');
+  const initials = brandName.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
+  const iconUrl = sanitizeImageUrl(r.iconUrl || r.icon_url || r.imageUrl || r.image_url || '');
+  const landingUrl = sanitizeHref(
+    r.resolvedLandingUrl || r.resolved_landing_url || r.clickRedirectUrl || r.click_redirect_url || r.landingUrl || r.landing_url || ''
+  );
+  const whyThisAdUrl = sanitizeHref(
+    (r.compliance && (r.compliance.why_this_ad_url || r.compliance.whyThisAdUrl)) || r.whyThisAdUrl || ''
+  );
+  const adLabel = String((r.compliance && r.compliance.ad_label_text) || '');
+
+  return {
+    id,
+    taskId,
+    requestId: String(r.requestId || r.request_id || ''),
+    campaignId: String(r.campaignId || r.campaign_id || ''),
+    creativeId: String(r.creativeId || r.creative_id || ''),
+    siteId: String(r.siteId || r.site_id || ''),
+    zoneId: String(r.zoneId || r.zone_id || ''),
+    publisherId: String(r.publisherId || r.publisher_id || ''),
+    title,
+    subtitle,
+    brandName,
+    initials,
+    iconUrl,
+    landingUrl,
+    whyThisAdUrl,
+    adLabel,
+    steps,
+    status,
+    rewardAmount,
+    rewardLabel: formatRewardAmount(rewardAmount, currency, r.rewardLabel || r.reward_label),
+    payoutMicros: payoutMicros || (currency.toUpperCase() === 'USD' || currency === '$' ? Math.round(rewardAmount * 1000000) : Math.round(rewardAmount * 1000)),
+    currency,
+    signature: String(r.signature || ''),
+    nonce: String(r.nonce || ''),
+    style: r.style || null,
+    reported: Boolean(r.reported)
+  };
+}
+
+function renderOfferwallHtml(offers, opts) {
+  const o = opts || {};
+  const locale = o.locale && COMPLIANCE_I18N_LABELS[o.locale] ? o.locale : 'en';
+  const labels = COMPLIANCE_I18N_LABELS[locale];
+  const rawList = Array.isArray(offers) ? offers : [];
+  const firstOfferStyle = rawList.find((item) => item && item.style)?.style || null;
+  const tokens = resolveOfferwallStyleTokens(o.style || firstOfferStyle, o);
+  const currency = String(o.currency || 'Coins');
+  const normalized = rawList.map((item, idx) => normalizeOffer(item, idx, currency)).filter((item) => !item.reported);
+  const availableCount = normalized.filter((item) => item.status !== 'claimed').length;
+  const claimedCount = normalized.filter((item) => item.status === 'claimed').length;
+  const hallTitle = escapeHtml(o.title || labels.hallTitle);
+  const hallSubtitle = escapeHtml(o.subtitle || labels.hallSubtitle);
+  const balanceLabel = escapeHtml(o.balanceLabel || labels.balanceLabel);
+  const balanceText = escapeHtml(formatBalance(o.balance || 0, currency));
+  const maxWidth = sanitizeStyleTokenValue(o.maxWidth || '480px') || '480px';
+  const openFeedbackId = String(o.openFeedbackOfferId || '');
+
+  const iconGradients = [
+    'linear-gradient(135deg, #1d4ed8 0%, #3b82f6 100%)',
+    'linear-gradient(135deg, #0f766e 0%, #14b8a6 100%)',
+    'linear-gradient(135deg, #7c3aed 0%, #a855f7 100%)',
+    'linear-gradient(135deg, #b45309 0%, #f59e0b 100%)'
+  ];
+
+  const cardsHtml = normalized.length === 0
+    ? '<div class="adsos-ow-empty">' +
+        '<div class="adsos-ow-empty-title">' + escapeHtml(labels.emptyTitle) + '</div>' +
+        '<div class="adsos-ow-empty-sub">' + escapeHtml(labels.emptySubtitle) + '</div>' +
+        '<button type="button" class="adsos-ow-refresh-btn" data-adsos-ow-refresh="1">' + escapeHtml(labels.refreshLabel) + '</button>' +
+      '</div>'
+    : normalized.map((offer, idx) => {
+        const isClaimed = offer.status === 'claimed';
+        const isInProgress = offer.status === 'in_progress';
+        const stateText = isClaimed
+          ? labels.claimedCta
+          : (isInProgress ? labels.inProgressCta : labels.startCta);
+        const ctaClass = isClaimed
+          ? 'adsos-ow-cta adsos-ow-cta--claimed'
+          : (isInProgress ? 'adsos-ow-cta adsos-ow-cta--progress' : 'adsos-ow-cta adsos-ow-cta--start');
+        const iconHtml = offer.iconUrl
+          ? '<img class="adsos-ow-icon-img" src="' + escapeHtml(offer.iconUrl) + '" alt="' + escapeHtml(offer.brandName) + '" width="52" height="52" loading="lazy" />'
+          : '<div class="adsos-ow-icon-fallback" style="background:' + iconGradients[idx % iconGradients.length] + '">' + escapeHtml(offer.initials) + '</div>';
+        const stepsHtml = offer.steps.slice(0, 3).map((step) =>
+          '<span class="adsos-ow-step-tag">' + escapeHtml(step) + '</span>'
+        ).join('');
+        const adBadgeText = escapeHtml(offer.adLabel || labels.adLabel);
+        const showMenu = openFeedbackId && openFeedbackId === offer.id;
+        const whyLinkHtml = offer.whyThisAdUrl
+          ? '<a class="adsos-ow-fb-item" href="' + escapeHtml(offer.whyThisAdUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(labels.whyThisAd) + '</a>'
+          : '';
+        return (
+          '<article class="adsos-ow-card" data-adsos-offer-id="' + escapeHtml(offer.id) + '" data-adsos-status="' + escapeHtml(offer.status) + '">' +
+            '<div class="adsos-ow-card-top">' +
+              '<div class="adsos-ow-icon-wrap">' + iconHtml + '</div>' +
+              '<div class="adsos-ow-card-body">' +
+                '<div class="adsos-ow-card-meta">' +
+                  '<span class="adsos-ow-brand">' + escapeHtml(offer.brandName) + '</span>' +
+                  '<button type="button" class="adsos-ow-adchoices-btn" data-adsos-ow-menu-toggle="' + escapeHtml(offer.id) + '" aria-label="' + adBadgeText + ' info">' + adBadgeText + ' · ⓘ</button>' +
+                '</div>' +
+                '<h3 class="adsos-ow-card-title">' + escapeHtml(offer.title) + '</h3>' +
+                '<p class="adsos-ow-card-subtitle">' + escapeHtml(offer.subtitle) + '</p>' +
+              '</div>' +
+            '</div>' +
+            '<div class="adsos-ow-card-footer">' +
+              '<div class="adsos-ow-steps">' + stepsHtml + '</div>' +
+              '<button type="button" class="' + ctaClass + '" data-adsos-ow-cta="' + escapeHtml(offer.id) + '" data-adsos-status="' + escapeHtml(offer.status) + '"' + (isClaimed ? ' disabled' : '') + '>' +
+                '<span class="adsos-ow-cta-reward">' + escapeHtml(offer.rewardLabel) + '</span>' +
+                '<span class="adsos-ow-cta-state">' + escapeHtml(stateText) + '</span>' +
+              '</button>' +
+            '</div>' +
+            '<div class="adsos-ow-feedback-menu' + (showMenu ? ' is-open' : '') + '" data-adsos-ow-menu="' + escapeHtml(offer.id) + '"' + (showMenu ? '' : ' hidden') + '>' +
+              whyLinkHtml +
+              '<button type="button" class="adsos-ow-fb-item" data-adsos-ow-report="' + escapeHtml(offer.id) + '" data-reason="misleading" data-action="report">' + escapeHtml(labels.reportAd) + '</button>' +
+              '<button type="button" class="adsos-ow-fb-item" data-adsos-ow-report="' + escapeHtml(offer.id) + '" data-reason="repetitive" data-action="mute">' + escapeHtml(labels.muteAd) + '</button>' +
+            '</div>' +
+          '</article>'
+        );
+      }).join('');
+
+  const css = [
+    '.adsos-ow-root{box-sizing:border-box;width:100%;max-width:' + maxWidth + ';margin:0 auto;padding:12px;background:' + tokens.bgColor + ';color:' + tokens.textColor + ';font-family:' + tokens.fontFamily + ';border-radius:' + tokens.borderRadius + ';overflow-x:hidden;}',
+    '.adsos-ow-root *,.adsos-ow-root *::before,.adsos-ow-root *::after{box-sizing:border-box;}',
+    '.adsos-ow-header{background:' + tokens.headerBg + ';color:' + tokens.headerText + ';border-radius:12px;padding:16px;margin-bottom:12px;box-shadow:0 6px 18px rgba(15,23,42,0.16);}',
+    '.adsos-ow-header-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;}',
+    '.adsos-ow-title{margin:0;font-size:18px;font-weight:700;line-height:1.25;color:' + tokens.headerText + ';}',
+    '.adsos-ow-subtitle{margin:4px 0 0;font-size:12px;line-height:1.4;color:' + tokens.headerSubtext + ';}',
+    '.adsos-ow-balance-pill{display:inline-flex;flex-direction:column;align-items:flex-end;padding:8px 12px;border-radius:10px;background:' + tokens.balancePillBg + ';border:1px solid rgba(255,255,255,0.22);min-width:110px;}',
+    '.adsos-ow-balance-label{font-size:10px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:' + tokens.headerSubtext + ';}',
+    '.adsos-ow-balance-val{font-size:17px;font-weight:800;line-height:1.2;color:' + tokens.balancePillText + ';margin-top:2px;}',
+    '.adsos-ow-header-stats{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:11px;font-weight:600;color:' + tokens.headerSubtext + ';}',
+    '.adsos-ow-stat-chip{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;background:rgba(15,23,42,0.28);color:' + tokens.headerText + ';}',
+    '.adsos-ow-list{display:flex;flex-direction:column;gap:10px;}',
+    '.adsos-ow-card{position:relative;background:' + tokens.surfaceColor + ';border:1px solid ' + tokens.borderColor + ';border-radius:12px;padding:12px;box-shadow:0 2px 8px rgba(15,23,42,0.06);}',
+    '.adsos-ow-card-top{display:flex;align-items:flex-start;gap:12px;}',
+    '.adsos-ow-icon-wrap{flex:0 0 52px;width:52px;height:52px;border-radius:12px;overflow:hidden;}',
+    '.adsos-ow-icon-img{display:block;width:52px;height:52px;object-fit:cover;border-radius:12px;}',
+    '.adsos-ow-icon-fallback{width:52px;height:52px;border-radius:12px;display:flex;align-items:center;justify-content:center;color:#ffffff;font-weight:800;font-size:18px;letter-spacing:0.02em;}',
+    '.adsos-ow-card-body{flex:1 1 auto;min-width:0;}',
+    '.adsos-ow-card-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:3px;}',
+    '.adsos-ow-brand{font-size:11px;font-weight:600;color:' + tokens.mutedColor + ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+    '.adsos-ow-adchoices-btn{border:0;cursor:pointer;padding:2px 7px;border-radius:999px;background:' + tokens.badgeBg + ';color:' + tokens.badgeText + ';font-size:10px;font-weight:600;line-height:1.4;white-space:nowrap;}',
+    '.adsos-ow-card-title{margin:0;font-size:15px;font-weight:700;line-height:1.3;color:' + tokens.textColor + ';}',
+    '.adsos-ow-card-subtitle{margin:3px 0 0;font-size:12px;line-height:1.4;color:' + tokens.mutedColor + ';}',
+    '.adsos-ow-card-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid ' + tokens.borderColor + ';flex-wrap:wrap;}',
+    '.adsos-ow-steps{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1 1 160px;min-width:0;}',
+    '.adsos-ow-step-tag{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;background:' + tokens.tagBg + ';color:' + tokens.tagText + ';font-size:11px;font-weight:500;line-height:1.3;}',
+    '.adsos-ow-cta{border:0;cursor:pointer;display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:700;line-height:1.2;white-space:nowrap;transition:transform 0.12s ease,opacity 0.12s ease;}',
+    '.adsos-ow-cta--start{background:' + tokens.ctaBg + ';color:' + tokens.ctaText + ';}',
+    '.adsos-ow-cta--progress{background:' + tokens.inProgressBg + ';color:' + tokens.inProgressText + ';}',
+    '.adsos-ow-cta--claimed{background:' + tokens.claimedBg + ';color:' + tokens.claimedText + ';cursor:default;opacity:0.95;}',
+    '.adsos-ow-cta-reward{font-weight:800;}',
+    '.adsos-ow-cta-state{padding-left:6px;border-left:1px solid rgba(255,255,255,0.35);font-weight:600;}',
+    '.adsos-ow-feedback-menu{margin-top:8px;padding:8px;border-radius:10px;background:' + tokens.tagBg + ';border:1px solid ' + tokens.borderColor + ';display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
+    '.adsos-ow-feedback-menu[hidden]{display:none;}',
+    '.adsos-ow-fb-item{border:1px solid ' + tokens.borderColor + ';background:' + tokens.surfaceColor + ';color:' + tokens.textColor + ';border-radius:8px;padding:5px 10px;font-size:11px;font-weight:600;text-decoration:none;cursor:pointer;}',
+    '.adsos-ow-empty{background:' + tokens.surfaceColor + ';border:1px solid ' + tokens.borderColor + ';border-radius:12px;padding:24px 16px;text-align:center;}',
+    '.adsos-ow-empty-title{font-size:15px;font-weight:700;color:' + tokens.textColor + ';}',
+    '.adsos-ow-empty-sub{font-size:12px;color:' + tokens.mutedColor + ';margin-top:4px;}',
+    '.adsos-ow-refresh-btn{margin-top:12px;border:0;cursor:pointer;padding:8px 16px;border-radius:999px;background:' + tokens.ctaBg + ';color:' + tokens.ctaText + ';font-size:12px;font-weight:700;}'
+  ].join('');
+
+  return (
+    '<section class="adsos-ow-root" data-adsos-offerwall="1" data-adsos-theme="' + escapeHtml(tokens.theme) + '">' +
+      '<style>' + css + '</style>' +
+      '<header class="adsos-ow-header">' +
+        '<div class="adsos-ow-header-top">' +
+          '<div class="adsos-ow-header-copy">' +
+            '<h2 class="adsos-ow-title">' + hallTitle + '</h2>' +
+            '<p class="adsos-ow-subtitle">' + hallSubtitle + '</p>' +
+          '</div>' +
+          '<div class="adsos-ow-balance-pill">' +
+            '<span class="adsos-ow-balance-label">' + balanceLabel + '</span>' +
+            '<span class="adsos-ow-balance-val" data-adsos-ow-balance="1">' + balanceText + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="adsos-ow-header-stats">' +
+          '<span class="adsos-ow-stat-chip" data-adsos-ow-available="' + availableCount + '">' + availableCount + ' ' + escapeHtml(labels.availableSuffix) + '</span>' +
+          '<span class="adsos-ow-stat-chip" data-adsos-ow-claimed="' + claimedCount + '">' + claimedCount + ' ' + escapeHtml(labels.claimedCta) + '</span>' +
+        '</div>' +
+      '</header>' +
+      '<div class="adsos-ow-list">' + cardsHtml + '</div>' +
+    '</section>'
+  );
+}
+
+function decisionToOffer(decision, reqOpts) {
+  if (!decision || typeof decision !== 'object') return null;
+  const o = reqOpts || {};
+  return {
+    id: decision.taskId || decision.requestId || decision.creativeId || ('ow_' + Date.now()),
+    taskId: decision.taskId || decision.creativeId || decision.requestId || ('task_' + Date.now()),
+    requestId: decision.requestId || '',
+    campaignId: decision.campaignId || '',
+    creativeId: decision.creativeId || '',
+    siteId: o.siteId || '',
+    zoneId: o.zoneId || '',
+    publisherId: o.publisherId || '',
+    title: decision.title || 'Featured Reward Offer',
+    subtitle: decision.body || decision.description || 'Complete this sponsored offer to earn your reward.',
+    brandName: decision.sponsorName || decision.brandName || 'Sponsored',
+    iconUrl: decision.iconUrl || decision.imageUrl || '',
+    landingUrl: decision.resolvedLandingUrl || decision.clickRedirectUrl || decision.landingUrl || '',
+    rewardAmount: decision.rewardAmount,
+    rewardLabel: decision.rewardLabel,
+    payoutMicros: decision.payoutMicros || 0,
+    currency: decision.currency || o.currency || 'Coins',
+    steps: decision.steps,
+    compliance: decision.compliance || null,
+    style: decision.style || null,
+    status: 'available'
+  };
+}
+
+function mountOfferwall(container, client, opts) {
+  if (!container) throw new Error('mountOfferwall requires a DOM container');
+  const o = opts || {};
+  const currency = String(o.currency || 'Coins');
+  const state = {
+    offers: Array.isArray(o.offers) ? o.offers.map((item, i) => normalizeOffer(item, i, currency)) : [],
+    balance: Number(o.balance || 0) || 0,
+    theme: o.theme || '',
+    style: o.style || null,
+    openFeedbackOfferId: '',
+    destroyed: false
+  };
+
+  function render() {
+    if (state.destroyed) return '';
+    const html = renderOfferwallHtml(state.offers, Object.assign({}, o, {
+      balance: state.balance,
+      theme: state.theme || o.theme,
+      style: state.style || o.style,
+      openFeedbackOfferId: state.openFeedbackOfferId
+    }));
+    if ('innerHTML' in container) {
+      container.innerHTML = html;
+    }
+    return html;
+  }
+
+  async function refresh() {
+    if (!client || typeof client.requestOffer !== 'function') {
+      render();
+      return state.offers;
+    }
+    const resp = await client.requestOffer({
+      siteId: o.siteId || '',
+      zoneId: o.zoneId || '',
+      publisherId: o.publisherId || '',
+      userId: o.userId || o.userKey || '',
+      brandId: o.brandId,
+      language: o.locale || o.language || 'en',
+      consent: o.consent
+    });
+    if (resp && resp.status === 200 && resp.body) {
+      const list = Array.isArray(resp.body.offers)
+        ? resp.body.offers
+        : (resp.body.decision ? [decisionToOffer(resp.body.decision, o)] : []);
+      const valid = list.filter(Boolean).map((item, i) => normalizeOffer(item, i, currency));
+      if (valid.length > 0) {
+        if (!state.style && valid[0].style) state.style = valid[0].style;
+        state.offers = valid;
+      }
+    }
+    render();
+    return state.offers;
+  }
+
+  function findOffer(offerId) {
+    return state.offers.find((item) => item.id === offerId || item.taskId === offerId) || null;
+  }
+
+  function startOffer(offerId) {
+    const offer = findOffer(offerId);
+    if (!offer || offer.status === 'claimed') return offer;
+    offer.status = 'in_progress';
+    render();
+    if (typeof o.onOpenOffer === 'function') {
+      o.onOpenOffer(offer);
+    } else if (offer.landingUrl && typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(offer.landingUrl, '_blank', 'noopener,noreferrer');
+    }
+    if (typeof o.onOfferStart === 'function') o.onOfferStart(offer);
+    return offer;
+  }
+
+  async function completeOffer(offerId, extra) {
+    const offer = findOffer(offerId);
+    if (!offer || offer.status === 'claimed') return { offer, callbackResp: null };
+    const ext = extra || {};
+    let callbackResp = null;
+    if (client && typeof client.submitTaskCallback === 'function') {
+      callbackResp = await client.submitTaskCallback({
+        brandId: o.brandId,
+        publisherId: offer.publisherId || o.publisherId || '',
+        siteId: offer.siteId || o.siteId || '',
+        zoneId: offer.zoneId || o.zoneId || '',
+        campaignId: offer.campaignId || '',
+        taskId: offer.taskId,
+        userId: ext.userId || o.userId || o.userKey || '',
+        nonce: ext.nonce || offer.nonce || ('ow_' + Date.now().toString(36)),
+        payoutMicros: offer.payoutMicros,
+        currency: offer.currency,
+        signature: ext.signature || offer.signature || ''
+      });
+    }
+    offer.status = 'claimed';
+    state.balance = Number((state.balance + offer.rewardAmount).toFixed(2));
+    render();
+    if (typeof o.onOfferClaimed === 'function') o.onOfferClaimed(offer, callbackResp);
+    return { offer, callbackResp };
+  }
+
+  async function reportOffer(offerId, reasonCode, action) {
+    const offer = findOffer(offerId);
+    if (!offer) return null;
+    let resp = null;
+    if (client && typeof client.reportAd === 'function') {
+      resp = await client.reportAd({
+        brandId: o.brandId,
+        requestId: offer.requestId,
+        campaignId: offer.campaignId,
+        creativeId: offer.creativeId,
+        siteId: offer.siteId || o.siteId || '',
+        zoneId: offer.zoneId || o.zoneId || '',
+        publisherId: offer.publisherId || o.publisherId || '',
+        userKey: o.userId || o.userKey || '',
+        reasonCode: reasonCode || 'misleading',
+        action: action || 'report'
+      });
+    }
+    offer.reported = true;
+    state.openFeedbackOfferId = '';
+    render();
+    if (typeof o.onReportAd === 'function') o.onReportAd(offer, reasonCode || 'misleading', action || 'report', resp);
+    return resp;
+  }
+
+  function onClick(ev) {
+    const target = ev && ev.target && typeof ev.target.closest === 'function' ? ev.target : null;
+    if (!target) return;
+    const toggleBtn = target.closest('[data-adsos-ow-menu-toggle]');
+    if (toggleBtn) {
+      const id = toggleBtn.getAttribute('data-adsos-ow-menu-toggle') || '';
+      state.openFeedbackOfferId = state.openFeedbackOfferId === id ? '' : id;
+      render();
+      return;
+    }
+    const reportBtn = target.closest('[data-adsos-ow-report]');
+    if (reportBtn) {
+      const id = reportBtn.getAttribute('data-adsos-ow-report') || '';
+      const reason = reportBtn.getAttribute('data-reason') || 'misleading';
+      const action = reportBtn.getAttribute('data-action') || 'report';
+      void reportOffer(id, reason, action);
+      return;
+    }
+    const refreshBtn = target.closest('[data-adsos-ow-refresh]');
+    if (refreshBtn) {
+      void refresh();
+      return;
+    }
+    const ctaBtn = target.closest('[data-adsos-ow-cta]');
+    if (ctaBtn) {
+      const id = ctaBtn.getAttribute('data-adsos-ow-cta') || '';
+      const offer = findOffer(id);
+      if (!offer || offer.status === 'claimed') return;
+      if (offer.status === 'available') {
+        startOffer(id);
+      } else if (offer.status === 'in_progress') {
+        void completeOffer(id);
+      }
+    }
+  }
+
+  if (typeof container.addEventListener === 'function') {
+    container.addEventListener('click', onClick);
+  }
+
+  render();
+  if (state.offers.length === 0 && o.autoLoad !== false && client && typeof client.requestOffer === 'function') {
+    void refresh();
+  }
+
+  return {
+    render,
+    refresh,
+    startOffer,
+    completeOffer,
+    reportOffer,
+    setTheme(nextTheme) {
+      state.theme = nextTheme === 'dark' ? 'dark' : 'light';
+      return render();
+    },
+    getState() {
+      return {
+        balance: state.balance,
+        theme: state.theme || resolveOfferwallStyleTokens(state.style || o.style, o).theme,
+        offers: state.offers.map((item) => Object.assign({}, item))
+      };
+    },
+    destroy() {
+      state.destroyed = true;
+      if (typeof container.removeEventListener === 'function') {
+        container.removeEventListener('click', onClick);
+      }
+    }
+  };
+}
+
 function buildOfferwallAdRequest(opts) {
   const o = opts || {};
   const brand = String(o.brandId || '').trim();
@@ -100,4 +765,12 @@ class AdsosOfferwallClient {
   }
 }
 
-module.exports = { AdsosOfferwallClient, buildOfferwallAdRequest };
+module.exports = {
+  AdsosOfferwallClient,
+  buildOfferwallAdRequest,
+  COMPLIANCE_I18N_LABELS,
+  sanitizeStyleTokenValue,
+  resolveOfferwallStyleTokens,
+  renderOfferwallHtml,
+  mountOfferwall
+};

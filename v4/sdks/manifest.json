@@ -22,7 +22,11 @@
         "android/settings.gradle.kts",
         "android/build.gradle.kts",
         "android/src/main/java/io/adsos/sdk/AdsosClient.kt",
-        "android/src/main/java/io/adsos/sdk/AdsosBannerView.kt"
+        "android/src/main/java/io/adsos/sdk/AdsosStyleTokens.kt",
+        "android/src/main/java/io/adsos/sdk/AdsosBannerView.kt",
+        "android/src/main/java/io/adsos/sdk/AdsosNativeAdView.kt",
+        "android/src/main/java/io/adsos/sdk/AdsosInterstitialAd.kt",
+        "android/src/main/java/io/adsos/sdk/AdsosRewardedAd.kt"
       ],
       "endpoints": ["/v1/ad/request", "/v1/events/batch", "/v1/vast", "/v1/reservations/release", "/v1/attestation/challenge", "/v1/attestation/verify"],
       "local_build_status": "SKIP",
@@ -37,7 +41,11 @@
       "entry_files": [
         "ios/Package.swift",
         "ios/Sources/AdsosSDK/AdsosClient.swift",
-        "ios/Sources/AdsosSDK/AdsosBannerView.swift"
+        "ios/Sources/AdsosSDK/AdsosStyleTokens.swift",
+        "ios/Sources/AdsosSDK/AdsosBannerView.swift",
+        "ios/Sources/AdsosSDK/AdsosNativeAdView.swift",
+        "ios/Sources/AdsosSDK/AdsosInterstitialAd.swift",
+        "ios/Sources/AdsosSDK/AdsosRewardedAd.swift"
       ],
       "endpoints": ["/v1/ad/request", "/v1/events/batch", "/v1/vast", "/v1/reservations/release", "/v1/attestation/challenge", "/v1/attestation/verify"],
       "local_build_status": "SKIP",
@@ -53,8 +61,12 @@
         "unity/package.json",
         "unity/Runtime/AdsosSDK.asmdef",
         "unity/Runtime/Core/AdsosCore.cs",
+        "unity/Runtime/Core/AdsosStyleTokens.cs",
+        "unity/Runtime/AdsosStyleTokens.cs",
         "unity/Runtime/AdsosClient.cs",
-        "unity/Runtime/AdsosBannerView.cs"
+        "unity/Runtime/AdsosBannerView.cs",
+        "unity/Runtime/AdsosInterstitialAd.cs",
+        "unity/Runtime/AdsosRewardedAd.cs"
       ],
       "endpoints": ["/v1/ad/request", "/v1/events/batch", "/v1/vast", "/v1/reservations/release", "/v1/attestation/challenge", "/v1/attestation/verify"],
       "local_build_status": "PASS",
@@ -86,7 +98,13 @@
       "entry_files": [
         "flutter/pubspec.yaml",
         "flutter/lib/adsos.dart",
-        "flutter/lib/adsos_banner.dart"
+        "flutter/lib/adsos_style.dart",
+        "flutter/lib/adsos_widgets.dart",
+        "flutter/lib/adsos_widgets_stub.dart",
+        "flutter/lib/adsos_banner.dart",
+        "flutter/lib/adsos_native_ad.dart",
+        "flutter/lib/adsos_interstitial_ad.dart",
+        "flutter/lib/adsos_rewarded_ad.dart"
       ],
       "endpoints": ["/v1/ad/request", "/v1/events/batch", "/v1/vast", "/v1/reservations/release", "/v1/attestation/challenge", "/v1/attestation/verify"],
       "local_build_status": "SKIP",

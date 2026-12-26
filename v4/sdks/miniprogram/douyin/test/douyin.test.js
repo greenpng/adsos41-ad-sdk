@@ -139,3 +139,59 @@ test('Douyin Mini-Program Wave 16 3A: dual-track click_id, two-phase view_anchor
     srv.close();
   }
 });
+
+
+test('Douyin Mini-Program commercial UI: in-frame corner pill, 4 presentations, L1 style tokens, and rewarded end-card', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const ttml = fs.readFileSync(path.resolve(__dirname, '../components/adsos-ad/adsos-ad.ttml'), 'utf8');
+  const ttss = fs.readFileSync(path.resolve(__dirname, '../components/adsos-ad/adsos-ad.ttss'), 'utf8');
+  assert.ok(!ttml.includes('adsos-mp-bar'), 'external .adsos-mp-bar strip must be removed');
+  assert.ok(!ttss.includes('.adsos-mp-bar'), 'external .adsos-mp-bar CSS must be removed');
+  assert.match(ttml, /adsos-mp-corner-pill/);
+  assert.match(ttml, /presentationMode === 'banner'/);
+  assert.match(ttml, /presentationMode === 'native'/);
+  assert.match(ttml, /presentationMode === 'interstitial'/);
+  assert.match(ttml, /presentationMode === 'rewarded'/);
+  assert.match(ttml, /adsos-mp-endcard/);
+  assert.match(ttss, /position:\s*absolute;/);
+  assert.match(ttss, /width:\s*44px;\s*\n\s*height:\s*44px;/);
+
+  const tokens = dySdk.resolveStyleTokens({ tokens: { theme: 'dark', cta_bg: '#1e40af', bg_color: 'javascript:alert(1)' } });
+  assert.equal(tokens.theme, 'dark');
+  assert.equal(tokens.ctaBg, '#1e40af');
+  assert.equal(tokens.bgColor, '#0f172a');
+  assert.equal(dySdk.resolvePresentation({ presentation: 'rewarded' }), 'rewarded');
+  assert.equal(dySdk.resolvePresentation({ format: 'native_feed' }), 'native');
+
+  let capturedDef = null;
+  const prevComp = globalThis.Component;
+  globalThis.Component = (def) => { capturedDef = def; };
+  try {
+    const compPath = require.resolve('../components/adsos-ad/adsos-ad.js');
+    delete require.cache[compPath];
+    require(compPath);
+  } finally {
+    if (prevComp === undefined) delete globalThis.Component;
+    else globalThis.Component = prevComp;
+  }
+  const events = [];
+  const inst = {
+    data: Object.assign({}, capturedDef.data, { endpoint: '', zoneId: 'z1', locale: 'zh-CN', countdownSec: 2 }),
+    setData(patch) { Object.assign(this.data, patch); },
+    triggerEvent(name, detail) { events.push({ name, detail }); },
+  };
+  Object.keys(capturedDef.methods).forEach((k) => { inst[k] = capturedDef.methods[k].bind(inst); });
+  inst.applyDecision({
+    requestId: 'r_rew_dy',
+    presentation: 'rewarded',
+    title: '抖音激励任务',
+    trackers: { impression: 'https://a.test/i?rid=r_rew_dy&exp=9&sig=s', viewability: '', click: '' }
+  });
+  inst.tickCountdown();
+  inst.tickCountdown();
+  assert.equal(inst.data.rewardUnlocked, true);
+  assert.equal(inst.data.showEndCard, true);
+  assert.ok(events.some((e) => e.name === 'reward' && e.detail.rewardUnlocked === true));
+  inst.cleanupObservers();
+});

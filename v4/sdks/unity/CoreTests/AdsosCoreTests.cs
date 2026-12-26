@@ -156,5 +156,71 @@ namespace Adsos.Sdk.Core.Tests
             Assert.Equal("a\\\"b\\\\c\\nd\\re\\tf\\u0001", escaped);
             Assert.Equal("", AdsosCore.JsonEscape(null));
         }
+
+        [Fact]
+        public void StyleTokens_ParseJson_NormalizesHex_AndRejectsCssInjection()
+        {
+            const string responsePayload = "{\"ok\":true,\"decision\":{\"requestId\":\"u_1\",\"style\":{\"schema_version\":\"adsos.ad-style/v1\",\"style_id\":\"unity_dark\",\"version\":\"1.2.0\",\"level\":\"L2\",\"tokens\":{\"dark_mode\":true,\"bg_color\":\"#111\",\"cta_bg\":\"#2563eb; background:url(javascript:alert(1))\",\"accent_color\":\"#10b981\",\"badge_bg\":\"#B30F172A\",\"border_radius\":\"16px\",\"padding\":\"14px\",\"countdown_seconds\":7},\"layout\":{\"direction\":\"row\",\"gap\":\"10px\",\"blocks\":[\"title\",\"media\",\"evil_block\",\"cta\",\"title\"]}}}}";
+
+            var styleJson = AdsosStyleTokens.ExtractStyleJsonFromPayload(responsePayload);
+            Assert.False(string.IsNullOrEmpty(styleJson));
+
+            var tokens = AdsosStyleTokens.ParseJson(styleJson);
+            Assert.Equal("adsos.ad-style/v1", tokens.SchemaVersion);
+            Assert.Equal("unity_dark", tokens.StyleId);
+            Assert.Equal("L2", tokens.Level);
+            Assert.True(tokens.DarkMode);
+            Assert.Equal("#111111", tokens.BgColor);
+            // Injected cta_bg is rejected and falls back cleanly to accent_color.
+            Assert.Equal("#10B981", tokens.CtaBgColor);
+            Assert.Equal(16f, tokens.CornerRadiusPx);
+            Assert.Equal(14f, tokens.PaddingPx);
+            Assert.Equal(7, tokens.CountdownSeconds);
+            Assert.Equal("row", tokens.Layout.direction);
+            Assert.Equal(new[] { "title", "media", "cta" }, tokens.Layout.SanitizedBlockOrder());
+
+            Assert.True(AdsosStyleTokens.TryParseHexColor("#B30F172A", out AdsosColorRgba badgeRgba));
+            Assert.InRange(badgeRgba.A, 0.69f, 0.71f);
+            Assert.Contains("--adsos-bg:#111111;", tokens.ToCssVariables());
+            Assert.Contains("rgba(15,23,42,0.70)", tokens.BadgeBgRgba.ToCssString());
+            Assert.Null(AdsosStyleTokens.SanitizeTokenValue("expression(alert(1))"));
+            Assert.Null(AdsosStyleTokens.SanitizeTokenValue("url(https://evil.example/a)"));
+        }
+
+        [Fact]
+        public void CountdownAndRewardStates_EnforceLockAndSingleFireUnlock()
+        {
+            var countdown = new AdsosCountdownState(2);
+            Assert.False(countdown.IsCloseUnlocked);
+            Assert.Equal("2s", countdown.CloseButtonText);
+            Assert.False(countdown.TickSecond());
+            Assert.Equal("1s", countdown.CloseButtonText);
+            Assert.True(countdown.TickSecond());
+            Assert.True(countdown.IsCloseUnlocked);
+            Assert.Equal("×", countdown.CloseButtonText);
+
+            var reward = new AdsosRewardState(2, new AdsosRewardItem("gems", 50));
+            Assert.False(reward.IsUnlocked);
+            Assert.False(reward.IsMuted);
+            Assert.Equal("Watch 2s for Reward", reward.CapsuleText);
+
+            reward.ToggleMute();
+            Assert.True(reward.IsMuted);
+
+            Assert.False(reward.TickSecond());
+            Assert.Equal("Watch 1s for Reward", reward.CapsuleText);
+            Assert.False(reward.HasEarnedReward);
+
+            // Unlock transition fires strictly ONCE.
+            Assert.True(reward.TickSecond());
+            Assert.True(reward.IsUnlocked);
+            Assert.True(reward.HasEarnedReward);
+            Assert.Equal("Reward Unlocked ✓", reward.CapsuleText);
+            Assert.Equal(1f, reward.ProgressFraction);
+
+            // Extra ticks never re-fire reward.
+            Assert.False(reward.TickSecond());
+            Assert.False(reward.TickSecond());
+        }
     }
 }

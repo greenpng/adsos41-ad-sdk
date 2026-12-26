@@ -284,6 +284,12 @@ class AdsosClient(
         val compliance: ComplianceDecision? = null,
         val passback: Boolean = false,
         val passbackHtml: String? = null,
+        val title: String? = null,
+        val body: String? = null,
+        val cta: String? = null,
+        val sponsor: String? = null,
+        val iconUrl: String? = null,
+        val style: AdsosStyleTokens? = null,
     )
 
     data class DualTrackClickResolution(
@@ -424,6 +430,8 @@ class AdsosClient(
         val trk = d.getJSONObject("trackers")
         val compObj = d.optJSONObject("compliance")
         val compliance = compObj?.let { parseCompliance(it) }
+        val styleObj = d.optJSONObject("style")
+        val styleTokens = styleObj?.let { AdsosStyleTokens.parse(it) }
         val seed = d.optString("viewAnchorToken").ifEmpty { d.optString("view_anchor_token") }.takeIf { it.isNotEmpty() }
         return AdResult.Filled(
             Decision(
@@ -452,6 +460,12 @@ class AdsosClient(
                 clickNavigationMode = d.optString("clickNavigationMode").ifEmpty { d.optString("click_navigation_mode") }.takeIf { it.isNotEmpty() },
                 viewAnchorToken = seed,
                 compliance = compliance,
+                title = d.optString("title").takeIf { it.isNotEmpty() },
+                body = d.optString("body").takeIf { it.isNotEmpty() },
+                cta = d.optString("cta").takeIf { it.isNotEmpty() },
+                sponsor = d.optString("sponsor").takeIf { it.isNotEmpty() },
+                iconUrl = d.optString("iconUrl").ifEmpty { d.optString("icon_url") }.takeIf { it.isNotEmpty() },
+                style = styleTokens,
             ),
         )
     }

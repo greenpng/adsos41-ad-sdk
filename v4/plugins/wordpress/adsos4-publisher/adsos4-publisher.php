@@ -189,8 +189,14 @@ function adsos4_render_zone_block( array $attributes = array(), string $content 
 	);
 	wp_add_inline_script( 'adsos4-websdk', $init_js );
 
+	$is_fluid = in_array( strtolower( $format ), array( 'native', 'native_widget', 'native_feed', 'native_content', 'dpa', 'carousel', 'out_stream' ), true );
+	$slot_style = $is_fluid
+		? 'position:relative;width:100%;max-width:100%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
+		: sprintf( 'position:relative;width:%dpx;height:%dpx;max-width:100%%;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;', max( 1, $width ), max( 1, $height ) );
+	$pres_attr = $is_fluid ? sprintf( ' data-adsos-presentation="%s"', esc_attr( 'native' === strtolower( $format ) ? 'native_widget' : $format ) ) : '';
+
 	return sprintf(
-		'<div id="%s" class="adsos4-zone" data-brand="%s" data-zone="%s" data-site="%s" data-locale="%s" data-cmp="%s" data-format="%s" style="width:%dpx;min-height:%dpx;aspect-ratio:%d/%d;"></div>',
+		'<div id="%s" class="adsos4-zone" data-brand="%s" data-zone="%s" data-site="%s" data-locale="%s" data-cmp="%s" data-format="%s"%s style="%s"></div>',
 		esc_attr( $slot_id ),
 		esc_attr( $brand_id ),
 		esc_attr( $zone_id ),
@@ -198,10 +204,8 @@ function adsos4_render_zone_block( array $attributes = array(), string $content 
 		esc_attr( $locale ),
 		esc_attr( $cmp_mode ),
 		esc_attr( $format ),
-		max( 1, $width ),
-		max( 1, $height ),
-		max( 1, $width ),
-		max( 1, $height )
+		$pres_attr,
+		esc_attr( $slot_style )
 	);
 }
 

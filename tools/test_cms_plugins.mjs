@@ -149,6 +149,7 @@ if ($uri === '/wp/verify') {
   $allowTrav = adsos4_allowed_proxy_spec('GET', '/../etc/passwd');
   $signed = adsos4_build_signed_proxy_headers($settings, 'POST', '/v1/ad/request');
   $blockHtml = adsos4_render_zone_block(['zoneId' => 'zone_wp_99', 'width' => 300, 'height' => 250]);
+  $nativeBlockHtml = adsos4_render_zone_block(['zoneId' => 'zone_wp_nat', 'format' => 'native_widget']);
   echo json_encode([
     'ok' => true,
     'allow_ok' => $allowOk,
@@ -156,6 +157,7 @@ if ($uri === '/wp/verify') {
     'allow_trav' => $allowTrav,
     'signed_headers' => $signed,
     'block_html' => $blockHtml,
+    'native_block_html' => $nativeBlockHtml,
   ]);
   exit;
 }
@@ -199,6 +201,9 @@ echo json_encode(['ok' => false, 'error' => 'not_found']);
     assert.ok(Array.isArray(wp.allow_bad) && wp.allow_bad.length === 0, 'WordPress must reject /v1/internal/sync/brands');
     assert.ok(Array.isArray(wp.allow_trav) && wp.allow_trav.length === 0, 'WordPress must reject path traversal');
     assert.match(wp.block_html, /data-zone="zone_wp_99"/);
+    assert.match(wp.block_html, /width:300px;height:250px;.*overflow:hidden;.*background:transparent;color:inherit/);
+    assert.match(wp.native_block_html, /data-adsos-presentation="native_widget"/);
+    assert.match(wp.native_block_html, /width:100%;max-width:100%;background:transparent;color:inherit/);
 
     // Verify WordPress HMAC-SHA256 signature matches canonical server contract!
     const hdrs = wp.signed_headers;
@@ -275,13 +280,33 @@ async function testShopifyUniversalDiscourseHalo() {
   assert.match(gtmTpl, /___SANDBOXED_JS_FOR_WEB_TEMPLATE___/);
   const snippet = fs.readFileSync(path.join(univRoot, 'adsos4-universal-snippet.html'), 'utf8');
   assert.match(snippet, /adsos4-universal\.js/);
+  assert.match(snippet, /<ins class="adsos-slot"/, 'Universal snippet must include Revive-style declarative <ins class="adsos-slot">');
+  assert.match(snippet, /background:transparent;color:inherit/, 'Universal snippet must support light/dark transparent inheritance');
 
-  // Discourse (Ruby + JS initializer + settings.yml)
+  // Commercial CMS Upgrades: Forum post-floor native display (Discourse, Discuz!, XenForo) + light/dark transparent slots
   const discRoot = path.join(pluginsRoot, 'discourse', 'discourse-adsos4');
   assert.match(fs.readFileSync(path.join(discRoot, 'plugin.rb'), 'utf8'), /adsos4/i);
   assert.match(fs.readFileSync(path.join(discRoot, 'config', 'settings.yml'), 'utf8'), /adsos4/i);
-  const discInitJs = path.join(discRoot, 'assets', 'javascripts', 'discourse', 'initializers', 'adsos4.js');
-  assert.match(fs.readFileSync(discInitJs, 'utf8'), /adsos4/i);
+  const discInitSrc = fs.readFileSync(path.join(discRoot, 'assets', 'javascripts', 'discourse', 'initializers', 'adsos4.js'), 'utf8');
+  assert.match(discInitSrc, /adsos4-forum-floor/);
+  assert.match(discInitSrc, /official-forum-floor-native/);
+  assert.match(discInitSrc, /background:transparent;color:inherit/);
+
+  const discuzSrc = fs.readFileSync(path.join(pluginsRoot, 'discuz', 'adsos4_publisher', 'adsos4_publisher.class.php'), 'utf8');
+  assert.match(discuzSrc, /adsos4-forum-floor/);
+  assert.match(discuzSrc, /official-forum-floor-native/);
+
+  const xenforoTpl = fs.readFileSync(path.join(pluginsRoot, 'xenforo', 'AdsOS4-Publisher', '_data', 'templates.xml'), 'utf8');
+  assert.match(xenforoTpl, /adsos4-forum-floor/);
+  assert.match(xenforoTpl, /official-forum-floor-native/);
+
+  const shopEmbedSrc = fs.readFileSync(path.join(shopRoot, 'assets', 'adsos4-embed.js'), 'utf8');
+  assert.match(shopEmbedSrc, /ins\.adsos-slot/, 'Shopify adsos4-embed.js must support Revive <ins class="adsos-slot"> Auto-SPC');
+  assert.match(zoneBlock, /background:transparent;color:inherit/, 'Shopify zone Liquid block must support light/dark transparent slots');
+
+  const drupalBlock = fs.readFileSync(path.join(pluginsRoot, 'drupal', 'adsos4_publisher', 'src', 'Plugin', 'Block', 'Adsos4ZoneBlock.php'), 'utf8');
+  assert.match(drupalBlock, /data-adsos-presentation/);
+  assert.match(drupalBlock, /background:transparent;color:inherit/);
 
   // Halo (Java + YAML)
   const haloRoot = path.join(pluginsRoot, 'halo', 'plugin-adsos4');

@@ -164,6 +164,10 @@ module.exports = {
   parseTrackerProof,
   COMPLIANCE_I18N_LABELS: core.COMPLIANCE_I18N_LABELS,
   sanitizePassbackHtml: core.sanitizePassbackHtml,
+  sanitizeStyleTokenValue: core.sanitizeStyleTokenValue,
+  resolveStyleTokens: core.resolveStyleTokens,
+  buildStyleVarString: core.buildStyleVarString,
+  resolvePresentation: core.resolvePresentation,
   resolveEventsBatchUrl: core.resolveEventsBatchUrl,
   requestVast: core.requestVast
 };

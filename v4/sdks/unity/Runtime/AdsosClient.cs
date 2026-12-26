@@ -42,8 +42,16 @@ namespace Adsos.Sdk
         public bool passback;
         public string passbackHtml;
         public string reason;
+        public string title;
+        public string body;
+        public string cta;
+        public string sponsor;
+        public string iconUrl;
         public AdsosTrackers trackers;
         public ComplianceDecision compliance;
+        public AdsosStyleDescriptor style;
+        [NonSerialized]
+        public string rawStyleJson;
     }
 
     [Serializable]
@@ -146,7 +154,8 @@ namespace Adsos.Sdk
                     onError?.Invoke(string.IsNullOrEmpty(req.error) ? ("HTTP " + req.responseCode) : req.error);
                     yield break;
                 }
-                var wrapper = JsonUtility.FromJson<AdsosDecisionWrapper>(req.downloadHandler.text);
+                var rawJson = req.downloadHandler.text;
+                var wrapper = JsonUtility.FromJson<AdsosDecisionWrapper>(rawJson);
                 if (wrapper == null)
                 {
                     onError?.Invoke("malformed_decision");
@@ -172,6 +181,7 @@ namespace Adsos.Sdk
                     onError?.Invoke("malformed_decision");
                     yield break;
                 }
+                wrapper.decision.rawStyleJson = AdsosStyleTokens.ExtractStyleJsonFromPayload(rawJson);
                 onFilled?.Invoke(wrapper.decision);
             }
         }

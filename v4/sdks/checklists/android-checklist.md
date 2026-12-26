@@ -30,3 +30,8 @@
 - [ ] Declare Google Play Data Safety disclosures (ephemeral IP/contextual signals vs. consented device signals).
 - [ ] Configure Google Play Integrity API verification for in-app / in-game attestation challenges (`/v1/attestation/challenge`, `/v1/attestation/verify`).
 - [ ] Enforce TLS 1.2/1.3 in `network_security_config.xml` (no cleartext HTTP traffic in release builds).
+
+## 6. Commercial Visual UI & `adsos.ad-style/v1` Formats
+- [ ] Banner chrome uses a floating translucent corner AdChoices pill (`Ad · ⓘ`, `0px` height inflation) with in-frame frosted feedback overlay and `>=44dp` close touch target.
+- [ ] Parse `decision.style` (`adsos.ad-style/v1` L1/L2 tokens) via `AdsosStyleTokens` with CSS/script injection rejection and Light/Dark fallbacks.
+- [ ] Verify all commercial formats (`AdsosBannerView`, `AdsosNativeAdView`, `AdsosInterstitialAd`, `AdsosRewardedAd`) with countdown close unlock, branded End-Cards, and single-fire `onUserEarnedReward`.

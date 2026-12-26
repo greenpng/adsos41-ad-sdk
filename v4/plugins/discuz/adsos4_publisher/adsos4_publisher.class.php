@@ -240,11 +240,13 @@ class plugin_adsos4_publisher_forum extends plugin_adsos4_publisher
             return [];
         }
         $brandAttr = $cfg['brand_id'] !== '' ? ' data-adsos-brand="' . htmlspecialchars($cfg['brand_id'], ENT_QUOTES, 'UTF-8') . '"' : '';
+        $pres = ($cfg['format'] === '' || $cfg['format'] === 'banner') ? 'native_widget' : $cfg['format'];
         return [sprintf(
-            '<div class="adsos4-zone" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="%s"%s></div>',
+            '<div class="adsos4-zone adsos4-forum-floor" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="%s" data-adsos-presentation="%s" data-adsos-style-preset="official-forum-floor-native"%s style="position:relative;width:100%%;max-width:100%%;margin:10px 0;background:transparent;color:inherit;box-sizing:border-box;"></div>',
             htmlspecialchars($cfg['default_zone_id'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['site_id'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['format'], ENT_QUOTES, 'UTF-8'),
+            htmlspecialchars($pres, ENT_QUOTES, 'UTF-8'),
             $brandAttr
         )];
     }

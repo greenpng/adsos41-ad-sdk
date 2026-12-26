@@ -1,27 +1,139 @@
-<view class="adsos-mp-ad" a:if="{{visible && passbackHtml}}">
+<view class="adsos-mp-ad adsos-mp-passback-wrap" a:if="{{visible && passbackHtml}}" style="{{styleVars}}{{slotSizeStyle}}">
   <rich-text class="adsos-mp-passback" nodes="{{passbackHtml}}" />
 </view>
-<view class="adsos-mp-ad" a:elif="{{visible && decision}}">
-  <view class="adsos-mp-bar">
-    <view class="adsos-mp-bar-left">
-      <text class="adsos-mp-label">{{adLabel}}</text>
-      <text class="adsos-mp-ai" a:if="{{decision.compliance && decision.compliance.ai_generated}}">{{decision.compliance.ai_disclosure_text}}</text>
+<view class="adsos-mp-ad adsos-mp-mode-{{presentationMode}}" a:elif="{{visible && decision}}" style="{{styleVars}}{{slotSizeStyle}}">
+  <!-- 1. BANNER: Full-bleed unclipped media + in-frame translucent corner pill (0px height inflation) -->
+  <block a:if="{{presentationMode === 'banner'}}">
+    <view class="adsos-mp-banner-frame" onTap="onTap">
+      <image class="adsos-mp-img" a:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" onLoad="onAssetLoad" onError="onAssetError" />
+      <video class="adsos-mp-video" a:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" onPlay="onAssetLoad" onError="onAssetError" />
+      <rich-text class="adsos-mp-rich" a:elif="{{decision.html}}" nodes="{{decision.html}}" />
+      <view class="adsos-mp-fallback" a:else>
+        <text class="adsos-mp-fallback-title">{{decision.title || sponsorName}}</text>
+      </view>
     </view>
-    <view class="adsos-mp-bar-right">
-      <text class="adsos-mp-why" a:if="{{decision.compliance && decision.compliance.why_this_ad_required && decision.compliance.why_this_ad_url}}" catchTap="onWhyThisAd">{{whyThisAdLabel}}</text>
-      <text class="adsos-mp-dns" a:if="{{decision.compliance && decision.compliance.do_not_sell_link}}" catchTap="onDoNotSell">{{doNotSellLabel}}</text>
-      <text class="adsos-mp-report" catchTap="onOpenFeedback">{{reportOrMuteLabel}}</text>
-      <button class="adsos-mp-close" a:if="{{decision.compliance && decision.compliance.one_click_close_required}}" catchTap="onClose">×</button>
+    <view class="adsos-mp-corner-pill" catchTap="onOpenFeedback">
+      <text class="adsos-mp-pill-label">{{adLabel}} · ⓘ</text>
+      <text class="adsos-mp-pill-ai" a:if="{{decision.compliance && decision.compliance.ai_generated}}">AI</text>
+      <text class="adsos-mp-pill-close" a:if="{{decision.compliance && decision.compliance.one_click_close_required}}" catchTap="onClose">×</text>
+    </view>
+  </block>
+
+  <!-- 2. NATIVE: Editorial feed card with brand icon, title, body, rounded media, pill CTA -->
+  <block a:elif="{{presentationMode === 'native'}}">
+    <view class="adsos-mp-native-card" onTap="onTap">
+      <view class="adsos-mp-native-media-wrap" a:if="{{decision.imageUrl || decision.videoUrl}}">
+        <image class="adsos-mp-native-img" a:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" onLoad="onAssetLoad" onError="onAssetError" />
+        <video class="adsos-mp-native-video" a:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" onPlay="onAssetLoad" onError="onAssetError" />
+        <view class="adsos-mp-corner-pill" catchTap="onOpenFeedback">
+          <text class="adsos-mp-pill-label">{{adLabel}} · ⓘ</text>
+        </view>
+      </view>
+      <view class="adsos-mp-native-content">
+        <view class="adsos-mp-native-head">
+          <image class="adsos-mp-avatar-img" a:if="{{decision.iconUrl}}" src="{{decision.iconUrl}}" mode="aspectFill" />
+          <view class="adsos-mp-avatar" a:else><text>{{brandInitials}}</text></view>
+          <view class="adsos-mp-native-meta">
+            <text class="adsos-mp-sponsor">{{sponsorName}}</text>
+            <text class="adsos-mp-ai-chip" a:if="{{decision.compliance && decision.compliance.ai_generated}}">{{decision.compliance.ai_disclosure_text}}</text>
+          </view>
+          <view class="adsos-mp-corner-pill adsos-mp-corner-pill-inline" a:if="{{!decision.imageUrl && !decision.videoUrl}}" catchTap="onOpenFeedback">
+            <text class="adsos-mp-pill-label">{{adLabel}} · ⓘ</text>
+          </view>
+        </view>
+        <text class="adsos-mp-native-title">{{decision.title || sponsorName}}</text>
+        <text class="adsos-mp-native-body" a:if="{{decision.body}}">{{decision.body}}</text>
+        <view class="adsos-mp-native-footer">
+          <text class="adsos-mp-native-badge">{{adLabel}}</text>
+          <view class="adsos-mp-cta-pill"><text>{{ctaText}}</text></view>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <!-- 3. INTERSTITIAL: Frosted dark modal card with countdown -> 44x44 circular close -->
+  <block a:elif="{{presentationMode === 'interstitial'}}">
+    <view class="adsos-mp-modal-backdrop">
+      <view class="adsos-mp-modal-card">
+        <view class="adsos-mp-modal-hero" onTap="onTap">
+          <image class="adsos-mp-modal-img" a:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" onLoad="onAssetLoad" onError="onAssetError" />
+          <video class="adsos-mp-modal-video" a:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" onPlay="onAssetLoad" onError="onAssetError" />
+          <view class="adsos-mp-corner-pill adsos-mp-corner-pill-left" catchTap="onOpenFeedback">
+            <text class="adsos-mp-pill-label">{{adLabel}} · ⓘ</text>
+          </view>
+          <view class="adsos-mp-modal-close" a:if="{{canCloseModal}}" catchTap="onClose">
+            <text class="adsos-mp-close-glyph">×</text>
+          </view>
+          <view class="adsos-mp-countdown-pill" a:else>
+            <text>{{countdownRemaining}}s</text>
+          </view>
+        </view>
+        <view class="adsos-mp-modal-body" onTap="onTap">
+          <view class="adsos-mp-native-head">
+            <image class="adsos-mp-avatar-img" a:if="{{decision.iconUrl}}" src="{{decision.iconUrl}}" mode="aspectFill" />
+            <view class="adsos-mp-avatar" a:else><text>{{brandInitials}}</text></view>
+            <view class="adsos-mp-native-meta">
+              <text class="adsos-mp-modal-title">{{decision.title || sponsorName}}</text>
+              <text class="adsos-mp-sponsor">{{sponsorName}}</text>
+            </view>
+          </view>
+          <text class="adsos-mp-native-body" a:if="{{decision.body}}">{{decision.body}}</text>
+          <view class="adsos-mp-cta-pill adsos-mp-cta-pill-full"><text>{{ctaText}}</text></view>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <!-- 4. REWARDED: Video/card modal with golden reward countdown capsule & post-view End-Card -->
+  <block a:elif="{{presentationMode === 'rewarded'}}">
+    <view class="adsos-mp-modal-backdrop">
+      <view class="adsos-mp-modal-card adsos-mp-rewarded-card">
+        <view class="adsos-mp-reward-topbar">
+          <view class="adsos-mp-reward-capsule {{rewardUnlocked ? 'adsos-mp-reward-unlocked' : ''}}">
+            <text>{{rewardCapsuleText}}</text>
+          </view>
+          <view class="adsos-mp-reward-top-actions">
+            <view class="adsos-mp-corner-pill adsos-mp-corner-pill-inline" catchTap="onOpenFeedback">
+              <text class="adsos-mp-pill-label">{{adLabel}} · ⓘ</text>
+            </view>
+            <view class="adsos-mp-modal-close adsos-mp-modal-close-inline" a:if="{{canCloseModal}}" catchTap="onClose">
+              <text class="adsos-mp-close-glyph">×</text>
+            </view>
+          </view>
+        </view>
+        <view class="adsos-mp-endcard" a:if="{{showEndCard}}" onTap="onTap">
+          <image class="adsos-mp-endcard-icon" a:if="{{decision.iconUrl || decision.imageUrl}}" src="{{decision.iconUrl || decision.imageUrl}}" mode="aspectFill" />
+          <view class="adsos-mp-endcard-monogram" a:else><text>{{brandInitials}}</text></view>
+          <text class="adsos-mp-endcard-title">{{decision.title || sponsorName}}</text>
+          <text class="adsos-mp-endcard-sub">{{decision.body || sponsorName}}</text>
+          <view class="adsos-mp-cta-pill adsos-mp-cta-pill-full"><text>{{ctaText}}</text></view>
+        </view>
+        <view class="adsos-mp-modal-hero" a:else onTap="onTap">
+          <video class="adsos-mp-modal-video" a:if="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" autoplay="{{true}}" onPlay="onAssetLoad" onEnded="onVideoEnded" onError="onAssetError" />
+          <image class="adsos-mp-modal-img" a:elif="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" onLoad="onAssetLoad" onError="onAssetError" />
+          <view class="adsos-mp-modal-body">
+            <text class="adsos-mp-modal-title">{{decision.title || sponsorName}}</text>
+            <view class="adsos-mp-cta-pill adsos-mp-cta-pill-full"><text>{{ctaText}}</text></view>
+          </view>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <!-- In-card translucent feedback sheet overlay (zero layout inflation) -->
+  <view class="adsos-mp-feedback-overlay" a:if="{{showFeedbackSheet}}" catchTap="onDismissFeedback">
+    <view class="adsos-mp-feedback-card">
+      <text class="adsos-mp-fb-title">{{adLabel}} · {{reportOrMuteLabel}}</text>
+      <view class="adsos-mp-fb-actions">
+        <text class="adsos-mp-fb-opt" a:if="{{decision.compliance && decision.compliance.why_this_ad_required && decision.compliance.why_this_ad_url}}" catchTap="onWhyThisAd">{{whyThisAdLabel}}</text>
+        <text class="adsos-mp-fb-opt" a:if="{{decision.compliance && decision.compliance.do_not_sell_link}}" catchTap="onDoNotSell">{{doNotSellLabel}}</text>
+        <text class="adsos-mp-fb-opt" data-reason="misleading" data-action="report" catchTap="onSelectFeedback">误导 / 虚假宣传</text>
+        <text class="adsos-mp-fb-opt" data-reason="repetitive" data-action="mute" catchTap="onSelectFeedback">屏蔽此广告</text>
+        <text class="adsos-mp-fb-opt" data-reason="offensive" data-action="report" catchTap="onSelectFeedback">内容不适</text>
+        <text class="adsos-mp-fb-cancel" catchTap="onDismissFeedback">{{closeAdLabel}}</text>
+      </view>
     </view>
   </view>
-  <view class="adsos-mp-feedback-sheet" a:if="{{showFeedbackSheet}}">
-    <text class="adsos-mp-fb-opt" data-reason="misleading" data-action="report" catchTap="onSelectFeedback">误导 / 虚假宣传</text>
-    <text class="adsos-mp-fb-opt" data-reason="repetitive" data-action="mute" catchTap="onSelectFeedback">屏蔽此广告</text>
-    <text class="adsos-mp-fb-opt" data-reason="offensive" data-action="report" catchTap="onSelectFeedback">内容不适</text>
-  </view>
-  <image class="adsos-mp-img" a:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="widthFix" onLoad="onAssetLoad" onError="onAssetError" onTap="onTap" />
-  <video class="adsos-mp-video" a:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" onPlay="onAssetLoad" onError="onAssetError" onTap="onTap" />
-  <rich-text class="adsos-mp-rich" a:elif="{{decision.html}}" nodes="{{decision.html}}" onTap="onTap" />
 </view>
 <view class="adsos-mp-fb-toast" a:elif="{{feedbackSubmitted}}">
   <text>{{feedbackSubmittedLabel}}</text>
