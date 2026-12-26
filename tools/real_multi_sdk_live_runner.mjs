@@ -53,10 +53,14 @@ function parseArgs(argv) {
     siteId: 'site_e2e',
     zoneId: 'zone_e2e',
     vastZoneId: '',
+    vastSiteId: '',
     offerwallZoneId: '',
+    offerwallSiteId: '',
     rewardedZoneId: '',
+    rewardedSiteId: '',
     brandId: '',
-    publisherId: 'pub_e2e',
+    publisherId: '',
+    publisherIdExplicit: false,
     browser: 'chromium',
     skipBrowser: false,
     offlineFixture: false,
@@ -71,19 +75,48 @@ function parseArgs(argv) {
     else if (a === '--site-id' && argv[i + 1]) out.siteId = argv[++i].trim();
     else if (a === '--zone-id' && argv[i + 1]) out.zoneId = argv[++i].trim();
     else if (a === '--vast-zone-id' && argv[i + 1]) out.vastZoneId = argv[++i].trim();
+    else if (a === '--vast-site-id' && argv[i + 1]) out.vastSiteId = argv[++i].trim();
     else if (a === '--offerwall-zone-id' && argv[i + 1]) out.offerwallZoneId = argv[++i].trim();
+    else if (a === '--offerwall-site-id' && argv[i + 1]) out.offerwallSiteId = argv[++i].trim();
     else if (a === '--rewarded-zone-id' && argv[i + 1]) out.rewardedZoneId = argv[++i].trim();
+    else if (a === '--rewarded-site-id' && argv[i + 1]) out.rewardedSiteId = argv[++i].trim();
     else if (a === '--brand-id' && argv[i + 1]) out.brandId = argv[++i].trim();
-    else if (a === '--publisher-id' && argv[i + 1]) out.publisherId = argv[++i].trim();
-    else if (a === '--browser' && argv[i + 1]) out.browser = argv[++i].toLowerCase();
+    else if (a === '--publisher-id' && argv[i + 1]) {
+      out.publisherId = argv[++i].trim();
+      out.publisherIdExplicit = true;
+    } else if (a === '--browser' && argv[i + 1]) out.browser = argv[++i].toLowerCase();
     else if (a === '--skip-browser') out.skipBrowser = true;
     else if (a === '--offline-fixture') out.offlineFixture = true;
     else if (a === '--report-out' && argv[i + 1]) out.reportOut = argv[++i].trim();
     else if (a === '--proxy-report-out' && argv[i + 1]) out.proxyReportOut = argv[++i].trim();
   }
-  if (!out.vastZoneId) out.vastZoneId = out.zoneId;
   if (!out.liveDisplayOrigin) out.offlineFixture = true;
+  if (out.offlineFixture && !out.publisherIdExplicit) out.publisherId = 'pub_e2e';
+  if (!out.vastZoneId) out.vastZoneId = out.zoneId;
+  if (!out.offerwallZoneId) out.offerwallZoneId = out.zoneId;
+  if (!out.rewardedZoneId) out.rewardedZoneId = out.vastZoneId || out.zoneId;
+  if (!out.vastSiteId && out.vastZoneId === out.zoneId) out.vastSiteId = out.siteId;
+  if (!out.offerwallSiteId && out.offerwallZoneId === out.zoneId) out.offerwallSiteId = out.siteId;
+  if (!out.rewardedSiteId) {
+    if (out.rewardedZoneId === out.zoneId) out.rewardedSiteId = out.siteId;
+    else if (out.rewardedZoneId === out.vastZoneId) out.rewardedSiteId = out.vastSiteId;
+  }
   return out;
+}
+
+/**
+ * Bounded retry for cold regional budget-lease warming on newly touched live zones
+ * (204 -> async lease warm -> 200). Never accepts 204 as a pass.
+ */
+async function retryOnColdLease(fn, isFilled, offlineFixture, maxAttempts = 4, delayMs = 1200) {
+  const attempts = offlineFixture ? 1 : maxAttempts;
+  let last;
+  for (let i = 0; i < attempts; i++) {
+    last = await fn(i);
+    if (isFilled(last)) return last;
+    if (i < attempts - 1) await new Promise((r) => setTimeout(r, delayMs));
+  }
+  return last;
 }
 
 /**
@@ -453,13 +486,19 @@ async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record) {
     globalThis[sp.globalKey] = { request: makeBridge(sp.statusField) };
     try {
       const cli = new sp.Ctor({ endpoint: proxyOrigin, brandId: args.brandId });
-      const res = await cli.requestAd({
-        siteId: args.siteId,
-        zoneId: args.zoneId,
-        publisherId: args.publisherId,
-        openId: `open_${sp.name}_1`,
-        consent: { region: 'NONE', withdrawn: false, denied: false },
-      });
+      const pubOpt = args.publisherId ? { publisherId: args.publisherId } : {};
+      const res = await retryOnColdLease(
+        () =>
+          cli.requestAd({
+            siteId: args.siteId,
+            zoneId: args.zoneId,
+            ...pubOpt,
+            openId: `open_${sp.name}_1`,
+            consent: { region: 'NONE', withdrawn: false, denied: false },
+          }),
+        (r) => r && r.status === 200,
+        args.offlineFixture,
+      );
       assert.equal(res.status, 200, `${sp.name} expected 200 fill, got ${res.status}`);
       assert.ok(res.body && res.body.decision && res.body.decision.trackers, `${sp.name} missing decision/trackers`);
 
@@ -487,7 +526,7 @@ async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record) {
       const piplDenied = await cli.requestAd({
         siteId: args.siteId,
         zoneId: args.zoneId,
-        publisherId: args.publisherId,
+        ...pubOpt,
         openId: `open_${sp.name}_denied`,
         consent: { region: 'PIPL', denied: true, piplConsent: false, piplCrossBorderConsent: false },
       });
@@ -519,25 +558,32 @@ async function runOfferwallRealSdk(proxyOrigin, nativeFetch, args, record) {
   globalThis.fetch = nativeFetch;
   try {
     const owZone = args.offerwallZoneId || args.zoneId;
+    const owSite = args.offerwallSiteId || '';
+    const pubOpt = args.publisherId ? { publisherId: args.publisherId } : {};
     const ow = new AdsosOfferwallClient(proxyOrigin, args.brandId);
-    const offer = await ow.requestOffer({
-      siteId: args.siteId,
-      zoneId: owZone,
-      publisherId: args.publisherId,
-      userId: 'ow_live_user_1',
-    });
+    const offer = await retryOnColdLease(
+      () =>
+        ow.requestOffer({
+          siteId: owSite,
+          zoneId: owZone,
+          ...pubOpt,
+          userId: 'ow_live_user_1',
+        }),
+      (r) => r && r.status === 200,
+      args.offlineFixture,
+    );
     assert.equal(offer.status, 200, `offerwall requestOffer expected 200, got ${offer.status}`);
     const fb = await ow.reportAd({
       requestId: offer.body?.decision?.requestId || '',
-      siteId: args.siteId,
+      siteId: owSite || args.siteId,
       zoneId: owZone,
-      publisherId: args.publisherId,
+      ...pubOpt,
       reasonCode: 'irrelevant',
       action: 'mute',
     });
     assert.equal(fb.status, 200, `offerwall reportAd expected 200, got ${fb.status}`);
     const cmp = await ow.submitCmpReceipt({
-      siteId: args.siteId,
+      siteId: owSite || args.siteId,
       zoneId: owZone,
       consentMode: 'contextual_only',
       region: 'US',
@@ -567,13 +613,19 @@ async function runUniAppRealSdk(proxyOrigin, nativeFetch, args, record) {
     },
   };
   try {
-    const res = await uni.requestAd(cfg, {
-      siteId: args.siteId,
-      zoneId: args.zoneId,
-      publisherId: args.publisherId,
-      userKey: 'uni_live_u1',
-      consent: { region: 'NONE', withdrawn: false, denied: false },
-    });
+    const pubOpt = args.publisherId ? { publisherId: args.publisherId } : {};
+    const res = await retryOnColdLease(
+      () =>
+        uni.requestAd(cfg, {
+          siteId: args.siteId,
+          zoneId: args.zoneId,
+          ...pubOpt,
+          userKey: 'uni_live_u1',
+          consent: { region: 'NONE', withdrawn: false, denied: false },
+        }),
+      (r) => Boolean(r && r.filled),
+      args.offlineFixture,
+    );
     assert.equal(res.filled, true, 'uni-app expected filled=true');
     const imp = await uni.trackImpression(cfg, res.decision, true);
     assert.equal(imp.status, 200);
@@ -606,13 +658,19 @@ async function runReactNativeRealSdk(proxyOrigin, nativeFetch, args, record) {
   try {
     const rn = await import(pathToFileURL(path.join(sdksRoot, 'react-native', 'src', 'index.ts')).href);
     const cfg = { endpoint: proxyOrigin, brandId: args.brandId, fetchImpl: nativeFetch };
-    const res = await rn.requestAd(cfg, {
-      siteId: args.siteId,
-      zoneId: args.zoneId,
-      publisherId: args.publisherId,
-      device: { type: 'mobile', width: 320, height: 50 },
-      consent: { region: 'NONE', withdrawn: false, denied: false },
-    });
+    const pubOpt = args.publisherId ? { publisherId: args.publisherId } : {};
+    const res = await retryOnColdLease(
+      () =>
+        rn.requestAd(cfg, {
+          siteId: args.siteId,
+          zoneId: args.zoneId,
+          ...pubOpt,
+          device: { type: 'mobile', width: 320, height: 50 },
+          consent: { region: 'NONE', withdrawn: false, denied: false },
+        }),
+      (r) => Boolean(r && r.filled),
+      args.offlineFixture,
+    );
     assert.equal(res.filled, true, 'react-native expected filled=true');
     const imp = await rn.trackImpression(cfg, res.decision, true);
     assert.equal(imp, 200);
@@ -646,13 +704,19 @@ async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record) {
     const cocosCreator = await import(pathToFileURL(path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosClient.ts')).href);
     const cocosAdapter = await import(pathToFileURL(path.join(sdksRoot, 'cocos', 'src', 'AdsosCocosAdapter.ts')).href);
 
+    const pubOpt = args.publisherId ? { publisherId: args.publisherId } : {};
     const cli = new cocosCreator.AdsosClient({ endpoint: proxyOrigin, brandId: args.brandId, fetchImpl: nativeFetch });
-    const res = await cli.requestAd({
-      siteId: args.siteId,
-      zoneId: args.zoneId,
-      publisherId: args.publisherId,
-      consent: { region: 'NONE', withdrawn: false, denied: false },
-    });
+    const res = await retryOnColdLease(
+      () =>
+        cli.requestAd({
+          siteId: args.siteId,
+          zoneId: args.zoneId,
+          ...pubOpt,
+          consent: { region: 'NONE', withdrawn: false, denied: false },
+        }),
+      (r) => Boolean(r && r.filled),
+      args.offlineFixture,
+    );
     assert.equal(res.filled, true, 'cocos-creator expected filled=true');
     const imp = await cli.trackImpression(res.decision, true);
     assert.equal(imp, 200);
@@ -669,12 +733,18 @@ async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record) {
 
     const adapter = new cocosAdapter.AdsosCocosAdapter(proxyOrigin, args.brandId, { fetchImpl: nativeFetch });
     const rewZone = args.rewardedZoneId || args.vastZoneId || args.zoneId;
-    const rew = await adapter.requestRewardedAd({
-      siteId: args.siteId,
-      zoneId: rewZone,
-      publisherId: args.publisherId,
-      userKey: 'cocos_u1',
-    });
+    const rewSite = args.rewardedSiteId || '';
+    const rew = await retryOnColdLease(
+      () =>
+        adapter.requestRewardedAd({
+          siteId: rewSite,
+          zoneId: rewZone,
+          ...pubOpt,
+          userKey: 'cocos_u1',
+        }),
+      (r) => r && r.status === 200,
+      args.offlineFixture,
+    );
     assert.equal(rew.status, 200, `cocos adapter requestRewardedAd expected 200, got ${rew.status}`);
     const proof = cocosCreator.parseTrackerProof(rew.body.decision.trackers.impression);
     const rel = await adapter.releaseOnNoRender(proof.rid, proof.exp, proof.sig, 'cocos_cleanup');
@@ -800,7 +870,7 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
 
     // Exercise real adsos.js full flow through proxy
     const webRes = await page.evaluate(
-      async ({ ep, siteId, zoneId, vastZoneId, brandId, publisherId }) => {
+      async ({ ep, siteId, zoneId, vastSiteId, vastZoneId, brandId, publisherId, offlineFixture }) => {
         // 1. CMP receipt + denied PIPL check
         window.AdsosCMP.init({ endpoint: ep, brandId, siteId, zoneId, region: 'PIPL', locale: 'en', autoOpen: false });
         window.AdsosCMP.rejectAll();
@@ -808,16 +878,22 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
         window.AdsosCMP.acceptAll();
         await new Promise((r) => setTimeout(r, 150));
 
-        // 2. Real AdsOS.init SafeFrame render + 2-phase IO viewability
+        // 2. Real AdsOS.init SafeFrame render + 2-phase IO viewability (bounded cold-lease warmup retry)
         const slot = document.getElementById('web-slot');
-        const initRes = await window.AdsOS.init({
-          endpoint: ep,
-          brandId,
-          siteId,
-          zoneId,
-          slot,
-          probeTimeoutMs: 3000,
-        });
+        let initRes = null;
+        const maxWarm = offlineFixture ? 1 : 4;
+        for (let i = 0; i < maxWarm; i++) {
+          initRes = await window.AdsOS.init({
+            endpoint: ep,
+            brandId,
+            siteId,
+            zoneId,
+            slot,
+            probeTimeoutMs: 3000,
+          });
+          if (initRes && initRes.ok && initRes.data && initRes.data.decision) break;
+          if (i < maxWarm - 1) await new Promise((r) => setTimeout(r, 1200));
+        }
         const filled = Boolean(initRes && initRes.ok && initRes.data && initRes.data.decision);
         const decision = filled ? initRes.data.decision : null;
         await new Promise((r) => setTimeout(r, 1300));
@@ -827,23 +903,34 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
           [{ bidId: 'pb_real_1', params: { endpoint: ep, brandId, siteId, zoneId, currency: 'USD' }, mediaTypes: { banner: { sizes: [[300, 250]] } } }],
           { uspConsent: '1YNN' },
         );
-        const pbResp = await fetch(pbReq.url, {
-          method: pbReq.method,
-          headers: Object.assign({ 'Content-Type': 'application/json' }, pbReq.options?.customHeaders || {}),
-          body: pbReq.data,
-        });
-        const pbStatus = pbResp.status;
+        let pbStatus = 0;
+        for (let i = 0; i < maxWarm; i++) {
+          const pbResp = await fetch(pbReq.url, {
+            method: pbReq.method,
+            headers: Object.assign({ 'Content-Type': 'application/json' }, pbReq.options?.customHeaders || {}),
+            body: pbReq.data,
+          });
+          pbStatus = pbResp.status;
+          if (pbStatus === 200) break;
+          if (i < maxWarm - 1) await new Promise((r) => setTimeout(r, 1200));
+        }
 
         // 4. Real adsos-vast.js through proxy
         const vastUrl = window.AdsOSVast.buildVastUrl(ep, {
           brandId,
-          siteId,
+          siteId: vastSiteId,
           zoneId: vastZoneId,
-          publisherId,
+          ...(publisherId ? { publisherId } : {}),
           placement: 'in_stream',
         });
-        const vastResp = await fetch(vastUrl, { headers: brandId ? { 'X-AdsOS-Brand-ID': brandId } : {} });
-        const vastStatus = vastResp.status;
+        let vastResp = null;
+        let vastStatus = 0;
+        for (let i = 0; i < maxWarm; i++) {
+          vastResp = await fetch(vastUrl, { headers: brandId ? { 'X-AdsOS-Brand-ID': brandId } : {} });
+          vastStatus = vastResp.status;
+          if (vastStatus === 200) break;
+          if (i < maxWarm - 1) await new Promise((r) => setTimeout(r, 1200));
+        }
         if (vastStatus === 200) {
           const xml = await vastResp.text();
           if (xml.includes('<VAST')) {
@@ -890,9 +977,11 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
         ep: proxyOrigin,
         siteId: args.siteId,
         zoneId: args.zoneId,
+        vastSiteId: args.vastSiteId,
         vastZoneId: args.vastZoneId,
         brandId: args.brandId,
         publisherId: args.publisherId,
+        offlineFixture: args.offlineFixture,
       },
     );
 
