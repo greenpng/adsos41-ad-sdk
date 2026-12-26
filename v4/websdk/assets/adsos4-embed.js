@@ -309,7 +309,15 @@
     module.exports = api;
   }
 
-  if (root.__ADSOS4_SHOPIFY_CONFIG__ || (bootScriptEl && (bootScriptEl.getAttribute('data-zone') || bootScriptEl.getAttribute('data-site')))) {
+  if (
+    root.__ADSOS4_SHOPIFY_CONFIG__ ||
+    (bootScriptEl && (
+      bootScriptEl.getAttribute('data-zone') ||
+      bootScriptEl.getAttribute('data-adsos-zone') ||
+      bootScriptEl.getAttribute('data-site') ||
+      bootScriptEl.getAttribute('data-adsos-site')
+    ))
+  ) {
     if (typeof document !== 'undefined' && document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function () { bootShopifyEmbed(undefined, bootScriptEl); });
     } else {

@@ -260,8 +260,486 @@ function meanRegionLuminance(rgba, width, { x0, y0, x1, y1 }) {
   return count > 0 ? sum / count : 255;
 }
 
+function analyzePngPixels(pngBuf) {
+  const { width, height, rgba } = decodePngToRgba(pngBuf);
+  const n = width * height;
+  if (n <= 0) {
+    return { width, height, meanLum: 0, lumStddev: 0, rgbStddev: 0, stddev: 0, nonWhiteRatio: 0, nonBlackRatio: 0 };
+  }
+  let sumLum = 0;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let nonWhite = 0;
+  let nonBlack = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    sumR += r;
+    sumG += g;
+    sumB += b;
+    sumLum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (r < 245 || g < 245 || b < 245) nonWhite++;
+    if (r > 12 || g > 12 || b > 12) nonBlack++;
+  }
+  const meanLum = sumLum / n;
+  const meanR = sumR / n;
+  const meanG = sumG / n;
+  const meanB = sumB / n;
+  let varLum = 0;
+  let varR = 0;
+  let varG = 0;
+  let varB = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const dl = lum - meanLum;
+    const dr = r - meanR;
+    const dg = g - meanG;
+    const db = b - meanB;
+    varLum += dl * dl;
+    varR += dr * dr;
+    varG += dg * dg;
+    varB += db * db;
+  }
+  const lumStddev = Math.sqrt(varLum / n);
+  const rgbStddev = Math.max(Math.sqrt(varR / n), Math.sqrt(varG / n), Math.sqrt(varB / n));
+  return {
+    width,
+    height,
+    meanLum,
+    lumStddev,
+    rgbStddev,
+    stddev: Math.max(lumStddev, rgbStddev),
+    nonWhiteRatio: nonWhite / n,
+    nonBlackRatio: nonBlack / n,
+  };
+}
+
+const PNG_FIXTURE_CACHE = new Map();
+function getDeterministicPng(width, height) {
+  const key = `${width}x${height}`;
+  if (!PNG_FIXTURE_CACHE.has(key)) {
+    const w = Math.max(16, Math.min(1200, Math.floor(width)));
+    const h = Math.max(16, Math.min(1200, Math.floor(height)));
+    PNG_FIXTURE_CACHE.set(key, encodeRgbaToPng(w, h, buildDeterministicBaselineRgba(w, h)));
+  }
+  return PNG_FIXTURE_CACHE.get(key);
+}
+
+// Deterministic 160x90 0.4s SMPTE color-bar video clips (zero external network dependency).
+// VP8 WebM decodes natively in Linux/Windows Chromium & Firefox; H.264 MP4 decodes natively in macOS WebKit & Chromium.
+const TINY_SMPTE_MP4 = Buffer.from(
+  'AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMmbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAAZAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlB0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAAZAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAKAAAABaAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAGQAAAAAAABAAAAAAHIbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAoAAAAEABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABc21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAATNzdGJsAAAAs3N0c2QAAAAAAAAAAQAAAKNhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAKAAWgBIAAAASAAAAAAAAAABGUxhdmM2Mi4yOC4xMDQgbGlib3BlbmgyNjQAAAAAAAAAGP//AAAAKWF2Y0MBQsAK/+EAEmdCwAqMaCjXkwFqBAQKDwiEagEABGjOPIAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAACcQAAAOpgAAAAYc3R0cwAAAAAAAAABAAAAAgAACAAAAAAUc3RzcwAAAAAAAAABAAAAAQAAABxzdHNjAAAAAAAAAAEAAAABAAAAAgAAAAEAAAAcc3RzegAAAAAAAAAAAAAAAgAAAtgAAAAWAAAAFHN0Y28AAAAAAAAAAQAAA1YAAABidWR0YQAAAFptZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAC1pbHN0AAAAJal0b28AAAAdZGF0YQAAAAEAAAAATGF2ZjYyLjEyLjEwNAAAAAhmcmVlAAAC9m1kYXQAAALUZbgABHkxQABBe/w/8EcUB8QAAQEgAPEBaTFYjFAAECuOAAINEcAAQV/8P/BHFAHxAABASAA8QFpOIxQABAjjgACDRHAAEIz/D/wRxQB8QAAQEgAPEBaTiMUAAQKY4AAg0RwABBXq6cvN2p6ebtT083anq6cvT09PT09PT0//8fgt4oAAgp4gAAgAgEQhNYOBAUyDgQFM4mZEzPw/4BBdxQBwgWZzcHAgKZBwICmcTMiZkWtz+mnD/iGAMFvFOIAkQgAAgOgACAAsHhmQeGZwcAAgAA5kHAAIAAOZ/+AYBBdxQABATwgWZxUYPDMg5AGZwcAAgAA5kHCBTLXD/wwBgt4oAAgCYgEqEAAEBwAAQAVg6EZB0Izg4ABEABjIOAARAAYz/8A4MF3FAAEAPEAlEIAIAM0G4OhGQeGZwcAAiAAxkHAQEMtcP+j4AwW8A1rAAEFJP8xAABAAAKhBJYOAgIZBwEBDOITIhM///gr4oABDEAAKAACAKhCADQ4gCMjiAIzzyZPJn/CAfDQLPA4ABQAAQBQDEAQAEUosGBbgCoZLwPWvSJlcwI6nnpCQ7h3thAMP/BZ4oAB+FYnAkAAoCg4gCMgXYRn7VLgNgHBAhkHBwJdKcLHAMA/0CqEBKQUIAI7G+DkAZnYZHAg5n8AzP4cOcBVkt8+PgcCkEzB4DMgDZk2uekREuCBMhKxtKVc7hgH+gV94gBZCAAHwDo8AssAvlgQFMjgQFM/gG4eHgs4o4TvCCzIOhGfHAgKZ/iHD/QS69ci//0HvFH///BaQDiAgrLuIAToQAERYMlLKSl4NTllU5f/+GgXYAdCzsBRTLAbavghAXJRK5mTfUrO5mv+m///wYLsDoIVlwlEYCPAIncgu1wmrgta/EltNFNf8AwDQLoE500Ev+EFTHAkuHkK5AQBqmcP0k3JOy2//gHALBDLn/4BgHCscZfJn/4BgHBBfwAAAABJh4AB+R4L+jv8El7++K6qtYyA=',
+  'base64',
+);
+const TINY_SMPTE_WEBM = Buffer.from(
+  'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAARDEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggEpTbuMU6uEHFO7a1OsggQt7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjIuMTIuMTA0V0GNTGF2ZjYyLjEyLjEwNESJiEB5AAAAAAAAFlSua8yuAQAAAAAAAEPXgQFzxYhMKyuvd0DzBJyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAvrwgDglLCBoLqBWpqBAlWwiFWxgQVVuYEBElTDZ/xzc6BjwIBnyJpFo4dFTkNPREVSRIeNTGF2ZjYyLjEyLjEwNHNz1mPAi2PFiEwrK693QPMEZ8ihRaOHRU5DT0RFUkSHlExhdmM2Mi4yOC4xMDQgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMC40MDAwMDAwMDAAH0O2dUJ954EAo0JCgQAAgNAXAJ0BKqAAWgAABwiFhYiFhIgCAgKw5YP4D+C/QAOh4D+Ev63f5r5Cau/Aftb+w+SN+gvyv7YPdD/Afwt6Sv8M+AD///To/gP8B6QH0AesB/SD0Gv6p/Wvv/7xzNAf5X+Kv6m/skM3DPfQdzkxk/wRiT+XxAD0T1mAtlDOestbKZIYS6NjtMJKFtxVWoABuXmMWeQBpJN7WirnC/rTETNzwkzfpHKZPVcpGi3+v1QwyApLRke/Jf2MvJsfw+sH1wKjCZ06maxA/v3xQABzVBPb5BRnI6U0eMcxbGVydIDzArv/jM8JXOUm2l2+/QJ9Xi+/XHpFdY4TymgCAemRAOJOP2y0/XCUiOabXUYeME4tA5lWmqKdNpLEh1ee9tXSCYAAsiZ7IaCpe0IwpyqB+VVAuKO2HEhVITzAjKoOgMAacspgj2ABVs2GtiB2XE6s+EfCTVnHpmaSJSb5XEngoGOcrAV3UMRs2D4h0JgQkallSJLbUoa3hKGtlXgpQp35vX4SUWOgPmF1U4ag3uAnes7DB//QfA/+/KC1yhzgLSVbFw/HL6yUwSYLLjiWQpA6AE01aCr+O31sPlp0h3bPBVWh3AKOKUXzOfphPQGuu2l/N8G/YcbWkxjbOGYqFABW+TF+VcEGcn1weMQdCeytP+J4VngepP0lP0GT2vc1/JBP2iWGZTAPnfZP6/hjr2sGSlCkwBNzlrBl1g5n4Gzo/A2g7C6tzIMHBagBAy6kSWNeN9wAAAcrIAAAAADzocCjs4EAyAARAwAAEBAAGAnP9z9x/gzl13ogJf3cqdl1uZAAAuCAVGeJbAAHoAi1AcQA+nA9ABxTu2uRu4+zgQC3iveBAfGCAarwgQM=',
+  'base64',
+);
+
 const BASELINE_300X250_RGBA = buildDeterministicBaselineRgba(300, 250);
 const BASELINE_300X250_PNG = encodeRgbaToPng(300, 250, BASELINE_300X250_RGBA);
+PNG_FIXTURE_CACHE.set('300x250', BASELINE_300X250_PNG);
+
+/**
+ * Inspect a rendered ad slot (inline DOM + sandboxed inner iframe via Playwright contentFrame)
+ * for concrete creative content, layout non-overlap, compliance/countdown bar alignment,
+ * horizontal overflow, and pixel variance (anti-blank / anti-pitch-black).
+ */
+async function inspectRenderedFormat(page, opts) {
+  const {
+    containerSelector,
+    formatName,
+    expectImage = false,
+    expectVideo = false,
+    expectText = [],
+    expectCta = '',
+    checkComplianceBar = true,
+    minWidth = 80,
+    minHeight = 40,
+    minStddev = 5,
+    requireVideoDecoded = false,
+  } = opts;
+
+  const containerLoc = page.locator(containerSelector).first();
+  await containerLoc.waitFor({ state: 'attached', timeout: 8000 });
+
+  // Inspect scope helper executed inside either parent container or inner iframe document.
+  const inspectScopeFn = (rootEl) => {
+    const rectsOverlap = (a, b) =>
+      a.left + 1 < b.right && b.left + 1 < a.right && a.top + 1 < b.bottom && b.top + 1 < a.bottom;
+    const isVisible = (el) => {
+      if (!el || !el.getBoundingClientRect) return false;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.01) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0.5 && r.height > 0.5;
+    };
+    const isComplianceNode = (el) =>
+      Boolean(el && el.closest && el.closest('[data-adsos-compliance="1"], [data-adsos-close="1"], [data-adsos-countdown="1"]'));
+
+    const imgs = [];
+    for (const img of rootEl.querySelectorAll('img')) {
+      if (isComplianceNode(img)) continue;
+      const r = img.getBoundingClientRect();
+      imgs.push({
+        src: (img.currentSrc || img.getAttribute('src') || '').slice(0, 160),
+        complete: Boolean(img.complete),
+        naturalWidth: Number(img.naturalWidth || 0),
+        naturalHeight: Number(img.naturalHeight || 0),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        visible: isVisible(img),
+      });
+    }
+
+    const videos = [];
+    for (const v of rootEl.querySelectorAll('video')) {
+      if (isComplianceNode(v)) continue;
+      const r = v.getBoundingClientRect();
+      videos.push({
+        src: (v.currentSrc || v.getAttribute('src') || '').slice(0, 160),
+        poster: (v.getAttribute('poster') || '').slice(0, 160),
+        readyState: Number(v.readyState || 0),
+        videoWidth: Number(v.videoWidth || 0),
+        videoHeight: Number(v.videoHeight || 0),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        visible: isVisible(v),
+      });
+    }
+
+    const textParts = [];
+    const textEls = [];
+    const ctaEls = [];
+    const allEls = [rootEl, ...Array.from(rootEl.querySelectorAll('*'))];
+    for (const el of allEls) {
+      if (!isVisible(el) || isComplianceNode(el)) continue;
+      const tag = (el.tagName || '').toLowerCase();
+      if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'iframe') continue;
+      let directText = '';
+      for (const n of el.childNodes) {
+        if (n.nodeType === 3) directText += n.textContent || '';
+      }
+      directText = directText.trim();
+      const fullText = (el.textContent || '').trim();
+      const isCta =
+        tag === 'button' ||
+        el.getAttribute('role') === 'button' ||
+        el.hasAttribute('data-adsos-cta') ||
+        el.hasAttribute('data-adsos-video-cta') ||
+        (tag === 'a' && fullText.length > 0 && fullText.length <= 42 && !el.querySelector('img,div,h1,h2,h3,p,article'));
+      if (directText) textParts.push(directText);
+      if (isCta && fullText) {
+        ctaEls.push({ el, text: fullText, rect: el.getBoundingClientRect() });
+      } else if (directText) {
+        textEls.push({ el, text: directText, rect: el.getBoundingClientRect() });
+      }
+    }
+
+    const overlaps = [];
+    for (const t of textEls) {
+      for (const c of ctaEls) {
+        if (t.el === c.el || t.el.contains(c.el) || c.el.contains(t.el)) continue;
+        if (rectsOverlap(t.rect, c.rect)) {
+          overlaps.push({
+            text: t.text.slice(0, 48),
+            cta: c.text.slice(0, 32),
+            textRect: { l: Math.round(t.rect.left), t: Math.round(t.rect.top), r: Math.round(t.rect.right), b: Math.round(t.rect.bottom) },
+            ctaRect: { l: Math.round(c.rect.left), t: Math.round(c.rect.top), r: Math.round(c.rect.right), b: Math.round(c.rect.bottom) },
+          });
+        }
+      }
+    }
+
+    return {
+      imgs,
+      videos,
+      visibleText: textParts.join(' '),
+      ctaTexts: ctaEls.map((c) => c.text),
+      overlaps,
+      overflowPx: Math.max(0, (rootEl.ownerDocument?.documentElement?.scrollWidth || 0) - (rootEl.ownerDocument?.documentElement?.clientWidth || 0)),
+    };
+  };
+
+  // Wait briefly for async images/videos inside container & iframes to settle
+  const settleDeadline = Date.now() + 3000;
+  let outerScope = null;
+  let frameScopes = [];
+  let chromeMetrics = null;
+  let creativeLoc = null;
+
+  while (Date.now() < settleDeadline) {
+    outerScope = await containerLoc.evaluate(inspectScopeFn);
+    const iframeHandles = await containerLoc.locator('iframe').elementHandles();
+    frameScopes = [];
+    for (const h of iframeHandles) {
+      const f = await h.contentFrame();
+      if (!f) continue;
+      const fsRes = await f.evaluate(() => {
+        const rootEl = document.body || document.documentElement;
+        if (!rootEl) return { imgs: [], videos: [], visibleText: '', ctaTexts: [], overlaps: [], overflowPx: 0 };
+        const rectsOverlap = (a, b) =>
+          a.left + 1 < b.right && b.left + 1 < a.right && a.top + 1 < b.bottom && b.top + 1 < a.bottom;
+        const isVisible = (el) => {
+          if (!el || !el.getBoundingClientRect) return false;
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.01) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0.5 && r.height > 0.5;
+        };
+        const imgs = Array.from(rootEl.querySelectorAll('img')).map((img) => {
+          const r = img.getBoundingClientRect();
+          return {
+            src: (img.currentSrc || img.getAttribute('src') || '').slice(0, 160),
+            complete: Boolean(img.complete),
+            naturalWidth: Number(img.naturalWidth || 0),
+            naturalHeight: Number(img.naturalHeight || 0),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+            visible: isVisible(img),
+          };
+        });
+        const videos = Array.from(rootEl.querySelectorAll('video')).map((v) => {
+          const r = v.getBoundingClientRect();
+          return {
+            src: (v.currentSrc || v.getAttribute('src') || '').slice(0, 160),
+            poster: (v.getAttribute('poster') || '').slice(0, 160),
+            readyState: Number(v.readyState || 0),
+            videoWidth: Number(v.videoWidth || 0),
+            videoHeight: Number(v.videoHeight || 0),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+            visible: isVisible(v),
+          };
+        });
+        const textParts = [];
+        const textEls = [];
+        const ctaEls = [];
+        for (const el of [rootEl, ...Array.from(rootEl.querySelectorAll('*'))]) {
+          if (!isVisible(el)) continue;
+          const tag = (el.tagName || '').toLowerCase();
+          if (tag === 'script' || tag === 'style' || tag === 'noscript') continue;
+          let directText = '';
+          for (const n of el.childNodes) {
+            if (n.nodeType === 3) directText += n.textContent || '';
+          }
+          directText = directText.trim();
+          const fullText = (el.textContent || '').trim();
+          const isCta =
+            tag === 'button' ||
+            el.getAttribute('role') === 'button' ||
+            el.hasAttribute('data-adsos-cta') ||
+            el.hasAttribute('data-adsos-video-cta') ||
+            (tag === 'a' && fullText.length > 0 && fullText.length <= 42 && !el.querySelector('img,div,h1,h2,h3,p,article'));
+          if (directText) textParts.push(directText);
+          if (isCta && fullText) ctaEls.push({ el, text: fullText, rect: el.getBoundingClientRect() });
+          else if (directText) textEls.push({ el, text: directText, rect: el.getBoundingClientRect() });
+        }
+        const overlaps = [];
+        for (const t of textEls) {
+          for (const c of ctaEls) {
+            if (t.el === c.el || t.el.contains(c.el) || c.el.contains(t.el)) continue;
+            if (rectsOverlap(t.rect, c.rect)) {
+              overlaps.push({
+                text: t.text.slice(0, 48),
+                cta: c.text.slice(0, 32),
+                textRect: { l: Math.round(t.rect.left), t: Math.round(t.rect.top), r: Math.round(t.rect.right), b: Math.round(t.rect.bottom) },
+                ctaRect: { l: Math.round(c.rect.left), t: Math.round(c.rect.top), r: Math.round(c.rect.right), b: Math.round(c.rect.bottom) },
+              });
+            }
+          }
+        }
+        return {
+          imgs,
+          videos,
+          visibleText: textParts.join(' '),
+          ctaTexts: ctaEls.map((c) => c.text),
+          overlaps,
+          overflowPx: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+        };
+      }).catch(() => ({ imgs: [], videos: [], visibleText: '', ctaTexts: [], overlaps: [], overflowPx: 0 }));
+      frameScopes.push(fsRes);
+    }
+
+    const allImgsNow = [...outerScope.imgs, ...frameScopes.flatMap((s) => s.imgs)];
+    const allVidsNow = [...outerScope.videos, ...frameScopes.flatMap((s) => s.videos)];
+    const imgsDone = !expectImage || (allImgsNow.length > 0 && allImgsNow.every((im) => im.complete && im.naturalWidth > 0));
+    const vidsDone = !expectVideo || (allVidsNow.length > 0 && allVidsNow.some((v) => (v.videoWidth > 0 && v.readyState >= 2) || Boolean(v.poster)));
+    if (imgsDone && vidsDone && (!expectVideo || !requireVideoDecoded || allVidsNow.some((v) => v.videoWidth > 0 && v.readyState >= 2))) {
+      break;
+    }
+    await page.waitForTimeout(120);
+  }
+
+  // Inspect chrome/compliance bar alignment & countdown alignment relative to the creative card
+  chromeMetrics = await containerLoc.evaluate((root) => {
+    const toBox = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 && r.height <= 0) return null;
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const creativeEl =
+      root.querySelector('iframe') ||
+      root.querySelector('[data-testid="adsos-inline-creative"]') ||
+      root.querySelector('video') ||
+      root.querySelector('[data-adsos-native="1"]') ||
+      root.querySelector('[data-adsos-format]') ||
+      root;
+    const barEl = root.querySelector('[data-adsos-compliance="1"]');
+    const closeEl = root.querySelector('[data-adsos-close="1"]');
+    const countdownEl = root.querySelector('[data-adsos-countdown="1"]');
+    const formatWrapper = root.querySelector('[data-adsos-format]');
+    return {
+      format: formatWrapper ? formatWrapper.getAttribute('data-adsos-format') : '',
+      cardRect: toBox(creativeEl),
+      barRect: toBox(barEl),
+      closeRect: toBox(closeEl),
+      countdownRect: toBox(countdownEl),
+      docOverflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+      viewportW: window.innerWidth,
+      viewportH: window.innerHeight,
+    };
+  });
+
+  // Choose the tightest creative surface for pixel variance capture (excluding the compliance bar!)
+  for (const subSel of ['iframe', '[data-testid="adsos-inline-creative"]', 'video', '[data-adsos-native="1"]', '[data-adsos-format]']) {
+    const cand = containerLoc.locator(subSel).first();
+    if ((await cand.count()) > 0) {
+      const box = await cand.boundingBox().catch(() => null);
+      if (box && box.width >= 20 && box.height >= 20) {
+        creativeLoc = cand;
+        break;
+      }
+    }
+  }
+  if (!creativeLoc) creativeLoc = containerLoc;
+
+  await creativeLoc.scrollIntoViewIfNeeded().catch(() => {});
+  await page.waitForTimeout(80);
+  const creativePng = await creativeLoc.screenshot({ type: 'png', animations: 'disabled', timeout: 10000 });
+  const pixels = analyzePngPixels(creativePng);
+
+  const allImgs = [...outerScope.imgs, ...frameScopes.flatMap((s) => s.imgs)];
+  const allVideos = [...outerScope.videos, ...frameScopes.flatMap((s) => s.videos)];
+  const combinedText = [outerScope.visibleText, ...frameScopes.map((s) => s.visibleText)].join(' ').replace(/\s+/g, ' ').trim();
+  const combinedCtas = [...outerScope.ctaTexts, ...frameScopes.flatMap((s) => s.ctaTexts)];
+  const allOverlaps = [...outerScope.overlaps, ...frameScopes.flatMap((s) => s.overlaps)];
+  const maxInnerOverflow = Math.max(0, ...frameScopes.map((s) => s.overflowPx || 0));
+
+  const failures = [];
+  if (!chromeMetrics.cardRect || chromeMetrics.cardRect.width < minWidth || chromeMetrics.cardRect.height < minHeight) {
+    failures.push(`collapsed_card_rect:${JSON.stringify(chromeMetrics.cardRect)}`);
+  }
+  if (expectImage) {
+    const validImgs = allImgs.filter((im) => im.complete && im.naturalWidth > 0 && im.naturalHeight > 0);
+    const brokenImgs = allImgs.filter((im) => !im.complete || im.naturalWidth <= 0 || im.naturalHeight <= 0);
+    if (validImgs.length < 1) failures.push(`no_loaded_img(found=${allImgs.length})`);
+    if (brokenImgs.length > 0) failures.push(`broken_imgs:${JSON.stringify(brokenImgs.slice(0, 3))}`);
+  } else {
+    const brokenVisibleImgs = allImgs.filter((im) => im.visible && (!im.complete || im.naturalWidth <= 0));
+    if (brokenVisibleImgs.length > 0) failures.push(`broken_visible_imgs:${JSON.stringify(brokenVisibleImgs.slice(0, 2))}`);
+  }
+  if (expectVideo) {
+    if (allVideos.length < 1) {
+      failures.push('missing_video_element');
+    } else {
+      const v = allVideos[0];
+      const decodedOk = v.videoWidth > 0 && v.readyState >= 2;
+      let posterLoaded = false;
+      if (v.poster) {
+        posterLoaded = await page.evaluate((url) => new Promise((resolve) => {
+          const im = new Image();
+          im.onload = () => resolve(im.naturalWidth > 0 && im.naturalHeight > 0);
+          im.onerror = () => resolve(false);
+          im.src = url;
+        }), v.poster).catch(() => false);
+      }
+      if (requireVideoDecoded && !decodedOk) {
+        failures.push(`video_not_decoded(videoWidth=${v.videoWidth},readyState=${v.readyState})`);
+      } else if (!decodedOk && !posterLoaded) {
+        failures.push(`video_neither_decoded_nor_poster(videoWidth=${v.videoWidth},readyState=${v.readyState},poster=${v.poster})`);
+      }
+    }
+  }
+  for (const needle of expectText) {
+    if (needle && !combinedText.toLowerCase().includes(String(needle).toLowerCase())) {
+      failures.push(`missing_text:${JSON.stringify(needle)}(got=${JSON.stringify(combinedText.slice(0, 120))})`);
+    }
+  }
+  if (expectCta) {
+    const needleLower = String(expectCta).toLowerCase();
+    const ctaHit =
+      combinedCtas.some((c) => c.toLowerCase().includes(needleLower)) ||
+      combinedText.toLowerCase().includes(needleLower);
+    if (!ctaHit) {
+      failures.push(`missing_cta:${JSON.stringify(expectCta)}(ctas=${JSON.stringify(combinedCtas)})`);
+    }
+  }
+  if (allOverlaps.length > 0) {
+    failures.push(`text_cta_overlap:${JSON.stringify(allOverlaps.slice(0, 3))}`);
+  }
+  if (checkComplianceBar && chromeMetrics.barRect && chromeMetrics.cardRect) {
+    const bar = chromeMetrics.barRect;
+    const card = chromeMetrics.cardRect;
+    if (bar.width > Math.max(card.width, 300) + 48) {
+      failures.push(`detached_wide_compliance_bar(barW=${Math.round(bar.width)},cardW=${Math.round(card.width)})`);
+    }
+    if (bar.left < card.left - 32 || bar.right > card.right + 32) {
+      failures.push(`misaligned_compliance_bar_x(bar=[${Math.round(bar.left)},${Math.round(bar.right)}],card=[${Math.round(card.left)},${Math.round(card.right)}])`);
+    }
+    const vertGap = bar.bottom < card.top ? card.top - bar.bottom : bar.top > card.bottom ? bar.top - card.bottom : 0;
+    if (vertGap > 28) {
+      failures.push(`detached_compliance_bar_y(gap=${Math.round(vertGap)})`);
+    }
+  }
+  if (checkComplianceBar && chromeMetrics.countdownRect && chromeMetrics.cardRect) {
+    const cd = chromeMetrics.countdownRect;
+    const card = chromeMetrics.cardRect;
+    const topBound = chromeMetrics.barRect ? Math.min(chromeMetrics.barRect.top, card.top) : card.top;
+    if (cd.left < card.left - 32 || cd.right > card.right + 32 || cd.top < topBound - 32 || cd.bottom > card.bottom + 32) {
+      failures.push(`orphaned_countdown_badge(cd=[${Math.round(cd.left)},${Math.round(cd.top)}],card=[${Math.round(card.left)},${Math.round(card.top)},${Math.round(card.right)},${Math.round(card.bottom)}])`);
+    }
+  }
+  if (chromeMetrics.docOverflowPx > 1) {
+    failures.push(`page_horizontal_overflow_px=${chromeMetrics.docOverflowPx}`);
+  }
+  if (maxInnerOverflow > 2) {
+    failures.push(`iframe_horizontal_overflow_px=${maxInnerOverflow}`);
+  }
+  if (pixels.stddev <= minStddev) {
+    failures.push(`blank_or_solid_creative_pixels(stddev=${pixels.stddev.toFixed(2)},meanLum=${pixels.meanLum.toFixed(1)},nonWhite=${pixels.nonWhiteRatio.toFixed(3)},nonBlack=${pixels.nonBlackRatio.toFixed(3)})`);
+  }
+  if (pixels.nonWhiteRatio < 0.03) {
+    failures.push(`blank_white_creative(nonWhite=${pixels.nonWhiteRatio.toFixed(3)},meanLum=${pixels.meanLum.toFixed(1)})`);
+  }
+  if (pixels.nonBlackRatio < 0.03) {
+    failures.push(`solid_black_creative(nonBlack=${pixels.nonBlackRatio.toFixed(3)},meanLum=${pixels.meanLum.toFixed(1)})`);
+  }
+
+  return {
+    formatName,
+    ok: failures.length === 0,
+    failures,
+    cardRect: chromeMetrics.cardRect ? { w: Math.round(chromeMetrics.cardRect.width), h: Math.round(chromeMetrics.cardRect.height) } : null,
+    images: allImgs.length,
+    videos: allVideos.length,
+    overlaps: allOverlaps.length,
+    pixels: {
+      w: pixels.width,
+      h: pixels.height,
+      stddev: Number(pixels.stddev.toFixed(2)),
+      meanLum: Number(pixels.meanLum.toFixed(1)),
+      nonWhiteRatio: Number(pixels.nonWhiteRatio.toFixed(3)),
+      nonBlackRatio: Number(pixels.nonBlackRatio.toFixed(3)),
+    },
+  };
+}
 
 function parseArgs(argv) {
   const out = {
@@ -466,6 +944,7 @@ function createOfflineFixtureServers() {
     prebidBids: [],
     vastRequests: [],
     vastEvents: [],
+    vastEventDetails: [],
     cmpReceipts: [],
     visitorDsar: [],
     retargeting: [],
@@ -501,6 +980,44 @@ function createOfflineFixtureServers() {
     if (req.method === 'GET' && (pathname === '/assets/ad.png' || pathname === '/assets/baseline-300x250.png')) {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
       res.end(BASELINE_300X250_PNG);
+      return;
+    }
+
+    const dynPngMatch = req.method === 'GET' && pathname.match(/^\/assets\/creative-(\d+)x(\d+)\.png$/);
+    if (dynPngMatch) {
+      const w = parseInt(dynPngMatch[1], 10);
+      const h = parseInt(dynPngMatch[2], 10);
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      res.end(getDeterministicPng(w, h));
+      return;
+    }
+
+    if (req.method === 'GET' && (pathname === '/assets/ad.mp4' || pathname === '/assets/ad.webm')) {
+      const isWebm = pathname.endsWith('.webm');
+      const vidBuf = isWebm ? TINY_SMPTE_WEBM : TINY_SMPTE_MP4;
+      const mime = isWebm ? 'video/webm' : 'video/mp4';
+      const rangeHdr = req.headers.range;
+      if (rangeHdr) {
+        const m = String(rangeHdr).match(/bytes=(\d+)-(\d*)/);
+        const start = m ? Math.min(vidBuf.length - 1, parseInt(m[1], 10)) : 0;
+        const end = m && m[2] ? Math.min(vidBuf.length - 1, parseInt(m[2], 10)) : vidBuf.length - 1;
+        res.writeHead(206, {
+          'Content-Type': mime,
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${vidBuf.length}`,
+          'Content-Length': String(end - start + 1),
+          'Cache-Control': 'no-store',
+        });
+        res.end(vidBuf.subarray(start, end + 1));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(vidBuf.length),
+        'Cache-Control': 'no-store',
+      });
+      res.end(vidBuf);
       return;
     }
 
@@ -542,7 +1059,8 @@ function createOfflineFixtureServers() {
               <Tracking event="complete"><![CDATA[${adOrigin}/v1/vast/event?ev=complete&rid=vast_e2e_1]]></Tracking>
             </TrackingEvents>
             <MediaFiles>
-              <MediaFile delivery="progressive" type="video/mp4" width="640" height="360"><![CDATA[${adOrigin}/assets/ad.mp4]]></MediaFile>
+              <MediaFile delivery="progressive" type="video/mp4" width="160" height="90"><![CDATA[${adOrigin}/assets/ad.mp4]]></MediaFile>
+              <MediaFile delivery="progressive" type="video/webm" width="160" height="90"><![CDATA[${adOrigin}/assets/ad.webm]]></MediaFile>
             </MediaFiles>
           </Linear>
         </Creative>
@@ -557,6 +1075,11 @@ function createOfflineFixtureServers() {
 
     if (pathname === '/v1/vast/event') {
       recorded.vastEvents.push(u.searchParams.get('ev') || 'unknown');
+      recorded.vastEventDetails.push({
+        ev: u.searchParams.get('ev') || 'unknown',
+        page_visible: u.searchParams.get('page_visible'),
+        query: u.search,
+      });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end('{"ok":true}');
       return;
@@ -593,60 +1116,225 @@ function createOfflineFixtureServers() {
       if (pathname === '/v1/ad/request') {
         recorded.adRequests.push(body);
         const rid = body.requestId || `req_${recorded.adRequests.length}`;
-        const isBroken = body.zoneId === 'zone_broken_img';
-        const isBaseline = body.zoneId === 'zone_pixel_baseline';
-        const isSticky = body.zoneId === 'zone_sticky_resp' || body.presentation === 'sticky_bar';
-        const imgUrl = isBroken ? `${adOrigin}/assets/broken.png` : `${adOrigin}/assets/baseline-300x250.png`;
+        const z = String(body.zoneId || '');
+        const isBroken = z === 'zone_broken_img';
+        const isBaseline = z === 'zone_pixel_baseline';
+        const isSticky = z === 'zone_sticky_resp' || z === 'zone_fmt_sticky_bar' || body.presentation === 'sticky_bar';
         const clickHref = `${adOrigin}/v1/click?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigclk&redirect=1`;
+        const defaultCompliance = isBaseline
+          ? {
+              matched_packs: [],
+              ad_label_required: false,
+              one_click_close_required: false,
+              why_this_ad_required: false,
+            }
+          : {
+              matched_packs: ['EU_GDPR_DSA_AI'],
+              ad_label_required: true,
+              ad_label_text: 'Sponsored',
+              one_click_close_required: true,
+              why_this_ad_required: true,
+              why_this_ad_url: 'https://dsa.example.test/why',
+            };
+        const baseTrackers = {
+          impression: `${adOrigin}/v1/imp?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigimp`,
+          viewability: `${adOrigin}/v1/view?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigview`,
+          click: `${adOrigin}/v1/click?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigclk`,
+        };
+        const ua = String(req.headers['user-agent'] || '');
+        const preferMp4 = /Safari/i.test(ua) && !/Chrome|Chromium|Firefox/i.test(ua);
+        const vidUrl = `${adOrigin}/assets/${preferMp4 ? 'ad.mp4' : 'ad.webm'}`;
+
+        let fmtDecision = null;
+        if (z === 'zone_fmt_skyscraper') {
+          fmtDecision = {
+            presentation: 'banner',
+            format: '160x600',
+            width: 160,
+            height: 600,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-160x600.png`,
+            title: 'Aurora Skyscraper 160x600',
+            cta: 'Shop Now',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_native_widget') {
+          fmtDecision = {
+            presentation: 'native_widget',
+            format: 'native',
+            width: 300,
+            height: 250,
+            kind: 'native_assets',
+            imageUrl: `${adOrigin}/assets/creative-300x160.png`,
+            title: 'Why Studio Engineers Switched to Aurora ANC Pro',
+            body: '45dB adaptive noise cancellation and 48-hour battery life.',
+            cta: 'Claim 20% Off',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_dpa') {
+          const skuImg1 = `${adOrigin}/assets/creative-140x88.png`;
+          const skuImg2 = `${adOrigin}/assets/creative-140x88.png`;
+          fmtDecision = {
+            presentation: 'inline',
+            format: 'dpa',
+            width: 320,
+            height: 250,
+            kind: 'dpa',
+            title: 'Aurora Audio DPA Catalog',
+            cta: 'View Product',
+            html: `<div class="adsos-dpa-grid" data-adsos-template="dpa" style="display:flex;gap:8px;width:100%;box-sizing:border-box;padding:8px;background:#f8fafc;font-family:system-ui,sans-serif">
+              <div class="adsos-dpa-card" data-sku="AUR-ANC1" style="flex:1 1 130px;border:1px solid #cbd5e1;border-radius:6px;padding:8px;background:#fff;display:flex;flex-direction:column;gap:4px">
+                <img src="${skuImg1}" alt="Aurora ANC Pro" style="width:100%;height:88px;object-fit:cover;border-radius:4px"/>
+                <div style="font-size:12px;font-weight:600;color:#0f172a;line-height:1.2">Aurora ANC Pro</div>
+                <div style="font-size:12px;font-weight:700;color:#059669">USD 249.00</div>
+                <a data-adsos-cta="1" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="margin-top:auto;font-size:11px;font-weight:600;color:#2563eb;text-decoration:none">View Product</a>
+              </div>
+              <div class="adsos-dpa-card" data-sku="AUR-BUDS2" style="flex:1 1 130px;border:1px solid #cbd5e1;border-radius:6px;padding:8px;background:#fff;display:flex;flex-direction:column;gap:4px">
+                <img src="${skuImg2}" alt="Aurora Buds 2" style="width:100%;height:88px;object-fit:cover;border-radius:4px"/>
+                <div style="font-size:12px;font-weight:600;color:#0f172a;line-height:1.2">Aurora Buds 2</div>
+                <div style="font-size:12px;font-weight:700;color:#059669">USD 149.00</div>
+                <a data-adsos-cta="1" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="margin-top:auto;font-size:11px;font-weight:600;color:#2563eb;text-decoration:none">View Product</a>
+              </div>
+            </div>`,
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_html5') {
+          fmtDecision = {
+            presentation: 'inline',
+            format: '300x250',
+            width: 300,
+            height: 250,
+            kind: 'html5',
+            title: 'Studio ANC Pro',
+            cta: 'Shop Aurora Flagship',
+            html: `<div style="width:300px;height:250px;box-sizing:border-box;padding:16px;background:linear-gradient(135deg,#0f172a,#1d4ed8);color:#fff;font-family:system-ui,sans-serif;display:flex;flex-direction:column;justify-content:space-between">
+              <div style="display:flex;justify-content:space-between;align-items:center"><span style="font-size:11px;font-weight:700;background:#0284c7;padding:3px 8px;border-radius:99px">AURORA AUDIO PRO</span><span style="font-size:18px;font-weight:800;color:#facc15">$249</span></div>
+              <div><div style="font-size:20px;font-weight:800;line-height:1.2">Studio ANC Pro</div><div style="font-size:12px;color:#cbd5e1;margin-top:6px">45dB Adaptive Noise Cancellation</div></div>
+              <a data-adsos-cta="1" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="display:inline-block;text-align:center;padding:10px 14px;border-radius:8px;background:#facc15;color:#0f172a;font-weight:700;font-size:13px;text-decoration:none">Shop Aurora Flagship</a>
+            </div>`,
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_out_stream') {
+          fmtDecision = {
+            presentation: 'out_stream',
+            format: 'video',
+            width: 640,
+            height: 360,
+            kind: 'video',
+            videoUrl: vidUrl,
+            imageUrl: `${adOrigin}/assets/creative-640x360.png`,
+            title: 'Aurora ANC Pro Studio Film',
+            cta: 'Shop Flagship',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_sticky_bar') {
+          fmtDecision = {
+            presentation: 'sticky_bar',
+            format: '320x50',
+            width: 320,
+            height: 50,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-320x50.png`,
+            title: 'Nova Odyssey Season 4',
+            cta: 'Play Free',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_interstitial') {
+          fmtDecision = {
+            presentation: 'interstitial',
+            format: '320x480',
+            width: 320,
+            height: 480,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-320x480.png`,
+            title: 'Nova Odyssey Launch',
+            cta: 'Claim 500 Gems',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_interstitial_countdown') {
+          fmtDecision = {
+            presentation: 'interstitial_countdown',
+            format: '320x480',
+            width: 320,
+            height: 480,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-320x480.png`,
+            title: 'Nova Countdown Offer',
+            cta: 'Unlock Bonus',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_in_page_push') {
+          fmtDecision = {
+            presentation: 'in_page_push',
+            format: '320x100',
+            width: 320,
+            height: 100,
+            kind: 'native_assets',
+            imageUrl: `${adOrigin}/assets/creative-64x64.png`,
+            title: 'NIMBUSDB · Zero-Latency Serverless Postgres',
+            body: '99.99% SLA · Auto-Scale Global Replicas',
+            cta: 'Try Now',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_rewarded_card') {
+          fmtDecision = {
+            presentation: 'rewarded_card',
+            format: '320x480',
+            width: 320,
+            height: 480,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-320x480.png`,
+            title: 'NOVA ODYSSEY RPG',
+            body: 'Awaken The Realm · 500 Free Gems',
+            cta: 'Download Now',
+            sandbox: true,
+          };
+        }
+
+        const imgUrl = isBroken ? `${adOrigin}/assets/broken.png` : `${adOrigin}/assets/baseline-300x250.png`;
         const html = isBroken
           ? `<img src="${imgUrl}" width="300" height="250" alt="Broken Test"/>`
           : isBaseline
             ? `<style>html,body{margin:0;padding:0;overflow:hidden;background:#0f172a}</style><img src="${imgUrl}" width="300" height="250" alt="Baseline" style="display:block;width:300px;height:250px;margin:0;border:0"/>`
             : `<a id="creative-cta" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="display:block;width:300px;height:250px;background:#0f172a;color:#fff;text-decoration:none"><img src="${imgUrl}" width="300" height="250" alt="AdsOS Test" style="display:block;width:300px;height:250px"/></a>`;
+        const decision = fmtDecision
+          ? {
+              requestId: rid,
+              auctionId: `auc_${rid}`,
+              campaignId: 'cmp_e2e',
+              creativeId: `cre_${z}`,
+              billingModel: 'CPM',
+              landingUrl: 'https://advertiser.example.test/landing',
+              resolvedLandingUrl: 'https://advertiser.example.test/landing',
+              clickId: `clk_${rid}`,
+              viewAnchorToken: `vas_seed_${rid}`,
+              compliance: defaultCompliance,
+              trackers: baseTrackers,
+              ...fmtDecision,
+            }
+          : {
+              requestId: rid,
+              auctionId: `auc_${rid}`,
+              campaignId: 'cmp_e2e',
+              creativeId: isBroken ? 'cre_broken' : 'cre_e2e',
+              billingModel: 'CPM',
+              presentation: isSticky ? 'sticky_bar' : 'inline',
+              format: isSticky ? 'sticky_bar' : '300x250',
+              width: isSticky ? 320 : 300,
+              height: isSticky ? 60 : 250,
+              kind: isBroken ? 'image' : 'html',
+              html,
+              imageUrl: imgUrl,
+              sandbox: !isBroken,
+              landingUrl: 'https://advertiser.example.test/landing',
+              resolvedLandingUrl: 'https://advertiser.example.test/landing',
+              clickId: `clk_${rid}`,
+              viewAnchorToken: `vas_seed_${rid}`,
+              compliance: defaultCompliance,
+              trackers: baseTrackers,
+            };
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          ok: true,
-          requestId: rid,
-          decision: {
-            requestId: rid,
-            auctionId: `auc_${rid}`,
-            campaignId: 'cmp_e2e',
-            creativeId: isBroken ? 'cre_broken' : 'cre_e2e',
-            billingModel: 'CPM',
-            presentation: isSticky ? 'sticky_bar' : 'inline',
-            format: isSticky ? 'sticky_bar' : '300x250',
-            width: isSticky ? 320 : 300,
-            height: isSticky ? 60 : 250,
-            kind: isBroken ? 'image' : 'html',
-            html,
-            imageUrl: imgUrl,
-            sandbox: !isBroken,
-            landingUrl: 'https://advertiser.example.test/landing',
-            resolvedLandingUrl: 'https://advertiser.example.test/landing',
-            clickId: `clk_${rid}`,
-            viewAnchorToken: `vas_seed_${rid}`,
-            compliance: isBaseline
-              ? {
-                  matched_packs: [],
-                  ad_label_required: false,
-                  one_click_close_required: false,
-                  why_this_ad_required: false,
-                }
-              : {
-                  matched_packs: ['EU_GDPR_DSA_AI'],
-                  ad_label_required: true,
-                  ad_label_text: 'Sponsored',
-                  one_click_close_required: true,
-                  why_this_ad_required: true,
-                  why_this_ad_url: 'https://dsa.example.test/why',
-                },
-            trackers: {
-              impression: `${adOrigin}/v1/imp?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigimp`,
-              viewability: `${adOrigin}/v1/view?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigview`,
-              click: `${adOrigin}/v1/click?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigclk`,
-            },
-          },
-        }));
+        res.end(JSON.stringify({ ok: true, requestId: rid, decision }));
         return;
       }
 
@@ -808,6 +1496,39 @@ function createOfflineFixtureServers() {
         <main>
           <div id="slot-rtl"></div>
         </main>
+      </body></html>`);
+      return;
+    }
+
+    if (u.pathname === '/formats.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>AdsOS All-Formats Rendered Content & Layout Verification</title>
+        <style>
+          html, body { margin: 0; padding: 16px; background: #f8fafc; color: #0f172a; font-family: system-ui, sans-serif; }
+          .slot-box { margin: 16px 0; position: relative; }
+        </style>
+        <script src="${adOrigin}/sdk/adsos.js"></script>
+      </head><body>
+        <div id="fmt-host" class="slot-box"></div>
+      </body></html>`);
+      return;
+    }
+
+    if (u.pathname === '/vast-visual.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>AdsOS VAST Visual Verification</title>
+        <style>
+          html, body { margin: 0; padding: 16px; background: #f8fafc; color: #0f172a; }
+        </style>
+        <script src="${adOrigin}/sdk/adsos-vast.js"></script>
+      </head><body>
+        <div id="fmt-vast-host" style="width:320px;height:180px;position:relative">
+          <video id="fmt-vast-video" width="320" height="180" muted playsinline preload="auto" poster="${adOrigin}/assets/creative-320x180.png" style="display:block;width:320px;height:180px;background:#000"></video>
+        </div>
       </body></html>`);
       return;
     }
@@ -1049,6 +1770,130 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
     }
     console.log(`[PASS] [${args.browser}] Deterministic PNG pixel-buffer baseline comparison (300x250 5-zone + reload determinism + blank-screen guard)`);
   }
+
+  // 12. All-13-Format Real DOM Content + Layout Non-Overlap + Compliance Alignment + Pixel Variance Audit (#142)
+  {
+    // Anti-Goodhart self-check: blank white and solid pitch-black PNGs MUST fail pixel variance guard
+    const solidWhitePng = encodeRgbaToPng(120, 80, Buffer.alloc(120 * 80 * 4, 255));
+    const blackRgba = Buffer.alloc(120 * 80 * 4, 0);
+    for (let i = 3; i < blackRgba.length; i += 4) blackRgba[i] = 255;
+    const solidBlackPng = encodeRgbaToPng(120, 80, blackRgba);
+    assert.ok(analyzePngPixels(solidWhitePng).stddev <= 5, 'solid white PNG must fail stddev > 5');
+    assert.ok(analyzePngPixels(solidBlackPng).stddev <= 5, 'solid black PNG must fail stddev > 5');
+
+    const formatSpecs = [
+      { formatName: 'banner', zoneId: 'zone_good', hostStyle: 'width:300px;height:250px', expectImage: true, minWidth: 280, minHeight: 230 },
+      { formatName: 'skyscraper', zoneId: 'zone_fmt_skyscraper', hostStyle: 'width:160px;height:600px', expectImage: true, minWidth: 150, minHeight: 550 },
+      { formatName: 'native_widget', zoneId: 'zone_fmt_native_widget', hostStyle: 'width:320px;min-height:250px', expectImage: true, expectText: ['Aurora ANC Pro'], expectCta: 'Claim 20% Off', minWidth: 260, minHeight: 100 },
+      { formatName: 'dpa', zoneId: 'zone_fmt_dpa', hostStyle: 'width:340px;height:260px', expectImage: true, expectText: ['Aurora ANC Pro', 'USD 249.00'], expectCta: 'View Product', minWidth: 280, minHeight: 180 },
+      { formatName: 'html5', zoneId: 'zone_fmt_html5', hostStyle: 'width:300px;height:250px', expectImage: false, expectText: ['Studio ANC Pro', '$249'], expectCta: 'Shop Aurora Flagship', minWidth: 280, minHeight: 230 },
+      { formatName: 'out_stream', zoneId: 'zone_fmt_out_stream', hostStyle: 'width:640px;height:400px', expectVideo: true, expectCta: 'Shop Flagship', minWidth: 320, minHeight: 180 },
+      { formatName: 'sticky_bar', zoneId: 'zone_fmt_sticky_bar', hostStyle: 'width:320px;height:50px', expectImage: true, minWidth: 280, minHeight: 44 },
+      { formatName: 'interstitial', zoneId: 'zone_fmt_interstitial', hostStyle: 'width:320px;height:480px', expectImage: true, minWidth: 280, minHeight: 400 },
+      { formatName: 'interstitial_countdown', zoneId: 'zone_fmt_interstitial_countdown', hostStyle: 'width:320px;height:480px', expectImage: true, minWidth: 280, minHeight: 400 },
+      { formatName: 'in_page_push', zoneId: 'zone_fmt_in_page_push', hostStyle: 'width:320px;height:100px', expectImage: true, expectText: ['NIMBUSDB'], expectCta: 'Try Now', minWidth: 240, minHeight: 60 },
+      { formatName: 'rewarded_card', zoneId: 'zone_fmt_rewarded_card', hostStyle: 'width:320px;height:480px', expectImage: true, minWidth: 280, minHeight: 400 },
+    ];
+
+    const formatFailures = [];
+    for (const spec of formatSpecs) {
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+      const p = await ctx.newPage();
+      const errs = [];
+      p.on('pageerror', (e) => errs.push(String(e)));
+      try {
+        await p.goto(`${pubOrigin}/formats.html`, { waitUntil: 'domcontentloaded' });
+        await p.waitForFunction(() => Boolean(window.AdsOS && window.AdsOSSdk), { timeout: 10000 });
+        await p.evaluate(async ({ ep, zoneId, hostStyle }) => {
+          const host = document.getElementById('fmt-host');
+          host.setAttribute('style', hostStyle);
+          await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId, slot: host });
+        }, { ep: adOrigin, zoneId: spec.zoneId, hostStyle: spec.hostStyle });
+        await p.waitForTimeout(350);
+        const res = await inspectRenderedFormat(p, {
+          containerSelector: '#fmt-host',
+          formatName: spec.formatName,
+          expectImage: Boolean(spec.expectImage),
+          expectVideo: Boolean(spec.expectVideo),
+          expectText: spec.expectText || [],
+          expectCta: spec.expectCta || '',
+          checkComplianceBar: true,
+          minWidth: spec.minWidth,
+          minHeight: spec.minHeight,
+          minStddev: 5,
+        });
+        if (errs.length > 0) {
+          res.ok = false;
+          res.failures.push(`pageerrors:${errs.join('; ')}`);
+        }
+        console.log(`  [${res.ok ? 'OK' : 'FAIL'}] format=${spec.formatName} card=${JSON.stringify(res.cardRect)} imgs=${res.images} vids=${res.videos} overlaps=${res.overlaps} stddev=${res.pixels.stddev}${res.ok ? '' : ' -> ' + res.failures.join(' | ')}`);
+        if (!res.ok) {
+          formatFailures.push(`${spec.formatName}: ${res.failures.join(' | ')}`);
+        }
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // Also audit in_stream VAST with real media playback, pixel variance > 5, and page_visible=1 telemetry
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+      const p = await ctx.newPage();
+      try {
+        await p.goto(`${pubOrigin}/vast-visual.html`, { waitUntil: 'domcontentloaded' });
+        await p.waitForFunction(() => Boolean(window.AdsOSVast), { timeout: 10000 });
+        await p.evaluate(async (ep) => {
+          const vastUrl = window.AdsOSVast.buildVastUrl(ep, 'site_e2e', 'zone_vast_visual', 'in_stream');
+          const xml = await (await fetch(vastUrl)).text();
+          const resolved = await window.AdsOSVast.resolveVastXml(xml);
+          const video = document.getElementById('fmt-vast-video');
+          const files = resolved.mediaFiles || [];
+          const pick =
+            files.find((m) => String(m.type || '').includes('webm') && video.canPlayType('video/webm; codecs="vp8"') !== '') ||
+            files.find((m) => String(m.type || '').includes('mp4') && video.canPlayType('video/mp4; codecs="avc1.42E01E"') !== '') ||
+            files[0];
+          if (pick && pick.url) {
+            video.src = pick.url;
+            video.load();
+          }
+          window.AdsOSVast.bindVideoPlayer(video, resolved, (url) => fetch(url));
+          await Promise.race([
+            new Promise((resolve) => {
+              if (video.readyState >= 2) return resolve();
+              video.addEventListener('loadeddata', resolve, { once: true });
+              video.addEventListener('error', resolve, { once: true });
+            }),
+            new Promise((r) => setTimeout(r, 2000)),
+          ]);
+          await Promise.race([video.play().catch(() => {}), new Promise((r) => setTimeout(r, 600))]);
+          await new Promise((r) => setTimeout(r, 200));
+          try { video.pause(); } catch (_) {}
+        }, adOrigin);
+        const vastRes = await inspectRenderedFormat(p, {
+          containerSelector: '#fmt-vast-host',
+          formatName: 'in_stream_vast',
+          expectVideo: true,
+          checkComplianceBar: false,
+          minWidth: 280,
+          minHeight: 150,
+          minStddev: 5,
+        });
+        console.log(`  [${vastRes.ok ? 'OK' : 'FAIL'}] format=in_stream_vast card=${JSON.stringify(vastRes.cardRect)} vids=${vastRes.videos} stddev=${vastRes.pixels.stddev}${vastRes.ok ? '' : ' -> ' + vastRes.failures.join(' | ')}`);
+        if (!vastRes.ok) {
+          formatFailures.push(`in_stream_vast: ${vastRes.failures.join(' | ')}`);
+        }
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    assert.equal(
+      formatFailures.length,
+      0,
+      `[${args.browser}] WebSDK rendered content/layout/pixel audit failed:\n  - ${formatFailures.join('\n  - ')}`,
+    );
+    console.log(`[PASS] [${args.browser}] All-format content + layout + compliance-alignment + pixel-variance audit (${formatSpecs.length + 2} formats incl. in_stream VAST & adsos4-embed.js)`);
+  }
 }
 
 async function runOfflineMode(args, pw) {
@@ -1202,6 +2047,8 @@ async function runOfflineMode(args, pw) {
       assert.ok(vastCheck.omEvents.includes(q), `missing OMID event ${q}`);
       assert.ok(recorded.vastEvents.includes(q), `missing VAST HTTP quartile beacon ${q}`);
     }
+    const completeDetail = recorded.vastEventDetails.find((d) => d.ev === 'complete');
+    assert.ok(completeDetail && completeDetail.page_visible === '1', `VAST complete beacon must send page_visible=1 (got ${JSON.stringify(completeDetail)})`);
     assert.equal(vastCheck.simidReady, true);
     assert.equal(vastCheck.simidInitType, 'SIMID:Player:init');
     assert.equal(vastCheck.simidPaused, true);
@@ -1269,13 +2116,23 @@ async function runOfflineMode(args, pw) {
     await univPage.close();
     console.log(`[PASS] [${args.browser}] adsos4-universal.js auto-mount`);
 
-    // 7. Verify adsos4-embed.js (Shopify storefront embed)
+    // 7. Verify adsos4-embed.js (Shopify storefront embed) — must ACTUALLY render image + non-blank pixels!
     const embedPage = await context.newPage();
     await embedPage.goto(`${pubOrigin}/embed.html`, { waitUntil: 'networkidle' });
-    await embedPage.waitForTimeout(500);
+    await embedPage.waitForTimeout(600);
     assert.ok(recorded.adRequests.some((r) => r.zoneId === 'zone_shopify'), 'adsos4-embed.js must auto-request zone_shopify');
+    const embedVisual = await inspectRenderedFormat(embedPage, {
+      containerSelector: '#shop-slot',
+      formatName: 'adsos4-embed.js',
+      expectImage: true,
+      checkComplianceBar: true,
+      minWidth: 280,
+      minHeight: 230,
+      minStddev: 5,
+    });
+    assert.equal(embedVisual.ok, true, `adsos4-embed.js rendered blank or malformed creative: ${embedVisual.failures.join(' | ')}`);
     await embedPage.close();
-    console.log(`[PASS] [${args.browser}] adsos4-embed.js Shopify storefront embed`);
+    console.log(`[PASS] [${args.browser}] adsos4-embed.js Shopify storefront embed (content + img + pixels stddev=${embedVisual.pixels.stddev})`);
 
     assert.equal(pageErrors.length, 0, `Uncaught page errors: ${pageErrors.join('; ')}`);
     await context.close();
@@ -1436,12 +2293,54 @@ async function runLiveClusterMode(args, pw) {
         await pubPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_news_site.png`), fullPage: true }).catch(() => {});
       }
 
+      // Deep rendered content + layout + pixel-variance inspection of every filled slot on the live publisher page
+      const liveSlotVisualAudits = [];
+      const candidateSlots = await pubPage.evaluate(() => {
+        const out = [];
+        for (const el of document.querySelectorAll('[id^="slot-"], [data-adsos-zone]')) {
+          if (!el.id) continue;
+          if (!el.querySelector('iframe, img, video, [data-adsos-format], [data-testid="adsos-inline-creative"]')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 40 && !el.querySelector('[data-adsos-format]')) continue;
+          out.push({
+            id: el.id,
+            hasVideo: Boolean(el.querySelector('video') || el.id.includes('outstream')),
+          });
+        }
+        return out;
+      });
+      for (const s of candidateSlots) {
+        const audit = await inspectRenderedFormat(pubPage, {
+          containerSelector: `#${s.id}`,
+          formatName: `live_${s.id}`,
+          expectImage: false,
+          expectVideo: s.hasVideo,
+          checkComplianceBar: true,
+          minWidth: 100,
+          minHeight: 40,
+          minStddev: 5,
+        }).catch((err) => ({ formatName: `live_${s.id}`, ok: false, failures: [String(err)] }));
+        liveSlotVisualAudits.push(audit);
+      }
+
       const interBtn = pubPage.locator('#btn-trigger-interstitial');
       if (await interBtn.count()) {
         await interBtn.click().catch(() => {});
         await pubPage.waitForTimeout(1800);
         if (shotDir) {
           await pubPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_interstitial.png`) }).catch(() => {});
+        }
+        if (await pubPage.locator('#slot-interstitial-host [data-adsos-format]').count()) {
+          const interAudit = await inspectRenderedFormat(pubPage, {
+            containerSelector: '#slot-interstitial-host',
+            formatName: 'live_interstitial',
+            expectImage: false,
+            checkComplianceBar: true,
+            minWidth: 240,
+            minHeight: 240,
+            minStddev: 5,
+          }).catch((err) => ({ formatName: 'live_interstitial', ok: false, failures: [String(err)] }));
+          liveSlotVisualAudits.push(interAudit);
         }
         const closeBtn = pubPage.locator('#slot-interstitial-host [data-adsos-close="1"]').first();
         if (await closeBtn.count()) await closeBtn.click({ force: true }).catch(() => {});
@@ -1492,16 +2391,23 @@ async function runLiveClusterMode(args, pw) {
         await landPage.close();
       }
       await pubPage.close();
-      record('live_overseas_publisher_and_landing_postback', pubTel.visible_iframes >= 1 && landingOk && pubErrors.length === 0, {
-        visible_iframes: pubTel.visible_iframes,
-        iframe_count: pubTel.iframe_count,
-        filled_slots: pubTel.filled_slots,
-        sticky_close: pubTel.sticky_close,
-        pub_errors: pubErrors.length,
-        ...(pubTel.slot_errors?.length ? { slot_errors: pubTel.slot_errors } : {}),
-        ...(pubFailedReqs.length ? { failed_requests: pubFailedReqs } : {}),
-        landing: landingDetail,
-      });
+      const failedSlotAudits = liveSlotVisualAudits.filter((a) => !a.ok);
+      record(
+        'live_overseas_publisher_and_landing_postback',
+        pubTel.visible_iframes >= 1 && liveSlotVisualAudits.length >= 1 && failedSlotAudits.length === 0 && landingOk && pubErrors.length === 0,
+        {
+          visible_iframes: pubTel.visible_iframes,
+          iframe_count: pubTel.iframe_count,
+          filled_slots: pubTel.filled_slots,
+          sticky_close: pubTel.sticky_close,
+          pub_errors: pubErrors.length,
+          visual_audits_checked: liveSlotVisualAudits.length,
+          visual_audits_failed: failedSlotAudits.map((a) => ({ format: a.formatName, failures: a.failures })),
+          ...(pubTel.slot_errors?.length ? { slot_errors: pubTel.slot_errors } : {}),
+          ...(pubFailedReqs.length ? { failed_requests: pubFailedReqs } : {}),
+          landing: landingDetail,
+        },
+      );
     }
 
     // 2b. Optional live overseas video / VAST / offerwall publisher site (strict 200 VAST fill required!)
@@ -1537,17 +2443,49 @@ async function runLiveClusterMode(args, pw) {
         vtel = await readVidTel();
       }
       if (vtel.siteId) discoveredVideoSiteId = String(vtel.siteId);
+      const vidVisualAudits = [];
+      if (await vidPage.locator('video').count()) {
+        const vAudit = await inspectRenderedFormat(vidPage, {
+          containerSelector: 'video',
+          formatName: 'live_video_vast_player',
+          expectVideo: true,
+          checkComplianceBar: false,
+          minWidth: 160,
+          minHeight: 90,
+          minStddev: 5,
+        }).catch((err) => ({ formatName: 'live_video_vast_player', ok: false, failures: [String(err)] }));
+        vidVisualAudits.push(vAudit);
+      }
+      if (await vidPage.locator('[data-adsos-format="rewarded_card"]').count()) {
+        const rAudit = await inspectRenderedFormat(vidPage, {
+          containerSelector: '[data-adsos-format="rewarded_card"]',
+          formatName: 'live_video_rewarded_card',
+          expectImage: false,
+          checkComplianceBar: true,
+          minWidth: 240,
+          minHeight: 240,
+          minStddev: 5,
+        }).catch((err) => ({ formatName: 'live_video_rewarded_card', ok: false, failures: [String(err)] }));
+        vidVisualAudits.push(rAudit);
+      }
       if (shotDir) {
         await vidPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_video_site.png`), fullPage: true }).catch(() => {});
       }
       await vidPage.close();
-      record('live_overseas_video_portal', Number(vtel.vastStatus) === 200 && Number(vtel.vastXmlLen) > 0 && vidErrors.length === 0, {
-        vast_status: vtel.vastStatus || 0,
-        vast_xml_len: vtel.vastXmlLen || 0,
-        quartiles: vtel.quartiles || [],
-        vid_errors: vidErrors.length,
-        ...(vidFailedReqs.length ? { failed_requests: vidFailedReqs } : {}),
-      });
+      const failedVidAudits = vidVisualAudits.filter((a) => !a.ok);
+      record(
+        'live_overseas_video_portal',
+        Number(vtel.vastStatus) === 200 && Number(vtel.vastXmlLen) > 0 && failedVidAudits.length === 0 && vidErrors.length === 0,
+        {
+          vast_status: vtel.vastStatus || 0,
+          vast_xml_len: vtel.vastXmlLen || 0,
+          quartiles: vtel.quartiles || [],
+          vid_errors: vidErrors.length,
+          visual_audits_checked: vidVisualAudits.length,
+          visual_audits_failed: failedVidAudits.map((a) => ({ format: a.formatName, failures: a.failures })),
+          ...(vidFailedReqs.length ? { failed_requests: vidFailedReqs } : {}),
+        },
+      );
     }
 
     // 2c. Optional live blocked/restricted overseas site check (domainAllowlist / domainBlocklist)
@@ -1700,6 +2638,7 @@ async function runLiveClusterMode(args, pw) {
     }
     let safeframeRendered = false;
     let ioViewableFired = false;
+    let liveSlotVisual = null;
     if (adDecision) {
       const renderRes = await page.evaluate(async ({ decision, ep }) => {
         const slot = document.getElementById('live-slot');
@@ -1715,7 +2654,17 @@ async function runLiveClusterMode(args, pw) {
         });
         return { hasEl: Boolean(rendered || slot.querySelector('iframe,img,div')), p1, p2 };
       }, { decision: adDecision, ep: origin });
-      safeframeRendered = renderRes.hasEl;
+      liveSlotVisual = await inspectRenderedFormat(page, {
+        containerSelector: '#live-slot',
+        formatName: 'live_ad_request_slot',
+        expectImage: String(adDecision.kind || '').toLowerCase() === 'image',
+        expectVideo: String(adDecision.kind || '').toLowerCase() === 'video',
+        checkComplianceBar: true,
+        minWidth: 100,
+        minHeight: 40,
+        minStddev: 5,
+      });
+      safeframeRendered = renderRes.hasEl && liveSlotVisual.ok;
       ioViewableFired = renderRes.p1 && renderRes.p2;
     }
     record(
@@ -1727,6 +2676,7 @@ async function runLiveClusterMode(args, pw) {
         filled: Boolean(adDecision),
         probe_sealed: Boolean(probeSealInfo && probeSealInfo.sealed),
         safeframe_rendered: safeframeRendered,
+        visual_audit: liveSlotVisual ? { ok: liveSlotVisual.ok, pixels: liveSlotVisual.pixels, failures: liveSlotVisual.failures } : null,
         intersection_observer_2phase: ioViewableFired,
         unexpanded_macros: adMacroHits.length,
       },

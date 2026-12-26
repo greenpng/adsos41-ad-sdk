@@ -127,8 +127,9 @@
       role: 'region',
       position: 'in-article',
       dismissible: false,
+      responsiveFrame: true,
       defaultAspect: '16/9',
-      css: 'position:relative;width:100%;max-width:640px;margin:16px auto;aspect-ratio:16/9;overflow:hidden;background:#000;',
+      css: 'position:relative;width:100%;max-width:640px;margin:16px auto;aspect-ratio:16/9;overflow:hidden;background:#0f172a;border-radius:6px;',
     },
     takeover: {
       role: 'dialog',
@@ -141,8 +142,9 @@
       role: 'article',
       position: 'inline',
       dismissible: false,
+      fluidHeight: true,
       defaultAspect: '300/250',
-      css: 'display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #e5e7eb;border-radius:8px;background:#fff;font-family:system-ui,sans-serif;',
+      css: 'display:flex;flex-direction:column;gap:8px;width:100%;max-width:100%;padding:0;border:0;background:transparent;font-family:system-ui,sans-serif;box-sizing:border-box;',
     },
     rewarded_card: {
       role: 'dialog',
@@ -163,8 +165,9 @@
       role: 'status',
       position: 'top-right',
       dismissible: true,
+      fixedHeight: true,
       defaultAspect: '320/100',
-      css: 'position:fixed;top:16px;right:16px;z-index:2147483200;max-width:340px;padding:12px;border-radius:10px;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.2);',
+      css: 'position:fixed;top:16px;right:16px;z-index:2147483200;width:320px;max-width:calc(100vw - 32px);padding:0;border-radius:10px;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.22);overflow:hidden;box-sizing:border-box;',
     },
     parallax: {
       role: 'region',
@@ -191,8 +194,9 @@
       role: 'region',
       position: 'inline',
       dismissible: false,
+      fluidHeight: true,
       defaultAspect: '300/250',
-      css: 'position:relative;overflow:hidden;width:100%;',
+      css: 'position:relative;overflow:hidden;width:100%;box-sizing:border-box;',
     },
     skin_wallpaper: {
       role: 'presentation',
@@ -222,39 +226,94 @@
     var aspect = w > 0 && h > 0 ? w + '/' + h : tpl.defaultAspect;
     var body = String(innerHtml || (decision && decision.html) || '');
     if (key === 'native_widget' && !body && decision) {
-      var nativeInner =
-        '<div data-adsos-native="1">' +
-        '<div style="font-size:11px;color:#6b7280">Sponsored</div>' +
-        '<div style="font-weight:600">' + escapeAttr(decision.title || '') + '</div>' +
-        '<div style="font-size:13px">' + escapeAttr(decision.body || '') + '</div>' +
-        '<span style="font-weight:600">' + escapeAttr(decision.cta || 'Learn more') + '</span>' +
-        '</div>';
       var nativeClick = decision.trackers && decision.trackers.click ? sanitizeSafeHref(decision.trackers.click) : '';
-      if (nativeClick) {
-        var navHref = nativeClick + (nativeClick.indexOf('redirect=1') === -1 ? (nativeClick.indexOf('?') === -1 ? '?redirect=1' : '&redirect=1') : '');
-        body = '<a href="' + escapeAttr(navHref) + '" target="_blank" rel="noopener noreferrer" style="display:block;color:inherit;text-decoration:none">' + nativeInner + '</a>';
+      var navHref = nativeClick
+        ? (nativeClick + (nativeClick.indexOf('redirect=1') === -1 ? (nativeClick.indexOf('?') === -1 ? '?redirect=1' : '&redirect=1') : ''))
+        : '';
+      if (Array.isArray(decision.products) && decision.products.length > 0) {
+        var dpaCards = [];
+        for (var pi = 0; pi < Math.min(decision.products.length, 6); pi++) {
+          var prod = decision.products[pi] || {};
+          var pImg = sanitizeSafeHref(prod.imageUrl || prod.image_url || '');
+          var pTitle = escapeAttr(prod.title || prod.name || 'Featured Product');
+          var pPrice = escapeAttr(prod.price || (typeof prod.priceMicros === 'number' ? ('$' + (prod.priceMicros / 1e6).toFixed(2)) : ''));
+          var pHref = navHref || sanitizeSafeHref(prod.landingUrl || prod.landing_url || '');
+          var pImgHtml = pImg ? '<img src="' + escapeAttr(pImg) + '" alt="' + pTitle + '" style="width:100%;height:120px;object-fit:contain;border-radius:4px;background:#0f172a;display:block"/>' : '';
+          var pCta = pHref
+            ? '<a href="' + escapeAttr(pHref) + '" target="_blank" rel="noopener noreferrer" style="margin-top:auto;display:inline-block;padding:5px 10px;border-radius:4px;background:#2563eb;color:#fff;font-size:11px;font-weight:600;text-decoration:none;text-align:center">View Product</a>'
+            : '<span style="margin-top:auto;font-size:11px;font-weight:600;color:#2563eb">View Product</span>';
+          dpaCards.push(
+            '<div data-adsos-dpa-card="1" style="flex:1 1 150px;min-width:140px;border:1px solid #e2e8f0;border-radius:8px;padding:8px;background:#fff;display:flex;flex-direction:column;gap:6px;box-sizing:border-box">' +
+            pImgHtml +
+            '<div style="font-size:12px;font-weight:600;color:#0f172a;line-height:1.3">' + pTitle + '</div>' +
+            (pPrice ? '<div style="font-size:12px;font-weight:700;color:#059669">' + pPrice + '</div>' : '') +
+            pCta +
+            '</div>'
+          );
+        }
+        body = '<div data-adsos-dpa="1" style="display:flex;flex-wrap:wrap;gap:10px;width:100%;padding:8px;box-sizing:border-box;font-family:system-ui,sans-serif">' + dpaCards.join('') + '</div>';
       } else {
-        body = nativeInner;
+        var natImg = sanitizeSafeHref(decision.imageUrl || '');
+        var natImgHtml = natImg
+          ? '<img src="' + escapeAttr(natImg) + '" alt="' + escapeAttr(decision.title || '') + '" style="width:100%;max-height:180px;object-fit:cover;border-radius:6px;display:block;margin-bottom:8px"/>'
+          : '';
+        var nativeInner =
+          '<div data-adsos-native="1" style="border:1px solid #e5e7eb;border-radius:8px;padding:12px;background:#fff;font-family:system-ui,sans-serif;box-sizing:border-box">' +
+          natImgHtml +
+          '<div style="font-size:11px;color:#6b7280;margin-bottom:4px">Sponsored' + (decision.sponsor ? ' · ' + escapeAttr(decision.sponsor) : '') + '</div>' +
+          '<div style="font-size:14px;font-weight:700;color:#0f172a;line-height:1.35">' + escapeAttr(decision.title || '') + '</div>' +
+          '<div style="font-size:13px;color:#334155;line-height:1.4;margin-top:4px">' + escapeAttr(decision.body || '') + '</div>' +
+          '<div style="margin-top:10px"><span data-adsos-native-cta="1" style="display:inline-block;padding:6px 12px;border-radius:6px;background:#2563eb;color:#fff;font-size:12px;font-weight:600">' + escapeAttr(decision.cta || 'Learn more') + '</span></div>' +
+          '</div>';
+        body = navHref
+          ? '<a href="' + escapeAttr(navHref) + '" target="_blank" rel="noopener noreferrer" style="display:block;color:inherit;text-decoration:none">' + nativeInner + '</a>'
+          : nativeInner;
       }
+    } else if (key === 'in_page_push' && !body && decision && (decision.title || decision.body) && String(decision.kind || '').toLowerCase() !== 'image') {
+      var pushClick = decision.clickRedirectUrl || decision.click_redirect_url || (decision.trackers && decision.trackers.click) || '';
+      var pushHref = sanitizeSafeHref(pushClick);
+      if (pushHref && pushHref.indexOf('redirect=1') === -1) {
+        pushHref += (pushHref.indexOf('?') === -1 ? '?redirect=1' : '&redirect=1');
+      }
+      var pushIcon = sanitizeSafeHref(decision.iconUrl || decision.imageUrl || '');
+      var pushIconHtml = pushIcon
+        ? '<img src="' + escapeAttr(pushIcon) + '" alt="" width="44" height="44" style="flex:0 0 44px;width:44px;height:44px;object-fit:cover;border-radius:8px;display:block"/>'
+        : '';
+      var pushCtaLabel = escapeAttr(decision.cta || 'Learn more');
+      var pushCtaHtml = pushHref
+        ? '<a data-adsos-push-cta="1" href="' + escapeAttr(pushHref) + '" target="_blank" rel="noopener noreferrer" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;padding:6px 10px;border-radius:6px;background:#38bdf8;color:#0f172a;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap">' + pushCtaLabel + '</a>'
+        : '<span data-adsos-push-cta="1" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;padding:6px 10px;border-radius:6px;background:#38bdf8;color:#0f172a;font-size:12px;font-weight:700;white-space:nowrap">' + pushCtaLabel + '</span>';
+      body =
+        '<div data-adsos-push-card="1" style="display:flex;align-items:center;gap:10px;width:100%;height:100%;padding:10px 12px;box-sizing:border-box;background:linear-gradient(135deg,#0f172a,#0369a1);color:#fff;font-family:system-ui,sans-serif;overflow:hidden">' +
+        pushIconHtml +
+        '<div data-adsos-push-copy="1" style="flex:1 1 auto;min-width:0;overflow:hidden">' +
+        '<div data-adsos-push-title="1" style="font-size:13px;font-weight:700;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeAttr(decision.title || '') + '</div>' +
+        (decision.body ? '<div data-adsos-push-body="1" style="font-size:11px;line-height:1.3;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px">' + escapeAttr(decision.body) + '</div>' : '') +
+        '</div>' +
+        pushCtaHtml +
+        '</div>';
     }
     var closeBtn = tpl.dismissible
       ? '<button type="button" data-adsos-close="1" aria-label="Close ad" style="position:absolute;top:6px;right:8px;min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;border:0;background:rgba(0,0,0,.6);color:#fff;border-radius:12px;padding:2px 8px;font-size:12px">&times;</button>'
       : '';
-    // STY-04: sticky_bar uses fixed height + centered max-width instead of aspect-ratio so it
-    // never scales proportionally to 200px tall on wide desktop viewports.
-    // Full-viewport overlays (interstitial/rewarded_card/takeover) bind to 100vw x 100vh instead
-    // of applying aspect-ratio onto an inset:0 backdrop (which previously inflated height to 1920px on 1280x800).
+    // STY-04: sticky_bar and in_page_push use fixed height + bounded width instead of aspect-ratio;
+    // native_widget / carousel use fluid height (never inflating 760px columns into 633px white boxes);
+    // full-viewport overlays (interstitial/rewarded_card/takeover) bind to 100vw x 100vh.
     var isFullViewportOverlay = (tpl.position === 'overlay' || tpl.position === 'fullscreen');
     var styleStr = tpl.fixedHeight
-      ? (tpl.css + 'width:100%;max-width:' + w + 'px;min-height:' + h + 'px;max-height:' + (h + 36) + 'px;')
-      : isFullViewportOverlay
-        ? (tpl.css + 'width:100vw;height:100vh;max-width:100vw;max-height:100vh;overflow:auto;box-sizing:border-box;')
-        : (tpl.css + 'aspect-ratio:' + aspect + ';');
+      ? (tpl.css + 'width:100%;max-width:' + w + 'px;min-height:' + h + 'px;max-height:' + (h + 44) + 'px;')
+      : tpl.fluidHeight
+        ? tpl.css
+        : isFullViewportOverlay
+          ? (tpl.css + 'width:100vw;height:100vh;max-width:100vw;max-height:100vh;overflow:auto;box-sizing:border-box;')
+          : (tpl.css + 'aspect-ratio:' + aspect + ';');
     return {
       format: key,
       role: tpl.role,
       dismissible: Boolean(tpl.dismissible),
       fixedHeight: Boolean(tpl.fixedHeight),
+      fluidHeight: Boolean(tpl.fluidHeight),
+      responsiveFrame: Boolean(tpl.responsiveFrame),
       isFullViewportOverlay: isFullViewportOverlay,
       aspectRatio: aspect,
       countdownSec: Math.min(5, tpl.countdownSec || 0),
@@ -903,6 +962,10 @@
   function wrapSandboxDocument(html, width, height, requestId, docOpts) {
     var externalDsp = Boolean(docOpts && docOpts.externalDsp);
     var allowHttpLanding = Boolean(docOpts && docOpts.allowHttpLandingUrls);
+    var fluidHeight = Boolean(docOpts && docOpts.fluidHeight);
+    var responsiveFrame = Boolean(docOpts && docOpts.responsiveFrame);
+    var autoplayVideo = Boolean(docOpts && docOpts.autoplayVideo);
+    var posterUrl = sanitizeSafeHref((docOpts && docOpts.posterUrl) || '');
     var epStr = String((docOpts && docOpts.endpoint) || '');
     var isLocalLoopback =
       (typeof location !== 'undefined' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost' || location.hostname === '[::1]')) ||
@@ -913,11 +976,17 @@
     var ridLit = JSON.stringify(String(requestId || ''));
     var extLit = externalDsp ? 'true' : 'false';
     var httpLandingLit = allowHttpLanding ? 'true' : 'false';
+    var fluidLit = fluidHeight ? 'true' : 'false';
+    var autoplayLit = autoplayVideo ? 'true' : 'false';
+    var posterLit = JSON.stringify(String(posterUrl || ''));
     var sanitizedHtml = stripInlineScripts(stripExternalScripts(html));
     var bridge =
       '<script>(function(){' +
       'var isExternal=' + extLit + ';' +
       'var allowHttpLanding=' + httpLandingLit + ';' +
+      'var isFluid=' + fluidLit + ';' +
+      'var autoVideo=' + autoplayLit + ';' +
+      'var fallbackPoster=' + posterLit + ';' +
       'function post(msg){try{parent.postMessage(Object.assign({schema:"' + SANDBOX_MSG_SCHEMA + '",requestId:' + ridLit + ',ts:Date.now()},msg),"' + bridgeOrigin + '");}catch(e){}}' +
       'if(typeof window!=="undefined"){window.open=function(u){post({type:"adsos-sandbox-click",href:String(u||""),external:isExternal});return null;};}' +
       'document.addEventListener("click",function(ev){' +
@@ -937,16 +1006,34 @@
       'if(carTrack){var carSent=false;carTrack.addEventListener("scroll",function(){if(carSent)return;carSent=true;post({type:"adsos-sandbox-interaction",interaction:"carousel_slide"});},{passive:true});}' +
       'var skin=document.querySelector("[data-adsos-template=skin_wallpaper]");' +
       'if(skin){post({type:"adsos-sandbox-interaction",interaction:"skin_wallpaper_apply",wallpaperImage:skin.getAttribute("data-wallpaper-image")||"",wallpaperColor:skin.getAttribute("data-wallpaper-color")||""});}' +
+      'function postFluidHeight(){' +
+      'if(!isFluid||!document.body)return;' +
+      'var h=Math.ceil(Math.max(document.body.scrollHeight||0,(document.documentElement&&document.documentElement.scrollHeight)||0));' +
+      'if(h>0)post({type:"adsos-sandbox-resize",height:h});}' +
+      'if(isFluid&&typeof setTimeout==="function"){setTimeout(postFluidHeight,50);setTimeout(postFluidHeight,250);}' +
+      'function enhanceVideos(){' +
+      'var vids=document.querySelectorAll?document.querySelectorAll("video"):[];' +
+      'for(var vi=0;vi<vids.length;vi++){var v=vids[vi];' +
+      'if(fallbackPoster&&!v.getAttribute("poster"))v.setAttribute("poster",fallbackPoster);' +
+      'if(autoVideo){v.muted=true;v.defaultMuted=true;v.playsInline=true;v.loop=true;v.preload="auto";' +
+      'v.setAttribute("muted","");v.setAttribute("playsinline","");v.setAttribute("autoplay","");' +
+      'var vp=v.parentElement;if(vp&&vp!==document.body){vp.style.display="flex";vp.style.flexDirection="column";vp.style.width="100%";vp.style.height="100%";vp.style.background="#0f172a";vp.style.overflow="hidden";}' +
+      'v.style.flex="1 1 auto";v.style.minHeight="0";v.style.width="100%";v.style.height="100%";v.style.objectFit="contain";v.style.background="#0f172a";v.style.display="block";' +
+      'var nextEl=v.nextElementSibling;if(nextEl){nextEl.style.flex="0 0 auto";nextEl.style.padding="6px 10px";nextEl.style.marginTop="0";nextEl.style.background="#0f172a";nextEl.style.color="#fff";var na=nextEl.tagName==="A"?nextEl:(nextEl.querySelector&&nextEl.querySelector("a"));if(na){na.style.color="#f8fafc";na.style.fontWeight="600";na.style.fontSize="12px";na.style.textDecoration="none";}}' +
+      'try{var pr=v.play();if(pr&&typeof pr.catch==="function")pr.catch(function(){});}catch(_){}}}}' +
       'var renderDone=false,lastRenderMsg=null;' +
       'function reportRender(ok,reason){' +
+      'postFluidHeight();' +
       'if(!renderDone){renderDone=true;lastRenderMsg={type:"adsos-sandbox-render",__adsosSandboxRender:true,ok:Boolean(ok),reason:reason||""};}' +
       'if(lastRenderMsg)post(lastRenderMsg);}' +
       'if(typeof window!=="undefined"&&typeof window.addEventListener==="function"){' +
       'window.addEventListener("message",function(ev){' +
-      'if(ev&&ev.data&&ev.data.type==="adsos-sandbox-render-ping"&&renderDone){post(lastRenderMsg);}});}' +
+      'if(ev&&ev.data&&ev.data.type==="adsos-sandbox-render-ping"&&renderDone){postFluidHeight();post(lastRenderMsg);}});}' +
       'function checkImages(){' +
+      'enhanceVideos();' +
       'var imgs=document.querySelectorAll?document.querySelectorAll("img"):(document.images||[]);' +
-      'if(!imgs||imgs.length===0){' +
+      'var vids=document.querySelectorAll?document.querySelectorAll("video"):[];' +
+      'if((!imgs||imgs.length===0)&&(!vids||vids.length===0)){' +
       'if(document.readyState==="complete"||typeof window==="undefined"||typeof window.addEventListener!=="function"){reportRender(true,"");}' +
       'else{window.addEventListener("load",function(){reportRender(true,"");},{once:true});}' +
       'return;}' +
@@ -958,25 +1045,33 @@
       'pending++;' +
       'im.addEventListener("load",function(){' +
       'if(typeof im.naturalWidth==="number"&&im.naturalWidth===0){reportRender(false,"asset_broken_image");return;}' +
-      'pending--;if(pending<=0)reportRender(true,"");},{once:true});' +
+      'postFluidHeight();pending--;if(pending<=0)reportRender(true,"");},{once:true});' +
       'im.addEventListener("error",function(){reportRender(false,"asset_broken_image");},{once:true});' +
       '})(imgs[ii]);}' +
+      'for(var vi=0;vi<vids.length;vi++){(function(v){' +
+      'var vSrc=(v.getAttribute&&v.getAttribute("src"))||v.src||"";' +
+      'if(!String(vSrc).trim())return;' +
+      'if(typeof v.readyState==="number"&&v.readyState>=2)return;' +
+      'pending++;var vSettled=false;' +
+      'function vDone(){if(vSettled)return;vSettled=true;pending--;if(pending<=0)reportRender(true,"");}' +
+      'v.addEventListener("loadeddata",vDone,{once:true});' +
+      'v.addEventListener("canplay",vDone,{once:true});' +
+      'v.addEventListener("error",vDone,{once:true});' +
+      'setTimeout(vDone,2500);' +
+      '})(vids[vi]);}' +
       'if(failed){reportRender(false,"asset_broken_image");}' +
       'else if(pending===0){reportRender(true,"");}}' +
       'if(typeof window!=="undefined"&&typeof window.addEventListener==="function"){checkImages();}' +
       '})();<\/script>';
+    var docStyle = fluidHeight
+      ? 'html,body{margin:0;padding:0;width:100%;height:auto;overflow:visible;box-sizing:border-box}img{max-width:100%;height:auto}'
+      : responsiveFrame
+        ? 'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;box-sizing:border-box;background:#0f172a}'
+        : ('html,body{margin:0;padding:0;width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';overflow:hidden}');
     return (
       '<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
       csp +
-      '"><base target="_blank"><style>html,body{margin:0;padding:0;width:' +
-      width +
-      'px;height:' +
-      height +
-      'px;aspect-ratio:' +
-      width +
-      '/' +
-      height +
-      ';overflow:hidden}</style></head><body>' +
+      '"><base target="_blank"><style>' + docStyle + '</style></head><body>' +
       sanitizedHtml +
       bridge +
       '</body></html>'
@@ -2081,13 +2176,18 @@
     }
     var bar = document.createElement('div');
     bar.setAttribute('data-adsos-compliance', '1');
-    bar.style.cssText = 'position:relative;z-index:2147483647;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font:11px/1.3 system-ui,sans-serif;color:#334155;background:#f8fafc;padding:2px 6px;border-bottom:1px solid #e2e8f0;width:100%;box-sizing:border-box;';
+    var barZ = (opts.isOverlay || opts.isFixedChrome) ? '2147483647' : '10';
+    var barWidthCss = (opts.isOverlay && typeof opts.cardWidth === 'number' && opts.cardWidth > 0)
+      ? ('width:' + opts.cardWidth + 'px;max-width:calc(100vw - 24px);border-radius:10px 10px 0 0;')
+      : 'width:100%;';
+    bar.style.cssText = 'position:relative;z-index:' + barZ + ';display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font:11px/1.3 system-ui,sans-serif;color:#334155;background:#f8fafc;padding:2px 6px;border-bottom:1px solid #e2e8f0;' + barWidthCss + 'box-sizing:border-box;';
     if (typeof bar.addEventListener === 'function') {
       bar.addEventListener('click', function (ev) {
         if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
       });
     }
     var left = document.createElement('span');
+    left.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
     var labels = [];
     if (c.ad_label_required) {
       labels.push(String(c.ad_label_text || 'Ad'));
@@ -2100,8 +2200,9 @@
     }
     left.textContent = labels.join(' · ');
     bar.appendChild(left);
+    bar.__adsosLeftSlot__ = left;
     var right = document.createElement('span');
-    right.style.cssText = 'display:inline-flex;align-items:center;gap:8px;position:relative;z-index:2147483647;';
+    right.style.cssText = 'display:inline-flex;align-items:center;gap:8px;position:relative;z-index:' + barZ + ';';
     if (safeWhyUrl) {
       var why = document.createElement('a');
       why.href = safeWhyUrl;
@@ -2367,14 +2468,13 @@
       container.style.display = '';
     }
     var fmtTpl = buildFormatTemplate(d.presentation, d, '');
-    // CLS protection: lock explicit aspect-ratio and minimum dimensions before render,
-    // except sticky_bar (STY-04) and fullscreen viewport overlays.
+    // CLS protection: lock minimum height without applying aspect-ratio onto unconstrained
+    // full-width containers (which previously inflated 160x600 sky/300x250 native into 633-1125px caverns).
     if (container.style) {
-      if (fmtTpl && (fmtTpl.fixedHeight || fmtTpl.isFullViewportOverlay)) {
-        container.style.aspectRatio = '';
-        container.style.minHeight = fmtTpl.fixedHeight ? height + 'px' : '';
+      container.style.aspectRatio = '';
+      if (fmtTpl && (fmtTpl.isFullViewportOverlay || fmtTpl.fluidHeight)) {
+        container.style.minHeight = '';
       } else {
-        container.style.aspectRatio = width + ' / ' + height;
         container.style.minHeight = height + 'px';
       }
     }
@@ -2430,14 +2530,24 @@
       wrapper.setAttribute('data-adsos-format', fmtTpl.format);
       wrapper.setAttribute('role', fmtTpl.role);
       wrapper.style.cssText = fmtTpl.style;
+      var compBarEl = null;
+      if (!isFixedChrome) {
+        // Place compliance bar consistently at the top of inline formatted cards before the wrapper.
+        compBarEl = renderComplianceChrome(container, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { isDismissible: Boolean(fmtTpl.dismissible), dismissTarget: container, onClose: wrappedOnClose }));
+      }
       container.appendChild(wrapper);
       mount = wrapper;
       // STY-04: observe the visible overlay/fixed element itself rather than the host placeholder.
       container.__adsosViewTarget__ = isFixedChrome ? wrapper : container;
       if (isFixedChrome) {
-        renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { isOverlay: isOverlay, isDismissible: Boolean(fmtTpl.dismissible), dismissTarget: container, onClose: wrappedOnClose }));
-      } else {
-        renderComplianceChrome(container, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { isDismissible: Boolean(fmtTpl.dismissible), dismissTarget: container, onClose: wrappedOnClose }));
+        compBarEl = renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, {
+          isOverlay: isOverlay,
+          isFixedChrome: true,
+          cardWidth: isOverlay ? width : 0,
+          isDismissible: Boolean(fmtTpl.dismissible),
+          dismissTarget: container,
+          onClose: wrappedOnClose,
+        }));
       }
       if ((fmtTpl.format === 'interstitial_countdown' || fmtTpl.format === 'rewarded_card') && typeof document.createElement === 'function') {
         var rawSec = typeof opts.countdownSec === 'number' ? Math.max(0, Math.floor(opts.countdownSec)) : (fmtTpl.countdownSec || 5);
@@ -2446,9 +2556,14 @@
           var cdBadge = document.createElement('span');
           cdBadge.setAttribute('data-adsos-countdown', '1');
           cdBadge.setAttribute('data-adsos-countdown-remaining', String(secLeft));
-          cdBadge.style.cssText = 'position:absolute;top:8px;left:10px;z-index:2147483646;padding:2px 8px;border-radius:10px;background:rgba(15,23,42,.85);color:#fff;font-size:11px;font-family:system-ui,sans-serif;';
+          cdBadge.style.cssText = 'display:inline-flex;align-items:center;padding:2px 8px;border-radius:10px;background:#0f172a;color:#fff;font-size:11px;font-weight:600;font-family:system-ui,sans-serif;';
           cdBadge.textContent = secLeft + 's';
-          wrapper.appendChild(cdBadge);
+          if (compBarEl && compBarEl.__adsosLeftSlot__) {
+            compBarEl.__adsosLeftSlot__.appendChild(cdBadge);
+          } else {
+            cdBadge.style.cssText = 'position:relative;z-index:2147483646;padding:2px 8px;border-radius:10px;background:rgba(15,23,42,.85);color:#fff;font-size:11px;font-family:system-ui,sans-serif;margin-bottom:4px;';
+            wrapper.appendChild(cdBadge);
+          }
           countdownTimer = setInterval(function () {
             secLeft -= 1;
             if (secLeft <= 0) {
@@ -2562,27 +2677,27 @@
     var rawKind = String(d.kind || '').toLowerCase();
     var isUnsafeInlineKind = rawKind === 'html' || rawKind === 'third_party' || rawKind === 'html5' || rawKind === 'html5_bundle' || isExternalDspDecision(d, opts) || Boolean(d.bundleUrl || d.bundle_url || d.bundleIndexUrl);
     var hasRawHtmlPayload = Boolean(d.html) && d.structuredTemplate !== true;
-    var hasStructuredFields = d.structuredTemplate === true || Boolean(styleInfo.active && styleInfo.layout) || (!d.html && Boolean((fmtTpl && fmtTpl.format === 'native_widget' && fmtTpl.innerHtml) || d.imageUrl || d.videoUrl || d.title || d.body));
+    var hasStructuredFields = d.structuredTemplate === true || Boolean(styleInfo.active && styleInfo.layout) || (!d.html && Boolean((fmtTpl && (fmtTpl.format === 'native_widget' || fmtTpl.format === 'in_page_push') && fmtTpl.innerHtml) || d.imageUrl || d.videoUrl || d.title || d.body || (Array.isArray(d.products) && d.products.length > 0)));
     var effectiveHtml = '';
     var safeClickHref = sanitizeSafeHref(d.clickRedirectUrl || d.click_redirect_url || (d.trackers && d.trackers.click) || '');
     if (styleInfo.active && styleInfo.layout) {
       effectiveHtml = buildStyleL2Html(d, styleInfo, width, height, safeClickHref);
     } else if (d.structuredTemplate === true && d.html) {
       effectiveHtml = d.html;
-    } else if (fmtTpl && fmtTpl.format === 'native_widget' && !d.html) {
-      effectiveHtml = fmtTpl.innerHtml || '';
+    } else if (fmtTpl && (fmtTpl.format === 'native_widget' || fmtTpl.format === 'in_page_push') && !d.html && fmtTpl.innerHtml) {
+      effectiveHtml = fmtTpl.innerHtml;
     } else if (!d.html && hasStructuredFields) {
       if (d.videoUrl && (rawKind === 'video' || !d.imageUrl)) {
         var videoSrc = sanitizeSafeHref(d.videoUrl);
         var posterSrc = sanitizeSafeHref(d.imageUrl || '');
         if (videoSrc) {
           // EXT-P1-16: keep <video controls> strictly outside <a href=clickURL> so playback controls never trigger CPC clicks.
-          var vTag = '<video controls muted playsinline width="' + width + '" height="' + height + '"' + (posterSrc ? ' poster="' + escapeAttr(posterSrc) + '"' : '') + ' src="' + escapeAttr(videoSrc) + '" style="display:block;max-width:100%"></video>';
+          var vTag = '<video controls muted playsinline autoplay loop preload="auto" width="' + width + '" height="' + height + '"' + (posterSrc ? ' poster="' + escapeAttr(posterSrc) + '"' : '') + ' src="' + escapeAttr(videoSrc) + '" style="flex:1 1 auto;min-height:0;width:100%;height:100%;object-fit:contain;background:#0f172a;display:block"></video>';
           var ctaLabel = escapeAttr(d.cta || d.title || 'Learn more');
           var ctaLink = safeClickHref
-            ? '<a data-adsos-video-cta="1" href="' + escapeAttr(safeClickHref) + '" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;padding:4px 10px;border-radius:4px;background:#1d4ed8;color:#fff;text-decoration:none;font:600 12px/1.4 system-ui,sans-serif">' + ctaLabel + '</a>'
+            ? '<a data-adsos-video-cta="1" href="' + escapeAttr(safeClickHref) + '" target="_blank" rel="noopener noreferrer" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;padding:6px 10px;background:#1d4ed8;color:#fff;text-decoration:none;font:600 12px/1.4 system-ui,sans-serif">' + ctaLabel + '</a>'
             : '';
-          effectiveHtml = '<div data-adsos-video-wrap="1">' + vTag + ctaLink + '</div>';
+          effectiveHtml = '<div data-adsos-video-wrap="1" style="display:flex;flex-direction:column;width:100%;height:100%;background:#0f172a;overflow:hidden">' + vTag + ctaLink + '</div>';
         }
       } else if (d.imageUrl) {
         var imgSrc = sanitizeSafeHref(d.imageUrl);
@@ -2600,7 +2715,14 @@
       var box = document.createElement('div');
       box.setAttribute('data-testid', 'adsos-inline-creative');
       box.setAttribute('data-isolation', 'inline');
-      box.style.cssText = 'width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';overflow:hidden';
+      var isFluidBox = Boolean(fmtTpl && fmtTpl.fluidHeight);
+      var isRespBox = Boolean(fmtTpl && fmtTpl.responsiveFrame);
+      var boxOverlayCss = isOverlay ? 'max-width:calc(100vw - 24px);border-radius:0 0 10px 10px;box-shadow:0 18px 48px rgba(0,0,0,.45);' : '';
+      box.style.cssText = isFluidBox
+        ? 'width:100%;max-width:100%;min-height:' + height + 'px;box-sizing:border-box;overflow:visible;'
+        : isRespBox
+          ? 'width:100%;height:100%;overflow:hidden;'
+          : ('width:' + width + 'px;height:' + height + 'px;max-width:100%;aspect-ratio:' + width + '/' + height + ';overflow:hidden;' + boxOverlayCss);
       var parsedDoc = new DOMParser().parseFromString(String(effectiveHtml || ''), 'text/html');
       var blockedTags = { SCRIPT: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, BASE: 1, META: 1, LINK: 1, SVG: 1, MATH: 1, TEMPLATE: 1 };
       var sanitizeNode = function (node) {
@@ -2656,12 +2778,21 @@
       }
       return box;
     }
+    var isFluidFrame = Boolean(fmtTpl && fmtTpl.fluidHeight) || rawKind === 'native_assets' || rawKind === 'dpa' || String(d.format || '').toLowerCase() === 'dpa' || String(d.format || '').toLowerCase() === 'native';
+    var isRespFrame = Boolean(fmtTpl && fmtTpl.responsiveFrame);
+    var isVideoCreative = rawKind === 'video' || Boolean(d.videoUrl) || (fmtTpl && fmtTpl.format === 'out_stream');
     var iframe = document.createElement('iframe');
-    iframe.width = String(width);
-    iframe.height = String(height);
-    iframe.style.cssText = 'border:0;display:block;width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';position:relative;z-index:1;';
+    iframe.width = isFluidFrame || isRespFrame ? '100%' : String(width);
+    iframe.height = isRespFrame ? '100%' : String(height);
+    var overlayFrameCss = isOverlay ? 'max-width:calc(100vw - 24px);border-radius:0 0 10px 10px;box-shadow:0 18px 48px rgba(0,0,0,.45);' : '';
+    iframe.style.cssText = isFluidFrame
+      ? 'border:0;display:block;width:100%;max-width:100%;min-height:' + height + 'px;height:' + height + 'px;position:relative;z-index:1;'
+      : isRespFrame
+        ? 'border:0;display:block;width:100%;height:100%;position:relative;z-index:1;background:#0f172a;'
+        : ('border:0;display:block;width:' + width + 'px;height:' + height + 'px;max-width:100%;aspect-ratio:' + width + '/' + height + ';position:relative;z-index:1;' + overlayFrameCss);
     iframe.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
+    iframe.setAttribute('loading', 'eager');
     iframe.setAttribute('data-testid', 'adsos-sandbox-frame');
     if (d && d.requestId) {
       iframe.setAttribute('data-request-id', String(d.requestId));
@@ -2761,6 +2892,10 @@
         externalDsp: externalDsp,
         allowHttpLandingUrls: allowHttpLandingUrls,
         endpoint: endpoint,
+        fluidHeight: isFluidFrame,
+        responsiveFrame: isRespFrame,
+        autoplayVideo: isVideoCreative,
+        posterUrl: d.imageUrl || '',
       });
       expectedMsgOrigin = 'null';
     }
@@ -2785,7 +2920,7 @@
       };
     }
 
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && (endpoint || (d.trackers && d.trackers.click) || externalDsp)) {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && (endpoint || (d.trackers && d.trackers.click) || externalDsp || isFluidFrame)) {
       var bridgeKey = '__adsosSandboxBridge__';
       if (typeof container[bridgeKey] === 'function') {
         window.removeEventListener('message', container[bridgeKey]);
@@ -2793,6 +2928,14 @@
       var handler = function (ev) {
         var check = verifySandboxMessage(ev, iframe.contentWindow, expectedMsgOrigin, d.requestId || '');
         if (!check.ok) return;
+        if (check.data.type === 'adsos-sandbox-resize') {
+          if (typeof check.data.height === 'number' && check.data.height > 0) {
+            var rh = Math.min(2000, Math.max(height, Math.ceil(check.data.height)));
+            iframe.height = String(rh);
+            if (iframe.style) iframe.style.height = rh + 'px';
+          }
+          return;
+        }
         if (check.data.type === 'adsos-sandbox-interaction') {
           if (typeof check.data.height === 'number' && check.data.height > 0) {
             var nh = Math.min(2000, Math.max(20, Math.floor(check.data.height)));
