@@ -2435,7 +2435,11 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
   // 15. Wave 4A Floating (`slider`/`floating`) non-blocking overlay & Responsive `fluid` Mobile fit check
   {
     const deskCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
-    const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true });
+    const mobCtx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      ...(args.browser !== 'firefox' ? { isMobile: true } : {}),
+    });
     const dPage = await deskCtx.newPage();
     const mPage = await mobCtx.newPage();
     const errs = [];
@@ -2916,7 +2920,7 @@ async function runLiveClusterMode(args, pw) {
       const mobileCtx = await browser.newContext({
         viewport: { width: 390, height: 844 },
         deviceScaleFactor: 3,
-        isMobile: true,
+        ...(args.browser !== 'firefox' ? { isMobile: true } : {}),
         ...(expectDark ? { colorScheme: 'dark' } : {}),
         ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 390, height: 844 } } } : {}),
       });
