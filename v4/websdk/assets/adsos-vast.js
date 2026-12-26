@@ -439,6 +439,9 @@
       if (typeof telemetry.continuous_visible_ms === 'number' && !u.searchParams.has('continuous_visible_ms')) {
         u.searchParams.set('continuous_visible_ms', String(Math.max(0, Math.round(telemetry.continuous_visible_ms))));
       }
+      if (typeof telemetry.page_visible === 'boolean' && !u.searchParams.has('page_visible')) {
+        u.searchParams.set('page_visible', telemetry.page_visible ? '1' : '0');
+      }
       var psid = telemetry.probe_session_id || telemetry.probeSessionId || '';
       if (psid && !u.searchParams.has('probe_session_id')) {
         u.searchParams.set('probe_session_id', String(psid));
@@ -497,6 +500,7 @@
         elapsed_ms: elapsed,
         muted: audio.muted,
         volume: audio.volume,
+        page_visible: pageVisible(),
       }, readProbeFields(extra), extra || {});
     }
 
