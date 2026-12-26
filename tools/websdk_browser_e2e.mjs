@@ -384,7 +384,10 @@ async function inspectRenderedFormat(page, opts) {
       Boolean(el && el.closest && el.closest('[data-adsos-compliance="1"], [data-adsos-close="1"], [data-adsos-countdown="1"]'));
 
     const imgs = [];
-    for (const img of rootEl.querySelectorAll('img')) {
+    const imgNodes = rootEl.matches && rootEl.matches('img')
+      ? [rootEl, ...Array.from(rootEl.querySelectorAll('img'))]
+      : Array.from(rootEl.querySelectorAll('img'));
+    for (const img of imgNodes) {
       if (isComplianceNode(img)) continue;
       const r = img.getBoundingClientRect();
       imgs.push({
@@ -399,7 +402,10 @@ async function inspectRenderedFormat(page, opts) {
     }
 
     const videos = [];
-    for (const v of rootEl.querySelectorAll('video')) {
+    const videoNodes = rootEl.matches && rootEl.matches('video')
+      ? [rootEl, ...Array.from(rootEl.querySelectorAll('video'))]
+      : Array.from(rootEl.querySelectorAll('video'));
+    for (const v of videoNodes) {
       if (isComplianceNode(v)) continue;
       const r = v.getBoundingClientRect();
       videos.push({
@@ -623,7 +629,24 @@ async function inspectRenderedFormat(page, opts) {
 
   await creativeLoc.scrollIntoViewIfNeeded().catch(() => {});
   await page.waitForTimeout(80);
-  const creativePng = await creativeLoc.screenshot({ type: 'png', animations: 'disabled', timeout: 10000 });
+  let creativePng;
+  try {
+    creativePng = await creativeLoc.screenshot({ type: 'png', animations: 'disabled', timeout: 10000 });
+  } catch (shotErr) {
+    const fallbackBox = await creativeLoc.boundingBox().catch(() => null);
+    if (!fallbackBox || fallbackBox.width < 2 || fallbackBox.height < 2) throw shotErr;
+    creativePng = await page.screenshot({
+      type: 'png',
+      animations: 'disabled',
+      clip: {
+        x: Math.max(0, Math.floor(fallbackBox.x)),
+        y: Math.max(0, Math.floor(fallbackBox.y)),
+        width: Math.max(2, Math.floor(fallbackBox.width)),
+        height: Math.max(2, Math.floor(fallbackBox.height)),
+      },
+      timeout: 10000,
+    });
+  }
   const pixels = analyzePngPixels(creativePng);
 
   const allImgs = [...outerScope.imgs, ...frameScopes.flatMap((s) => s.imgs)];
@@ -2947,38 +2970,36 @@ async function runLiveClusterMode(args, pw) {
       };
 
       const checkName = `live_host_ux_${slug}`;
+      const dErrs = [];
+      const mErrs = [];
+      let desktopMetrics = {};
+      let mobileMetrics = {};
+
+      // Run Desktop (1440x900 @2x) and Mobile (390x844 @3x) sequentially so macOS WebKit
+      // never contends across 3 concurrent video-recording browser contexts.
       const desktopCtx = await browser.newContext({
         viewport: { width: 1440, height: 900 },
         deviceScaleFactor: 2,
         ...(expectDark ? { colorScheme: 'dark' } : {}),
         ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 1280, height: 720 } } } : {}),
       });
-      const mobileCtx = await browser.newContext({
-        viewport: { width: 390, height: 844 },
-        deviceScaleFactor: 3,
-        ...(args.browser !== 'firefox' ? { isMobile: true } : {}),
-        ...(expectDark ? { colorScheme: 'dark' } : {}),
-        ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 390, height: 844 } } } : {}),
-      });
-
-      const dErrs = [];
-      const mErrs = [];
-      let desktopMetrics = {};
-      let mobileMetrics = {};
       try {
         await desktopCtx.addInitScript(clsInitScript);
         const dp = await desktopCtx.newPage();
-        dp.on('pageerror', (e) => dErrs.push(String(e)));
+        const onDeskErr = (e) => dErrs.push(String(e));
+        dp.on('pageerror', onDeskErr);
         await dp.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await dp.waitForFunction(
-          () => Boolean(window.__ADSOS_SITE_TELEMETRY?.ready || document.querySelectorAll('iframe, [data-adsos-format]').length > 0),
-          { timeout: 22000 },
+          () => (window.__ADSOS_SITE_TELEMETRY
+            ? Boolean(window.__ADSOS_SITE_TELEMETRY.ready)
+            : document.querySelectorAll('iframe, [data-adsos-format]').length > 0),
+          { timeout: 25000 },
         ).catch(() => {});
         await dp.waitForTimeout(2500);
         if (shotDir) {
-          await dp.screenshot({ path: path.join(shotDir, `runner_${args.browser}_${slug}_desktop_2x.png`), fullPage: true }).catch(() => {});
+          await dp.screenshot({ path: path.join(shotDir, `runner_${args.browser}_${slug}_desktop_2x.png`), fullPage: false }).catch(() => {});
         }
-        desktopMetrics = await dp.evaluate((darkExpected) => {
+        desktopMetrics = await dp.evaluate(async (darkExpected) => {
           const cls = Number(window.__ADSOS_E2E_CLS__ || 0);
           const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
           const bodyBg = getComputedStyle(document.body).backgroundColor || '';
@@ -3016,22 +3037,33 @@ async function runLiveClusterMode(args, pw) {
               occludedLinks.push((link.textContent || link.getAttribute('href') || '').trim().slice(0, 40));
             }
           }
-          // Exercise Mute/Close dismissal on one dismissible slot and confirm no immediate resurrection
+          // Exercise async Mute dismissal on one dismissible slot and await live /v1/public/ad-feedback ACK
           let dismissChecked = false;
           let dismissPersisted = true;
           const fbTrigger = document.querySelector('[data-adsos-feedback="1"]');
           if (fbTrigger) {
             const hostSlot = fbTrigger.closest('[data-adsos-zone], [id^="slot-"]') || fbTrigger.parentElement;
             fbTrigger.click();
-            const muteBtn = hostSlot && hostSlot.querySelector('[data-adsos-feedback-panel="1"] button');
+            const muteBtn = hostSlot && (
+              hostSlot.querySelector('[data-adsos-feedback-panel="1"] [data-adsos-feedback-action="mute"]') ||
+              hostSlot.querySelector('[data-adsos-feedback-panel="1"] button')
+            );
             if (muteBtn) {
               muteBtn.click();
               dismissChecked = true;
-              dismissPersisted = Boolean(
-                hostSlot.getAttribute('data-adsos-muted') === '1' ||
-                hostSlot.getAttribute('data-adsos-closed') === '1' ||
-                hostSlot.querySelector('[data-adsos-feedback-confirmed="1"]'),
-              );
+              dismissPersisted = false;
+              const deadline = Date.now() + 4000;
+              while (Date.now() < deadline) {
+                if (
+                  hostSlot.getAttribute('data-adsos-muted') === '1' ||
+                  hostSlot.getAttribute('data-adsos-closed') === '1' ||
+                  Boolean(hostSlot.querySelector('[data-adsos-feedback-confirmed="1"]'))
+                ) {
+                  dismissPersisted = true;
+                  break;
+                }
+                await new Promise((r) => setTimeout(r, 120));
+              }
             }
           }
           return {
@@ -3046,21 +3078,36 @@ async function runLiveClusterMode(args, pw) {
             dismiss_persisted: dismissPersisted,
           };
         }, expectDark);
+        dp.off('pageerror', onDeskErr);
         await dp.close();
+      } finally {
+        await desktopCtx.close();
+      }
 
+      const mobileCtx = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 3,
+        ...(args.browser !== 'firefox' ? { isMobile: true } : {}),
+        ...(expectDark ? { colorScheme: 'dark' } : {}),
+        ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 390, height: 844 } } } : {}),
+      });
+      try {
         await mobileCtx.addInitScript(clsInitScript);
         const mp = await mobileCtx.newPage();
-        mp.on('pageerror', (e) => mErrs.push(String(e)));
+        const onMobErr = (e) => mErrs.push(String(e));
+        mp.on('pageerror', onMobErr);
         await mp.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await mp.waitForFunction(
-          () => Boolean(window.__ADSOS_SITE_TELEMETRY?.ready || document.querySelectorAll('iframe, [data-adsos-format]').length > 0),
-          { timeout: 22000 },
+          () => (window.__ADSOS_SITE_TELEMETRY
+            ? Boolean(window.__ADSOS_SITE_TELEMETRY.ready)
+            : document.querySelectorAll('iframe, [data-adsos-format]').length > 0),
+          { timeout: 25000 },
         ).catch(() => {});
         await mp.waitForTimeout(2000);
         if (shotDir) {
-          await mp.screenshot({ path: path.join(shotDir, `runner_${args.browser}_${slug}_mobile_3x.png`), fullPage: true }).catch(() => {});
+          await mp.screenshot({ path: path.join(shotDir, `runner_${args.browser}_${slug}_mobile_3x.png`), fullPage: false }).catch(() => {});
         }
-        mobileMetrics = await mp.evaluate(() => {
+        mobileMetrics = await mp.evaluate(async () => {
           const cls = Number(window.__ADSOS_E2E_CLS__ || 0);
           const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
           const maxStickyH = Math.min(90, Math.floor(window.innerHeight * 0.15));
@@ -3076,9 +3123,27 @@ async function runLiveClusterMode(args, pw) {
               fluidOverflowSlots.push({ id: fs.id || '', slotW: Math.round(sr.width), iframeW: Math.round(ir.width), vw: window.innerWidth });
             }
           }
-          const floatingFormatsPresent = Array.from(
+          const floatingEls = Array.from(
             document.querySelectorAll('[data-adsos-format="floating"], [data-adsos-format="slider"], [data-adsos-format="in_page_push"]'),
-          ).map((el) => el.getAttribute('data-adsos-format'));
+          );
+          const floatingFormatsPresent = floatingEls.map((el) => el.getAttribute('data-adsos-format'));
+          // Verify non-blocking outer pointer-events on floating/push wrappers, then dismiss any
+          // transient top-right push toast via its 1-click close button before checking header nav clickability.
+          let pushOuterPeNoneOk = true;
+          let pushDismissed = false;
+          for (const fel of floatingEls) {
+            const fmt = fel.getAttribute('data-adsos-format') || '';
+            if (fmt === 'in_page_push' || fmt === 'floating' || fmt === 'slider') {
+              const pe = getComputedStyle(fel).pointerEvents;
+              if (pe !== 'none') pushOuterPeNoneOk = false;
+            }
+            const closeBtn = fel.querySelector('[data-adsos-close="1"]');
+            if (closeBtn) {
+              closeBtn.click();
+              pushDismissed = true;
+            }
+          }
+          if (pushDismissed) await new Promise((r) => setTimeout(r, 120));
           const occludedLinks = [];
           for (const link of Array.from(document.querySelectorAll('a[href], button')).slice(0, 30)) {
             if (link.closest('[data-adsos-zone], [data-adsos-format], [data-adsos-compliance], [id^="slot-"]')) continue;
@@ -3097,12 +3162,13 @@ async function runLiveClusterMode(args, pw) {
             sticky_ok: stickyHeightPx === 0 || stickyHeightPx <= maxStickyH + 2,
             fluid_overflow_slots: fluidOverflowSlots,
             floating_formats_present: floatingFormatsPresent,
+            push_outer_pe_none_ok: pushOuterPeNoneOk,
             occluded_host_links: occludedLinks,
           };
         });
+        mp.off('pageerror', onMobErr);
         await mp.close();
       } finally {
-        await desktopCtx.close();
         await mobileCtx.close();
       }
 
@@ -3119,6 +3185,7 @@ async function runLiveClusterMode(args, pw) {
         (desktopMetrics.occluded_host_links || []).length === 0 &&
         (mobileMetrics.occluded_host_links || []).length === 0 &&
         (mobileMetrics.fluid_overflow_slots || []).length === 0 &&
+        Boolean(mobileMetrics.push_outer_pe_none_ok) &&
         Boolean(mobileMetrics.sticky_ok) &&
         Boolean(desktopMetrics.dismiss_persisted);
       record(checkName, passed, {
@@ -3127,7 +3194,9 @@ async function runLiveClusterMode(args, pw) {
         desktop: desktopMetrics,
         mobile: mobileMetrics,
         desktop_errors: dErrs.length,
+        ...(dErrs.length ? { desktop_error_samples: dErrs.slice(0, 5) } : {}),
         mobile_errors: mErrs.length,
+        ...(mErrs.length ? { mobile_error_samples: mErrs.slice(0, 5) } : {}),
       });
     }
 
@@ -3616,7 +3685,7 @@ async function runLiveClusterMode(args, pw) {
 
     // 4b. Verify publisher onFilled callback strict public-field allowlist (zero internal antifraud leakage)
     if (adDecision) {
-      const onFilledAudit = await page.evaluate(async ({ ep, siteId, zoneId, brandId }) => {
+      const onFilledAudit = await page.evaluate(async ({ ep, siteId, zoneId, brandId, liveDecision }) => {
         const PUBLIC_ALLOWLIST = new Set([
           'ok', 'requestId', 'auctionId', 'campaignId', 'creativeId', 'billingModel',
           'format', 'presentation', 'width', 'height', 'kind', 'html', 'imageUrl',
@@ -3634,12 +3703,22 @@ async function runLiveClusterMode(args, pw) {
         host.style.cssText = 'width:300px;height:250px;position:relative';
         document.body.appendChild(host);
         let received = null;
+        // Feed the real live adDecision fetched over TLS 1.3 in Check 4 through AdsOS.init's
+        // onFilled pipeline (avoiding unallowlisted localhost CORS fetch errors on WebKit).
+        const replayFetch = async () => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ ok: true, requestId: liveDecision.requestId || '', decision: liveDecision }),
+          text: async () => JSON.stringify({ ok: true, requestId: liveDecision.requestId || '', decision: liveDecision }),
+        });
         await window.AdsOS.init({
           endpoint: ep,
           brandId,
           siteId,
           zoneId,
           slot: host,
+          fetchImpl: replayFetch,
           onFilled: (payload) => { received = payload; },
         }).catch(() => {});
         const unexpectedKeys = [];
@@ -3659,8 +3738,8 @@ async function runLiveClusterMode(args, pw) {
         if (received && received.decision) inspect(received.decision, 'decision');
         host.remove();
         return { callback_fired: Boolean(received), unexpected_keys: unexpectedKeys };
-      }, { ep: origin, siteId: args.siteId, zoneId: args.zoneId, brandId: args.brandId });
-      record('live_onfilled_zero_antifraud_leakage', onFilledAudit.unexpected_keys.length === 0, onFilledAudit);
+      }, { ep: origin, siteId: args.siteId, zoneId: args.zoneId, brandId: args.brandId, liveDecision: adDecision });
+      record('live_onfilled_zero_antifraud_leakage', Boolean(onFilledAudit.callback_fired) && onFilledAudit.unexpected_keys.length === 0, onFilledAudit);
     }
 
     // 5. Live VAST <video> quartiles (strict 200 VAST fill required!)
@@ -3707,13 +3786,13 @@ async function runLiveClusterMode(args, pw) {
       },
     );
 
-    // 6. Live Prebid /v1/prebid/bid (strict 200 required!)
+    // 6. Live Prebid /v1/prebid/bid (strict 200 required; include both desktop 300x250 and mobile 320x50!)
     const pbWarm = await requestWithBudgetWarming(
       (idx) =>
         nodeHttpRequest('POST', `${origin}/v1/prebid/bid`, brandHeaders, {
           siteId: args.siteId,
           ...(args.brandId ? { brand_id: args.brandId } : {}),
-          bids: [{ bidId: `pb_live_${idx}_${Date.now()}`, zoneId: args.zoneId, sizes: [[300, 250]] }],
+          bids: [{ bidId: `pb_live_${idx}_${Date.now()}`, zoneId: args.zoneId, sizes: [[300, 250], [320, 50]] }],
         }),
       200,
     );

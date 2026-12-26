@@ -1012,7 +1012,7 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
       <script src="${proxyOrigin}/sdk/adsos-rt.js"></script>
       <script src="${proxyOrigin}/sdk/adsos-verify-wrapper.js"></script>
     </head><body style="margin:0;padding:16px">
-      <div id="web-slot" style="width:300px;height:250px;position:relative"></div>
+      <div id="web-slot" style="width:320px;height:250px;position:relative"></div>
       <div id="spc-host" style="display:flex;gap:8px;margin-top:8px"></div>
       <div id="verify-slot" style="width:300px;height:250px;background:#cbd5e1"></div>
       <video id="web-vast" width="320" height="180" muted playsinline></video>
@@ -1101,9 +1101,9 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
         const decision = filled ? initRes.data.decision : null;
         await new Promise((r) => setTimeout(r, 1300));
 
-        // 3. Real adsosBidAdapter.js Prebid request through proxy
+        // 3. Real adsosBidAdapter.js Prebid request through proxy (support both 300x250 and 320x50 mobile zones)
         const pbReq = window.adsosPrebidAdapter.buildRequests(
-          [{ bidId: 'pb_real_1', params: { endpoint: ep, brandId, siteId, zoneId, currency: 'USD' }, mediaTypes: { banner: { sizes: [[300, 250]] } } }],
+          [{ bidId: 'pb_real_1', params: { endpoint: ep, brandId, siteId, zoneId, currency: 'USD' }, mediaTypes: { banner: { sizes: [[300, 250], [320, 50]] } } }],
           { uspConsent: '1YNN' },
         );
         let pbStatus = 0;
@@ -1170,12 +1170,14 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
         const spcHost = document.getElementById('spc-host');
         const ins1 = document.createElement('ins');
         ins1.className = 'adsos-slot';
+        ins1.style.cssText = 'display:inline-block;width:320px;min-height:50px;';
         ins1.setAttribute('data-adsos-endpoint', ep);
         if (brandId) ins1.setAttribute('data-adsos-brand', brandId);
         ins1.setAttribute('data-adsos-site', siteId);
         ins1.setAttribute('data-adsos-zone', zoneId);
         const ins2 = document.createElement('ins');
         ins2.className = 'adsos-slot';
+        ins2.style.cssText = 'display:inline-block;width:320px;min-height:50px;';
         ins2.setAttribute('data-adsos-endpoint', ep);
         if (brandId) ins2.setAttribute('data-adsos-brand', brandId);
         ins2.setAttribute('data-adsos-site', siteId);

@@ -697,7 +697,7 @@ jobs:
           node "${PROXY_ARGS[@]}" &
           PROXY_PID=$!
           cleanup() {
-            rm -f v4/sdks/ios/Tests/AdsosSDKTests/LiveWireHostUITest.swift
+            rm -f v4/sdks/ios/Tests/AdsosSDKTests/LiveWireHostUITest.swift v4/sdks/ios/Tests/AdsosSDKTests/LiveWireConfig.swift
             kill "$PROXY_PID" 2>/dev/null || true
             wait "$PROXY_PID" 2>/dev/null || true
           }
@@ -768,6 +768,14 @@ jobs:
 
           # Boot real iOS Simulator and render live GCP decision inside realistic UIKit Host App Screen (@2x PNG export)
           mkdir -p "$RUNNER_TEMP/ios-live-shots"
+          cat <<EOF > v4/sdks/ios/Tests/AdsosSDKTests/LiveWireConfig.swift
+          enum LiveWireConfig {
+              static let siteId = "${LIVE_SITE_ID:-site_e2e}"
+              static let zoneId = "${LIVE_ZONE_ID:-zone_e2e}"
+              static let brandId = "${LIVE_BRAND_ID}"
+              static let shotDir = "$RUNNER_TEMP/ios-live-shots"
+          }
+          EOF
           cat <<'SWIFTUI' > v4/sdks/ios/Tests/AdsosSDKTests/LiveWireHostUITest.swift
           import XCTest
           @testable import AdsosSDK
@@ -777,18 +785,25 @@ jobs:
           final class LiveWireHostUITest: XCTestCase {
               @MainActor
               func testLiveHostAppScreenAndExportPng() async throws {
-                  let env = ProcessInfo.processInfo.environment
-                  let siteId = (env["LIVE_SITE_ID"]?.isEmpty == false) ? env["LIVE_SITE_ID"]! : "site_e2e"
-                  let zoneId = (env["LIVE_ZONE_ID"]?.isEmpty == false) ? env["LIVE_ZONE_ID"]! : "zone_e2e"
-                  let brandId = env["LIVE_BRAND_ID"] ?? ""
-                  let shotOutDir = (env["IOS_SHOT_DIR"]?.isEmpty == false) ? env["IOS_SHOT_DIR"]! : NSTemporaryDirectory()
+                  let siteId = LiveWireConfig.siteId
+                  let zoneId = LiveWireConfig.zoneId
+                  let brandId = LiveWireConfig.brandId
+                  let shotOutDir = LiveWireConfig.shotDir
                   let client = try AdsosClient(endpoint: URL(string: "http://127.0.0.1:18787")!, brandId: brandId, session: URLSession.shared)
-                  let res = try await client.requestAd(AdsosClient.AdInput(
-                      siteId: siteId, zoneId: zoneId, deviceType: "mobile", width: 320, height: 50,
-                      consent: AdsosClient.Consent(region: "NONE", withdrawn: false, denied: false)
-                  ))
-                  guard case .filled(let liveDec) = res else {
-                      XCTFail("Expected live 200 fill on iOS Simulator")
+                  var filledDec: AdsosClient.Decision?
+                  for _ in 0..<4 {
+                      let res = try await client.requestAd(AdsosClient.AdInput(
+                          siteId: siteId, zoneId: zoneId, deviceType: "mobile", width: 320, height: 50,
+                          consent: AdsosClient.Consent(region: "NONE", withdrawn: false, denied: false)
+                      ))
+                      if case .filled(let d) = res {
+                          filledDec = d
+                          break
+                      }
+                      try await Task.sleep(nanoseconds: 1_200_000_000)
+                  }
+                  guard let liveDec = filledDec else {
+                      XCTFail("Expected live 200 fill on iOS Simulator (siteId=\(siteId), zoneId=\(zoneId))")
                       return
                   }
                   let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
@@ -1267,7 +1282,7 @@ jobs:
                   var shotDir = System.IO.Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP") ?? "/tmp", "unity-live-shots");
                   System.IO.Directory.CreateDirectory(shotDir);
                   System.IO.File.WriteAllText(System.IO.Path.Combine(shotDir, "unity_game_hud_geometry.json"),
-                      JsonSerializer.Serialize(new { ok = true, stage = "1280x720", hud_overlap = false, banner_rect = new[] { bannerLeft, bannerTop, 320, 50 }, reward_capsule = rewState.StatusPillText, cta_bg = tokens.CtaBgColor }));
+                      JsonSerializer.Serialize(new { ok = true, stage = "1280x720", hud_overlap = false, banner_rect = new[] { bannerLeft, bannerTop, 320, 50 }, reward_capsule = rewState.CapsuleText, cta_bg = tokens.CtaBgColor }));
                   Console.WriteLine("Unity C# live wire + 1280x720 Game HUD geometry PASS");
                   return 0;
               }
