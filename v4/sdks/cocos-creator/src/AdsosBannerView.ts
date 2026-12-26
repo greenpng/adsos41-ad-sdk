@@ -4,9 +4,12 @@ import {
   COMPLIANCE_I18N_LABELS,
   computeRectVisibilityBps,
   escapeHtml,
+  isCreativeHidden,
+  recordCreativeClickHide,
   resolveDualTrackClick,
   resolveSafeLanding,
   resolveStyleTokens,
+  resolveZoneControls,
   sanitizePassbackHtml,
 } from './AdsosClient.ts';
 
@@ -32,12 +35,20 @@ export function renderCocosBannerHtml(
 ): string {
   const loc = opts?.locale || 'en';
   const base = COMPLIANCE_I18N_LABELS[loc] || COMPLIANCE_I18N_LABELS.en;
-  const tokens = resolveStyleTokens(decision.style, { theme: decision.style?.tokens?.theme === 'light' ? 'light' : 'dark' });
+  const zc = resolveZoneControls(decision);
+  const tokens = resolveStyleTokens(decision.style, {
+    theme: decision.style?.tokens?.theme === 'light' ? 'light' : 'dark',
+    zoneControls: zc,
+  });
   const width = Math.max(120, Math.floor(opts?.width || decision.width || 320));
   const height = Math.max(40, Math.floor(opts?.height || decision.height || 50));
   const adLabel = escapeHtml(decision.compliance?.ad_label_text || base.adLabel);
-  const title = escapeHtml(decision.title || decision.sponsorName || base.adLabel);
-  const closeBtn = decision.compliance?.one_click_close_required
+  const title = escapeHtml(decision.title || decision.sponsor || decision.sponsorName || base.adLabel);
+  const promoCode = String(decision.promoCode || decision.promo_code || '').trim().slice(0, 40);
+  const promoHtml = promoCode
+    ? `<span data-adsos-promo-code="${escapeHtml(promoCode)}" style="position:absolute;bottom:4px;left:4px;z-index:10;padding:2px 7px;border-radius:999px;background:#fef3c7;color:#0f172a;border:1px dashed #d97706;font-size:10px;font-weight:800">Code: ${escapeHtml(promoCode)}</span>`
+    : '';
+  const closeBtn = (decision.compliance?.one_click_close_required || zc.closeable === true)
     ? '<button type="button" data-adsos-banner-close="1" aria-label="Close ad" style="border:0;background:transparent;color:#ffffff;font-size:13px;font-weight:700;cursor:pointer;padding:0 2px;line-height:1">×</button>'
     : '';
   const mediaHtml = decision.imageUrl
@@ -51,8 +62,9 @@ export function renderCocosBannerHtml(
     : '';
 
   return (
-    `<div data-adsos-cocos-banner="1" style="position:relative;width:${width}px;height:${height}px;overflow:hidden;box-sizing:border-box;border-radius:8px;background:${escapeHtml(tokens.bgColor)};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">` +
+    `<div data-adsos-cocos-banner="1" style="position:relative;width:${width}px;height:${height}px;overflow:hidden;box-sizing:border-box;border-radius:${escapeHtml(zc.borderRadiusPx !== null ? `${zc.borderRadiusPx}px` : '8px')};background:${escapeHtml(tokens.bgColor)};font-family:${escapeHtml(tokens.fontFamily)}">` +
       mediaHtml +
+      promoHtml +
       `<div data-adsos-corner-pill="1" style="position:absolute;top:4px;right:4px;z-index:10;display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:${escapeHtml(tokens.badgeBg)};color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;line-height:1.4">` +
         `<button type="button" data-adsos-adchoices="1" style="border:0;background:transparent;color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;padding:0;cursor:pointer">${adLabel} · ⓘ</button>` +
         closeBtn +
@@ -105,7 +117,7 @@ export class AdsosBannerView {
       return null;
     }
 
-    this.decision = res.filled && res.decision ? res.decision : null;
+    this.decision = res.filled && res.decision && !isCreativeHidden(res.decision) ? res.decision : null;
     if (!this.decision) return null;
 
     this.mountCreativeTree(this.decision);
@@ -136,6 +148,7 @@ export class AdsosBannerView {
 
   private requiresPixelGate(decision: Decision): boolean {
     return Boolean(this.callbacks.requireViewportPixelForImpression) ||
+      Boolean(resolveZoneControls(decision).appNativeRequireViewport1px) ||
       String(decision.format || '').toLowerCase() === 'native_feed';
   }
 
@@ -174,6 +187,10 @@ export class AdsosBannerView {
       });
     }
     const safeUrl = clickPlan ? clickPlan.url : resolveSafeLanding(this.decision);
+    if (recordCreativeClickHide(this.decision)) {
+      this.closed = true;
+      this.teardownNodes();
+    }
     if (safeUrl) {
       const ccObj = (globalThis as any).cc;
       if (ccObj?.sys?.openURL) {

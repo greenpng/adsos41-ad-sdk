@@ -50,8 +50,17 @@ namespace Adsos.Sdk
         public AdsosTrackers trackers;
         public ComplianceDecision compliance;
         public AdsosStyleDescriptor style;
+        public AdsosZoneControls zoneControls;
+        public AdsosRewardPolicy rewardPolicy;
+        public string promoCode;
+        public AdsosProductItem[] products;
+        public int hideAfterClickSec;
         [NonSerialized]
         public string rawStyleJson;
+        [NonSerialized]
+        public string rawZoneControlsJson;
+        [NonSerialized]
+        public string rawRewardPolicyJson;
     }
 
     [Serializable]
@@ -182,6 +191,8 @@ namespace Adsos.Sdk
                     yield break;
                 }
                 wrapper.decision.rawStyleJson = AdsosStyleTokens.ExtractStyleJsonFromPayload(rawJson);
+                wrapper.decision.rawZoneControlsJson = AdsosStyleTokens.ExtractZoneControlsJsonFromPayload(rawJson);
+                wrapper.decision.rawRewardPolicyJson = AdsosStyleTokens.ExtractRewardPolicyJsonFromPayload(rawJson);
                 onFilled?.Invoke(wrapper.decision);
             }
         }

@@ -496,6 +496,16 @@
   function bindVideoPlayer(videoEl, parsedVast, fetchImpl, opts) {
     var send = fetchImpl || (typeof fetch === 'function' ? fetch : null);
     var options = opts || {};
+    var zc = (options.zoneControls && typeof options.zoneControls === 'object')
+      ? options.zoneControls
+      : ((options.decision && options.decision.zoneControls && typeof options.decision.zoneControls === 'object') ? options.decision.zoneControls : {});
+    var cpmTrigger = String(options.vastExternalCpmTrigger || zc.vastExternalCpmTrigger || zc.vast_external_cpm_trigger || '').toLowerCase().trim();
+    var startMutedOpt = options.videoStartMuted !== undefined
+      ? options.videoStartMuted
+      : (zc.videoStartMuted !== undefined ? zc.videoStartMuted : zc.video_start_muted);
+    if (videoEl && typeof startMutedOpt === 'boolean') {
+      videoEl.muted = startMutedOpt;
+    }
     var nowFn = typeof options.now === 'function' ? options.now : function () { return Date.now(); };
     var fired = {};
     var interrupted = false;
@@ -533,12 +543,14 @@
     function readTelemetry(extra) {
       var audio = readAudioState();
       var elapsed = playStartedAt > 0 ? Math.max(0, nowFn() - playStartedAt) : 0;
-      return Object.assign({
+      var base = {
         elapsed_ms: elapsed,
         muted: audio.muted,
         volume: audio.volume,
         page_visible: pageVisible(),
-      }, readProbeFields(extra), extra || {});
+      };
+      if (cpmTrigger) base.cpm_trigger = cpmTrigger;
+      return Object.assign(base, readProbeFields(extra), extra || {});
     }
 
     function dispatchOm(evName, telemetry) {
@@ -678,8 +690,13 @@
     function onPlay() {
       isPlaying = true;
       if (!playStartedAt) playStartedAt = nowFn();
-      fire('impression');
-      fire('start');
+      if (cpmTrigger === 'start') {
+        fire('start');
+        fire('impression');
+      } else {
+        fire('impression');
+        fire('start');
+      }
       evaluateVideoViewability();
     }
     function onPause() {
@@ -899,9 +916,14 @@
     }
     var options = opts || {};
     var send = options.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+    var optSkip = typeof options.skipOffsetSec === 'number' && options.skipOffsetSec >= 0
+      ? options.skipOffsetSec
+      : (options.decision && typeof options.decision.skipOffsetSec === 'number' && options.decision.skipOffsetSec >= 0
+          ? options.decision.skipOffsetSec
+          : null);
     var skipSec = parsedVast && typeof parsedVast.skipOffsetSec === 'number' && parsedVast.skipOffsetSec >= 0
       ? parsedVast.skipOffsetSec
-      : (typeof options.minSkipSec === 'number' ? options.minSkipSec : null);
+      : (optSkip !== null ? optSkip : (typeof options.minSkipSec === 'number' ? options.minSkipSec : null));
 
     if (container.style) {
       if (!container.style.position) container.style.position = 'relative';

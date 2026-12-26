@@ -82,7 +82,8 @@
         <text v-else-if="blk === 'title'" class="adsos-native-title">{{ decision.title || sponsorName }}</text>
         <text v-else-if="(blk === 'body' || blk === 'text') && decision.body" class="adsos-native-body">{{ decision.body }}</text>
         <view v-else-if="blk === 'cta'" class="adsos-native-footer">
-          <text class="adsos-native-ad-tag">{{ adBadgeText }}</text>
+          <view v-if="promoCode" class="adsos-promo-pill" @tap.stop="handleCopyPromo"><text>Code: {{ promoCode }}</text></view>
+          <text v-else class="adsos-native-ad-tag">{{ adBadgeText }}</text>
           <view class="adsos-cta-pill"><text>{{ ctaText }}</text></view>
         </view>
       </template>
@@ -160,6 +161,7 @@
         <view class="adsos-modal-body" @tap="handleClick">
           <text class="adsos-modal-title">{{ decision.title || sponsorName }}</text>
           <text v-if="decision.body" class="adsos-native-body">{{ decision.body }}</text>
+          <view v-if="promoCode" class="adsos-promo-pill" @tap.stop="handleCopyPromo"><text>Code: {{ promoCode }}</text></view>
           <view class="adsos-cta-pill adsos-cta-pill-full"><text>{{ ctaText }}</text></view>
         </view>
       </view>
@@ -186,6 +188,7 @@
           <view v-else class="adsos-endcard-monogram"><text>{{ brandInitials }}</text></view>
           <text class="adsos-endcard-title">{{ decision.title || sponsorName }}</text>
           <text class="adsos-endcard-sub">{{ decision.body || sponsorName }}</text>
+          <view v-if="promoCode" class="adsos-promo-pill" @tap.stop="handleCopyPromo"><text>Code: {{ promoCode }}</text></view>
           <view class="adsos-cta-pill adsos-cta-pill-full"><text>{{ ctaText }}</text></view>
         </view>
         <view v-else class="adsos-modal-hero" @tap="handleClick">
@@ -194,6 +197,7 @@
             :src="decision.videoUrl"
             controls
             autoplay
+            :muted="videoMuted"
             class="adsos-modal-video"
             @play="onImageLoad"
             @ended="onVideoEnded"
@@ -297,14 +301,23 @@ export default {
     presentationMode() {
       return adsos.resolvePresentation(this.decision, this.presentation);
     },
+    zoneControls() {
+      return adsos.resolveZoneControls(this.decision);
+    },
     styleTokens() {
-      return adsos.resolveStyleTokens(this.decision && this.decision.style);
+      return adsos.resolveStyleTokens(this.decision && this.decision.style, { zoneControls: this.zoneControls });
     },
     layoutConfig() {
       return adsos.resolveStyleLayout(this.decision && this.decision.style);
     },
     rootStyle() {
-      return adsos.buildStyleCssVars(this.decision && this.decision.style);
+      return adsos.buildStyleCssVars(this.decision && this.decision.style, { zoneControls: this.zoneControls });
+    },
+    videoMuted() {
+      return this.zoneControls.videoStartMuted != null ? Boolean(this.zoneControls.videoStartMuted) : true;
+    },
+    promoCode() {
+      return String((this.decision && (this.decision.promoCode || this.decision.promo_code)) || '').trim().slice(0, 40);
     },
     bannerContainerStyle() {
       return Object.assign(
@@ -329,7 +342,7 @@ export default {
         this.localizedLabels.adLabel;
     },
     sponsorName() {
-      return (this.decision && (this.decision.sponsorName || this.decision.brandName)) || this.localizedLabels.adLabel;
+      return (this.decision && (this.decision.sponsor || this.decision.sponsorName || this.decision.brandName)) || this.localizedLabels.adLabel;
     },
     brandInitials() {
       return String(this.sponsorName || 'AD').replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
@@ -339,30 +352,30 @@ export default {
       return (this.decision && this.decision.cta) || (isZh ? '立即了解' : 'Learn More');
     },
     rewardCapsuleText() {
-      const isZh = String(this.locale || 'en').indexOf('zh') === 0;
-      if (this.rewardUnlocked) return isZh ? '已解锁奖励 ✓' : 'Reward Unlocked ✓';
-      return isZh ? ('观看 ' + this.countdownRemaining + 's 解锁奖励') : ('Reward in ' + this.countdownRemaining + 's');
+      const rp = adsos.resolveRewardDisplay(this.decision, this.locale);
+      return this.rewardUnlocked ? rp.formatUnlocked() : rp.formatWatching(this.countdownRemaining);
     },
     dpaProducts() {
       const raw = (this.decision && (this.decision.products || this.decision.items)) || [];
       return raw.map((p, idx) => {
         const title = String(p.title || p.name || ('Product ' + (idx + 1)));
         const priceNum = Number(p.price);
-        const msrpNum = Number(p.msrp || p.originalPrice || p.original_price);
+        const msrpRaw = p.msrp != null ? p.msrp : (p.originalPrice != null ? p.originalPrice : p.original_price);
+        const msrpNum = Number(msrpRaw);
         const cur = p.currencySymbol || (String(p.currency || 'USD').toUpperCase() === 'CNY' ? '¥' : '$');
         const price = typeof p.price === 'string' && /[^\d.]/.test(p.price)
           ? p.price
           : (Number.isFinite(priceNum) ? (cur + priceNum.toFixed(2)) : '');
-        const msrp = typeof p.msrp === 'string' && /[^\d.]/.test(p.msrp)
-          ? p.msrp
+        const msrp = typeof msrpRaw === 'string' && /[^\d.]/.test(msrpRaw)
+          ? msrpRaw
           : (Number.isFinite(msrpNum) && msrpNum > priceNum ? (cur + msrpNum.toFixed(2)) : '');
-        let discountLabel = p.discountLabel || p.badge || '';
+        let discountLabel = p.discountLabel || p.discountText || p.discount_text || p.badge || '';
         if (!discountLabel && Number.isFinite(msrpNum) && Number.isFinite(priceNum) && msrpNum > priceNum && priceNum > 0) {
           discountLabel = '-' + Math.round(((msrpNum - priceNum) / msrpNum) * 100) + '%';
         }
         return {
-          id: p.id || p.sku || ('sku_' + idx),
-          sku: p.sku || p.id || ('sku_' + idx),
+          id: p.id || p.skuId || p.sku_id || p.sku || ('sku_' + idx),
+          sku: p.sku || p.skuId || p.sku_id || p.id || ('sku_' + idx),
           title,
           initials: title.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'PR',
           imageUrl: p.imageUrl || p.image_url || '',
@@ -432,21 +445,24 @@ export default {
         this.countdownTimer = null;
       }
       const mode = this.presentationMode;
-      if (mode !== 'interstitial' && mode !== 'rewarded') {
+      const zcCloseDelay = this.zoneControls.closeDelaySec;
+      if (mode !== 'interstitial' && mode !== 'rewarded' && !(zcCloseDelay != null && zcCloseDelay > 0)) {
         this.canCloseModal = true;
         this.countdownRemaining = 0;
         return;
       }
       const sec = mode === 'rewarded'
         ? Math.max(1, Number(this.countdownSec || (this.decision && this.decision.durationSec) || 15))
-        : Math.max(1, Number(this.countdownSec || (this.decision && this.decision.countdownSec) || 5));
+        : Math.max(0, Number(zcCloseDelay != null ? zcCloseDelay : (this.countdownSec || (this.decision && this.decision.countdownSec) || 5)));
       this.countdownRemaining = sec;
-      this.canCloseModal = false;
+      this.canCloseModal = sec <= 0;
       this.rewardUnlocked = false;
       this.showEndCard = false;
-      this.countdownTimer = setInterval(() => {
-        this.tickCountdown();
-      }, 1000);
+      if (sec > 0) {
+        this.countdownTimer = setInterval(() => {
+          this.tickCountdown();
+        }, 1000);
+      }
     },
     tickCountdown() {
       if (!this.decision || this.closed) return;
@@ -479,8 +495,13 @@ export default {
       this.canCloseModal = true;
       this.rewardUnlocked = true;
       this.showEndCard = true;
+      const rp = adsos.resolveRewardDisplay(this.decision, this.locale);
       void adsos.trackVastComplete(this.buildConfig(), this.decision, 10000);
-      this.$emit('reward-earned', this.decision);
+      this.$emit('reward-earned', this.decision, {
+        rewardAmount: rp.rewardAmount,
+        rewardItem: rp.rewardItem,
+        rewardLabel: rp.rewardLabel,
+      });
     },
     async loadAd() {
       const cfg = this.buildConfig();
@@ -527,7 +548,7 @@ export default {
           this.$emit('passback', this.passbackHtml);
           return;
         }
-        if (!res.filled || !res.decision) {
+        if (!res.filled || !res.decision || adsos.isCreativeHidden(res.decision)) {
           this.decision = null;
           this.$emit('no-fill');
           return;
@@ -590,7 +611,9 @@ export default {
       this.$emit('close', { completed: this.rewardUnlocked });
     },
     requiresPixelGate(decision) {
+      const zc = adsos.resolveZoneControls(decision);
       return Boolean(this.requireViewportPixelForImpression) ||
+        Boolean(zc.appNativeRequireViewport1px) ||
         String((decision && decision.format) || '').toLowerCase() === 'native_feed';
     },
     emitGatedImpression(cfg, decision) {
@@ -682,9 +705,19 @@ export default {
         });
       }
       const target = clickPlan ? clickPlan.url : adsos.resolveSafeLanding(this.decision);
+      if (adsos.recordCreativeClickHide(this.decision)) {
+        this.closed = true;
+      }
       if (target) {
         this.$emit('open-landing', target);
       }
+    },
+    handleCopyPromo() {
+      if (!this.promoCode) return;
+      if (typeof uni !== 'undefined' && typeof uni.setClipboardData === 'function') {
+        uni.setClipboardData({ data: this.promoCode });
+      }
+      this.$emit('promo-copy', this.promoCode);
     },
     handleProductClick(item) {
       if (!this.decision || !item) return;
@@ -738,6 +771,7 @@ export default {
   box-sizing: border-box;
   overflow: hidden;
   color: var(--adsos-text, #0f172a);
+  font-family: var(--adsos-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
 }
 .adsos-banner {
   position: relative;
@@ -1196,6 +1230,18 @@ export default {
   border: 1px solid #cbd5e1;
   font-size: 10px;
   font-weight: 600;
+}
+.adsos-promo-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #0f172a;
+  border: 1px dashed #d97706;
+  font-size: 11px;
+  font-weight: 800;
 }
 .adsos-fb-cancel {
   padding: 3px 8px;

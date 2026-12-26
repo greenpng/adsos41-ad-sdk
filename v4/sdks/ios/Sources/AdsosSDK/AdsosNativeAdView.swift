@@ -7,7 +7,7 @@ public enum AdsosNativeAdHTMLBuilder {
         style: AdsosStyleTokens? = nil,
         locale: String = "en"
     ) -> String {
-        let tokens = style ?? AdsosStyleTokens.parse(descriptor: decision.style)
+        let tokens = style ?? AdsosStyleTokens.parse(decision: decision)
         let pack = AdsosClient.complianceI18nLabels[locale] ?? AdsosClient.complianceI18nLabels["en"]!
         let adBadgeRaw = (decision.compliance?.ad_label_text?.isEmpty == false)
             ? decision.compliance!.ad_label_text!
@@ -17,6 +17,21 @@ public enum AdsosNativeAdHTMLBuilder {
         let body = AdsosStyleTokens.escapeHTML(decision.body ?? "")
         let sponsor = AdsosStyleTokens.escapeHTML((decision.sponsor?.isEmpty == false) ? decision.sponsor! : "Sponsored")
         let cta = AdsosStyleTokens.escapeHTML((decision.cta?.isEmpty == false) ? decision.cta! : tokens.ctaLabel)
+        let promoHtml: String = {
+            let trimmed = (decision.promoCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "" }
+            return "<div class=\"adsos-promo\" data-adsos-promo=\"1\">Code: \(AdsosStyleTokens.escapeHTML(trimmed))</div>"
+        }()
+        let productsHtml: String = {
+            guard let items = decision.products, !items.isEmpty else { return "" }
+            let cards = items.prefix(4).map { p -> String in
+                let pTitle = AdsosStyleTokens.escapeHTML(p.title.isEmpty ? p.skuId : p.title)
+                let pPrice = p.price.map { "<span class=\"adsos-p-price\">\(AdsosStyleTokens.escapeHTML($0))</span>" } ?? ""
+                let pDisc = p.discountText.map { "<span class=\"adsos-p-disc\">\(AdsosStyleTokens.escapeHTML($0))</span>" } ?? ""
+                return "<div class=\"adsos-p-item\" data-sku=\"\(AdsosStyleTokens.escapeHTML(p.skuId))\"><span>\(pTitle)</span>\(pPrice)\(pDisc)</div>"
+            }.joined()
+            return "<div class=\"adsos-products\" data-adsos-products=\"1\">\(cards)</div>"
+        }()
         let safeImg = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl)?.absoluteString ?? ""
         let mediaBlock = !safeImg.isEmpty
             ? "<div class=\"adsos-media\"><img src=\"\(AdsosStyleTokens.escapeHTML(safeImg))\" alt=\"\"/></div>"
@@ -44,6 +59,8 @@ public enum AdsosNativeAdHTMLBuilder {
         .adsos-title{font-size:15px;font-weight:700;line-height:1.3;color:var(--adsos-text);margin:0}
         .adsos-body{font-size:13px;line-height:1.4;color:var(--adsos-muted);margin:0}
         .adsos-cta{align-self:flex-start;margin-top:4px;padding:8px 16px;border-radius:999px;background:var(--adsos-cta-bg);color:var(--adsos-cta-text);font-size:13px;font-weight:600;text-decoration:none;border:0}
+        .adsos-promo{align-self:flex-start;padding:3px 10px;border-radius:999px;border:1px solid var(--adsos-accent);color:var(--adsos-accent);font-size:11px;font-weight:700}
+        .adsos-products{display:flex;flex-wrap:wrap;gap:6px}.adsos-p-item{padding:4px 8px;border-radius:8px;border:1px solid var(--adsos-border);font-size:11px;display:flex;gap:4px;align-items:center}.adsos-p-price{font-weight:700}.adsos-p-disc{color:var(--adsos-accent);font-weight:700}
         </style></head><body>
         <article class="adsos-card" data-format="native" data-style-schema="\(AdsosStyleTokens.escapeHTML(tokens.schemaVersion))">
           <div class="adsos-pill">\(adBadge) · ⓘ\(aiBadge)</div>
@@ -52,6 +69,8 @@ public enum AdsosNativeAdHTMLBuilder {
             <div class="adsos-sponsor">\(sponsor)</div>
             <h3 class="adsos-title">\(title)</h3>
             \(body.isEmpty ? "" : "<p class=\"adsos-body\">\(body)</p>")
+            \(promoHtml)
+            \(productsHtml)
             <span class="adsos-cta">\(cta)</span>
           </div>
         </article></body></html>
@@ -75,8 +94,11 @@ public final class AdsosNativeAdView: UIView {
     private let mediaImageView = UIImageView()
     private let titleLabel = UILabel()
     private let bodyLabel = UILabel()
+    private let promoLabel = UILabel()
+    private let productsStack = UIStackView()
     private let footerRow = UIStackView()
     private let ctaButton = UIButton(type: .system)
+    private var hiddenAfterClickUntil: Date?
 
     private let adPillView = UIView()
     private let adPillLabel = UILabel()
@@ -182,6 +204,17 @@ public final class AdsosNativeAdView: UIView {
         bodyLabel.numberOfLines = 3
         bodyLabel.lineBreakMode = .byTruncatingTail
         bodyLabel.setContentCompressionResistancePriority(.defaultHigh, for: .vertical)
+
+        promoLabel.font = UIFont.systemFont(ofSize: 11, weight: .bold)
+        promoLabel.layer.cornerRadius = 9
+        promoLabel.layer.borderWidth = 1
+        promoLabel.layer.masksToBounds = true
+        promoLabel.isHidden = true
+
+        productsStack.axis = .horizontal
+        productsStack.spacing = 6
+        productsStack.distribution = .fillEqually
+        productsStack.isHidden = true
 
         footerRow.axis = .horizontal
         footerRow.alignment = .center
@@ -386,6 +419,35 @@ public final class AdsosNativeAdView: UIView {
         bodyLabel.text = bodyText
         bodyLabel.isHidden = bodyText.isEmpty
 
+        let promoText = (decision.promoCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        promoLabel.isHidden = promoText.isEmpty
+        promoLabel.text = promoText.isEmpty ? nil : "  Code: \(promoText)  "
+        promoLabel.textColor = tokens.accentUIColor
+        promoLabel.layer.borderColor = tokens.accentUIColor.cgColor
+        promoLabel.backgroundColor = tokens.accentUIColor.withAlphaComponent(0.12)
+
+        for v in productsStack.arrangedSubviews {
+            productsStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        let prods = decision.products ?? []
+        productsStack.isHidden = prods.isEmpty
+        for item in prods.prefix(3) {
+            let chip = UILabel()
+            let pricePart = item.price.map { " · \($0)" } ?? ""
+            let discPart = item.discountText.map { " (\($0))" } ?? ""
+            chip.text = " \(item.title.isEmpty ? item.skuId : item.title)\(pricePart)\(discPart) "
+            chip.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+            chip.textColor = tokens.textUIColor
+            chip.backgroundColor = tokens.bgUIColor
+            chip.layer.cornerRadius = 6
+            chip.layer.borderWidth = 1
+            chip.layer.borderColor = tokens.borderUIColor.cgColor
+            chip.layer.masksToBounds = true
+            chip.numberOfLines = 1
+            productsStack.addArrangedSubview(chip)
+        }
+
         let ctaTitle = (decision.cta?.isEmpty == false) ? decision.cta! : tokens.ctaLabel
         var cfg = ctaButton.configuration ?? UIButton.Configuration.filled()
         cfg.baseBackgroundColor = tokens.ctaBgUIColor
@@ -396,7 +458,7 @@ public final class AdsosNativeAdView: UIView {
         )
         ctaButton.configuration = cfg
 
-        let showClose = comp?.one_click_close_required == true
+        let showClose = (comp?.one_click_close_required == true) || (decision.zoneControls?.closeable == true)
         closeButton.isHidden = !showClose
         pillTrailingToEdge?.isActive = !showClose
         pillTrailingToClose?.isActive = showClose
@@ -415,7 +477,8 @@ public final class AdsosNativeAdView: UIView {
 
         applyBlockOrder(tokens.layout.sanitizedBlockOrder())
 
-        if !rendered {
+        let needsPixelGate = (decision.zoneControls?.appNativeRequireViewport1px == true)
+        if !rendered && (!needsPixelGate || window != nil) {
             rendered = true
             renderedAt = Date()
             Task { [client] in
@@ -462,6 +525,8 @@ public final class AdsosNativeAdView: UIView {
             case "body", "text":
                 if added.insert("body").inserted { mainStack.addArrangedSubview(bodyLabel) }
             case "cta":
+                if !promoLabel.isHidden { mainStack.addArrangedSubview(promoLabel) }
+                if !productsStack.isHidden { mainStack.addArrangedSubview(productsStack) }
                 if added.insert("cta").inserted { mainStack.addArrangedSubview(footerRow) }
             default:
                 break
@@ -469,7 +534,11 @@ public final class AdsosNativeAdView: UIView {
         }
         if !added.contains("title") { mainStack.addArrangedSubview(titleLabel) }
         if !added.contains("body") { mainStack.addArrangedSubview(bodyLabel) }
-        if !added.contains("cta") { mainStack.addArrangedSubview(footerRow) }
+        if !added.contains("cta") {
+            if !promoLabel.isHidden { mainStack.addArrangedSubview(promoLabel) }
+            if !productsStack.isHidden { mainStack.addArrangedSubview(productsStack) }
+            mainStack.addArrangedSubview(footerRow)
+        }
         cardContainer.bringSubviewToFront(adPillView)
         if !closeButton.isHidden {
             cardContainer.bringSubviewToFront(closeButton)
@@ -504,7 +573,7 @@ public final class AdsosNativeAdView: UIView {
         if feedbackOverlay.isHidden { openFeedbackOverlay() } else { closeFeedbackOverlay() }
     }
 
-    @objc private func handleCtaTap() {
+    @objc public func handleCtaTap() {
         guard let decision = activeDecision else { return }
         let elapsedMs: Int64 = renderedAt.map { Int64(max(0, Date().timeIntervalSince($0) * 1000.0)) } ?? 0
         guard let clickPlan = client.resolveDualTrackClick(decision) else { return }
@@ -512,6 +581,10 @@ public final class AdsosNativeAdView: UIView {
             Task { [client] in
                 _ = try? await client.trackClick(decision, timeToClickMs: elapsedMs, visibleRatioBps: 10000, pageVisible: true)
             }
+        }
+        if let hideSec = decision.hideAfterClickSec, hideSec > 0 {
+            hiddenAfterClickUntil = Date().addingTimeInterval(TimeInterval(hideSec))
+            isHidden = true
         }
         onOpenURL?(clickPlan.url)
     }
@@ -564,6 +637,13 @@ public final class AdsosNativeAdView: UIView {
     }
 
     public var isFeedbackOverlayVisible: Bool { !feedbackOverlay.isHidden }
+    public var hasTrackedImpression: Bool { rendered }
+    public var isHiddenAfterClick: Bool {
+        guard isHidden, let until = hiddenAfterClickUntil else { return false }
+        return until > Date()
+    }
+    public var promoBadgeText: String? { promoLabel.isHidden ? nil : promoLabel.text?.trimmingCharacters(in: .whitespaces) }
+    public var renderedProductCount: Int { productsStack.arrangedSubviews.count }
     public var titleFrame: CGRect { convert(titleLabel.bounds, from: titleLabel) }
     public var bodyFrame: CGRect { convert(bodyLabel.bounds, from: bodyLabel) }
     public var ctaFrame: CGRect { convert(ctaButton.bounds, from: ctaButton) }

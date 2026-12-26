@@ -139,7 +139,9 @@
           locale: loc || locale,
           eventsOrigin: evOrigin || eventsOrigin,
           probeScriptUrl: pScript || probeScriptUrl,
-          presentation: pres || presentation
+          presentation: pres || presentation,
+          lazyLoadMarginPx: el.getAttribute && el.getAttribute('data-adsos-lazy-margin') ? parseInt(el.getAttribute('data-adsos-lazy-margin'), 10) || 0 : (cfg.lazyLoadMarginPx || 0),
+          maxAdsPerPage: el.getAttribute && el.getAttribute('data-adsos-max-ads-per-page') ? parseInt(el.getAttribute('data-adsos-max-ads-per-page'), 10) || 0 : (cfg.maxAdsPerPage || 0)
         });
       }
 
@@ -223,6 +225,8 @@
         if (t.eventsOrigin) initCfg.eventsOrigin = t.eventsOrigin;
         if (t.probeScriptUrl) initCfg.probeScriptUrl = t.probeScriptUrl;
         if (t.presentation) initCfg.presentation = t.presentation;
+        if (t.lazyLoadMarginPx > 0) initCfg.lazyLoadMarginPx = t.lazyLoadMarginPx;
+        if (t.maxAdsPerPage > 0) initCfg.maxAdsPerPage = t.maxAdsPerPage;
         if (cfg.sdkConfig && typeof cfg.sdkConfig === 'object') initCfg.sdkConfig = cfg.sdkConfig;
         promises.push(adsosApi.init(initCfg));
       });
@@ -282,7 +286,9 @@
       presentation: el.getAttribute('data-adsos-presentation') || el.getAttribute('data-presentation') || qp.presentation || '',
       cmp: el.getAttribute('data-cmp') || qp.cmp || 'auto',
       locale: el.getAttribute('data-locale') || qp.locale || 'auto',
-      container: el.getAttribute('data-container') || ''
+      container: el.getAttribute('data-container') || '',
+      lazyLoadMarginPx: parseInt(el.getAttribute('data-adsos-lazy-margin') || qp.lazy_margin || '0', 10) || 0,
+      maxAdsPerPage: parseInt(el.getAttribute('data-adsos-max-ads-per-page') || qp.max_ads_per_page || '0', 10) || 0
     });
   }
 

@@ -183,6 +183,26 @@ function startOfflineMockServer() {
                 required_blocks: ['title', 'cta']
               }
             },
+            zoneControls: {
+              themeMode: 'auto_host',
+              accentColor: '#2563EB',
+              borderRadiusPx: 12,
+              closeable: ctry === 'DE' || ctry === 'CN',
+              closeDelaySec: 0,
+              videoStartMuted: true,
+              responsiveScale: true,
+              appNativeRequireViewport1px: false
+            },
+            rewardPolicy: {
+              rewardItem: 'Gems',
+              rewardAmount: 500,
+              verifyMode: 's2s'
+            },
+            promoCode: 'SAVE20',
+            products: [
+              { skuId: 'sku_smoke_1', title: 'Pro Starter Kit', price: '$49', discountText: '-20%', landingUrl: 'https://advertiser.adsos.local/sku/1' }
+            ],
+            hideAfterClickSec: 30,
             compliance: {
               matched_packs: matched,
               matched_pack_versions: matched.map(() => '2'),
@@ -351,6 +371,14 @@ async function run() {
             const st = parsed.decision && parsed.decision.style;
             assert.ok(st, `${sdk.id}/${sc.name} missing decision.style`);
             assert.equal(st.schema_version, 'adsos.ad-style/v1', `${sdk.id}/${sc.name} style.schema_version`);
+          }
+          if (args.offline) {
+            assert.ok(parsed.decision && parsed.decision.zoneControls, `${sdk.id}/${sc.name} missing decision.zoneControls`);
+            assert.equal(parsed.decision.zoneControls.themeMode, 'auto_host', `${sdk.id}/${sc.name} zoneControls.themeMode`);
+            assert.ok(parsed.decision.rewardPolicy && parsed.decision.rewardPolicy.rewardAmount === 500, `${sdk.id}/${sc.name} missing decision.rewardPolicy`);
+            assert.equal(parsed.decision.promoCode, 'SAVE20', `${sdk.id}/${sc.name} promoCode`);
+            assert.ok(Array.isArray(parsed.decision.products) && parsed.decision.products.length === 1, `${sdk.id}/${sc.name} products`);
+            assert.equal(parsed.decision.hideAfterClickSec, 30, `${sdk.id}/${sc.name} hideAfterClickSec`);
           }
 
           const trk = parsed.decision.trackers || {};

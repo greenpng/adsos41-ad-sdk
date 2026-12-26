@@ -98,9 +98,10 @@ class AdsosInterstitialAd(
 
     fun bindDecision(decision: AdsosClient.Decision, styleOverride: AdsosStyleTokens? = null) {
         loadedDecision = decision
-        activeStyle = styleOverride ?: decision.style ?: AdsosStyleTokens.defaults(darkMode = true)
+        activeStyle = styleOverride ?: AdsosStyleTokens.resolve(decision, systemDark = true)
         impressionTracked = false
-        remainingSeconds = max(0, countdownSecondsOverride ?: activeStyle.countdownSeconds)
+        val zoneDelay = decision.zoneControls?.closeDelaySec?.coerceIn(0, 5)
+        remainingSeconds = max(0, countdownSecondsOverride ?: zoneDelay ?: activeStyle.countdownSeconds)
     }
 
     fun buildOverlayView(decision: AdsosClient.Decision = loadedDecision ?: throw IllegalStateException("No interstitial loaded")): FrameLayout {
@@ -252,6 +253,27 @@ class AdsosInterstitialAd(
                     },
                 )
             }
+            if (!decision.promoCode.isNullOrBlank()) {
+                addView(
+                    TextView(context).apply {
+                        tag = "adsos-interstitial-promo"
+                        text = "Code: ${decision.promoCode}"
+                        textSize = 12f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(style.accentColorInt())
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dpFloat(999f)
+                            setColor(0x1A2563EB)
+                            setStroke(dp(1f), style.accentColorInt())
+                        }
+                        setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
+                    },
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(12f)
+                    },
+                )
+            }
             addView(
                 TextView(context).apply {
                     tag = "adsos-interstitial-endcard-cta"
@@ -373,12 +395,15 @@ class AdsosInterstitialAd(
             styleOverride: AdsosStyleTokens? = null,
             locale: String = "en",
         ): String {
-            val style = styleOverride ?: decision.style ?: AdsosStyleTokens.defaults(darkMode = true)
+            val style = styleOverride ?: AdsosStyleTokens.resolve(decision, systemDark = true)
             val pack = AdsosClient.COMPLIANCE_I18N_LABELS[locale] ?: AdsosClient.COMPLIANCE_I18N_LABELS["en"]!!
             val adLabel = decision.compliance?.adLabelText?.takeIf { it.isNotBlank() } ?: (pack["adLabel"] ?: "Ad")
             val title = decision.title?.takeIf { it.isNotBlank() } ?: "Sponsored Offer"
             val body = decision.body?.takeIf { it.isNotBlank() } ?: ""
             val cta = decision.cta?.takeIf { it.isNotBlank() } ?: style.ctaLabel
+            val promoHtml = decision.promoCode?.takeIf { it.isNotBlank() }?.let {
+                "<div class=\"promo\" data-adsos-promo=\"1\">Code: ${AdsosStyleTokens.escapeHtml(it)}</div>"
+            } ?: ""
             val safeImg = decision.imageUrl?.takeIf { AdsosMraidBridge.isValidHttpsUrl(it) }
             val imgBlock = if (safeImg != null) {
                 "<img class=\"hero\" src=\"${AdsosStyleTokens.escapeHtml(safeImg)}\" alt=\"${AdsosStyleTokens.escapeHtml(title)}\"/>"
@@ -404,6 +429,7 @@ class AdsosInterstitialAd(
                 imgBlock +
                 "<div class=\"body-wrap\"><h2 class=\"title\">${AdsosStyleTokens.escapeHtml(title)}</h2>" +
                 "<p class=\"desc\">${AdsosStyleTokens.escapeHtml(body)}</p>" +
+                promoHtml +
                 "<span class=\"cta\">${AdsosStyleTokens.escapeHtml(cta)}</span></div></section></body></html>"
         }
     }

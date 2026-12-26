@@ -42,6 +42,7 @@ namespace Adsos.Sdk
         private Text _sponsorText;
         private Text _titleText;
         private Text _bodyText;
+        private Text _promoText;
         private Button _ctaButton;
         private Image _ctaImage;
         private Text _ctaLabel;
@@ -117,7 +118,11 @@ namespace Adsos.Sdk
             PositionRect(_titleText.rectTransform, new Vector2(18f, -258f), new Vector2(324f, 52f));
 
             _bodyText = AdsosUnityStyleBridge.CreateLabel(cardGo.transform, "Body", "Discover this curated offer.", 13, new Color(0.796f, 0.835f, 0.882f, 1f), TextAnchor.UpperLeft, FontStyle.Normal);
-            PositionRect(_bodyText.rectTransform, new Vector2(18f, -314f), new Vector2(324f, 74f));
+            PositionRect(_bodyText.rectTransform, new Vector2(18f, -314f), new Vector2(324f, 64f));
+
+            _promoText = AdsosUnityStyleBridge.CreateLabel(cardGo.transform, "PromoCode", "", 11, new Color(0.145f, 0.388f, 0.922f, 1f), TextAnchor.MiddleLeft, FontStyle.Bold);
+            PositionRect(_promoText.rectTransform, new Vector2(18f, -384f), new Vector2(324f, 22f));
+            _promoText.gameObject.SetActive(false);
 
             _ctaButton = AdsosUnityStyleBridge.CreatePillButton(
                 cardGo.transform, "CtaButton", "Learn more", new Color(0.145f, 0.388f, 0.922f, 1f),
@@ -206,6 +211,13 @@ namespace Adsos.Sdk
             {
                 _bodyText.text = !string.IsNullOrEmpty(decision.body) ? decision.body : "Tap below to explore this offer.";
                 _bodyText.color = AdsosUnityStyleBridge.ToUnityColor(tokens.MutedTextRgba);
+            }
+            if (_promoText != null)
+            {
+                var promo = (decision.promoCode ?? "").Trim();
+                _promoText.gameObject.SetActive(!string.IsNullOrEmpty(promo));
+                _promoText.text = string.IsNullOrEmpty(promo) ? "" : ("Code: " + promo);
+                _promoText.color = AdsosUnityStyleBridge.ToUnityColor(tokens.AccentRgba);
             }
             if (_ctaImage != null) _ctaImage.color = AdsosUnityStyleBridge.ToUnityColor(tokens.CtaBgRgba);
             if (_ctaLabel != null)

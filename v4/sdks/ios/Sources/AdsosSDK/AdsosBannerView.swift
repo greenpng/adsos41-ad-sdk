@@ -764,8 +764,14 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     private let feedbackConfirmationLabel = UILabel()
     private var pillTrailingToEdgeConstraint: NSLayoutConstraint?
     private var pillTrailingToCloseConstraint: NSLayoutConstraint?
+    private var hiddenAfterClickUntil: Date?
     public private(set) var activeStyleTokens: AdsosStyleTokens = AdsosStyleTokens.defaults()
     public var locale: String = "en"
+
+    public var isHiddenAfterClick: Bool {
+        guard isHidden, let until = hiddenAfterClickUntil else { return false }
+        return until > Date()
+    }
 
     public var onFilled: ((AdsosClient.Decision) -> Void)?
     public var onPassback: ((String) -> Void)?
@@ -1158,8 +1164,20 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         reportButton.isHidden = false
         reportButton.setTitle(pack["reportOrMute"] ?? "Report", for: .normal)
 
-        let showClose = comp?.one_click_close_required ?? false
+        let showClose = (comp?.one_click_close_required ?? false) || (decision.zoneControls?.closeable == true)
         closeButton.isHidden = !showClose
+        let closeDelay = (comp?.one_click_close_required == true) ? 0 : max(0, min(5, decision.zoneControls?.closeDelaySec ?? 0))
+        closeButton.isEnabled = (closeDelay == 0)
+        closeButton.alpha = (closeDelay == 0) ? 1.0 : 0.45
+        if showClose && closeDelay > 0 {
+            let expectedReq = decision.requestId
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(closeDelay) * 1_000_000_000)
+                guard let self, self.activeDecision?.requestId == expectedReq else { return }
+                self.closeButton.isEnabled = true
+                self.closeButton.alpha = 1.0
+            }
+        }
         pillTrailingToEdgeConstraint?.isActive = !showClose
         pillTrailingToCloseConstraint?.isActive = showClose
 
@@ -1239,7 +1257,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         onClose?()
     }
 
-    @objc private func handleCreativeTap() {
+    @objc public func handleCreativeTap() {
         guard !passbackActive, !mraidEnabledForActiveCreative, let decision = activeDecision else { return }
         let ratio = computeVisibleRatioBps()
         let elapsedMs: Int64 = renderedAt.map { Int64(max(0, Date().timeIntervalSince($0) * 1000.0)) } ?? 0
@@ -1249,6 +1267,11 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             Task { [client] in
                 _ = try? await client.trackClick(decision, timeToClickMs: elapsedMs, visibleRatioBps: ratio, pageVisible: fg)
             }
+        }
+        if let hideSec = decision.hideAfterClickSec, hideSec > 0 {
+            hiddenAfterClickUntil = Date().addingTimeInterval(TimeInterval(hideSec))
+            isHidden = true
+            cleanupBox.invalidateTimer()
         }
         onOpenURL?(clickPlan.url)
     }
@@ -1505,8 +1528,10 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         return max(0, min(10000, bps))
     }
 
-    private func requiresPixelGate(_ decision: AdsosClient.Decision) -> Bool {
-        return requireViewportPixelForImpression || decision.format?.lowercased() == "native_feed"
+    public func requiresPixelGate(_ decision: AdsosClient.Decision) -> Bool {
+        return requireViewportPixelForImpression
+            || decision.format?.lowercased() == "native_feed"
+            || (decision.zoneControls?.appNativeRequireViewport1px == true)
     }
 
     public func hasAtLeastOneVisiblePixel() -> Bool {

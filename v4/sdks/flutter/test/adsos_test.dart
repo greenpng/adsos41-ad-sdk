@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:adsos_sdk/adsos.dart';
+import 'package:adsos_sdk/adsos_widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -537,5 +537,103 @@ void main() {
     // Extra ticks must never duplicate reward callback.
     await tester.pump(const Duration(seconds: 3));
     expect(earned.length, 1);
+  });
+
+  testWidgets('Wave 2 zoneControls, rewardPolicy, promoCode, products, and hideAfterClickSec work across Flutter widgets', (WidgetTester tester) async {
+    final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:9'));
+    final decision = <String, dynamic>{
+      'requestId': 'flt_w2_1',
+      'campaignId': 'cmp_w2',
+      'creativeId': 'cre_w2',
+      'sponsor': 'Emerald Co',
+      'title': 'Custom Theme Deal',
+      'body': 'Harmonized with publisher green accent.',
+      'cta': 'Shop Now',
+      'landingUrl': 'https://advertiser.example/emerald',
+      'promoCode': 'SAVE20',
+      'hideAfterClickSec': 30,
+      'zoneControls': const <String, dynamic>{
+        'themeMode': 'custom',
+        'bgColor': '#0B1120',
+        'textColor': '#F8FAFC',
+        'accentColor': '#059669',
+        'borderRadiusPx': 16,
+        'fontFamily': 'Inter, sans-serif',
+        'closeable': true,
+        'closeDelaySec': 2,
+        'videoStartMuted': true,
+        'appNativeRequireViewport1px': true,
+      },
+      'rewardPolicy': const <String, dynamic>{
+        'rewardItem': 'Gems',
+        'rewardAmount': 500,
+        'verifyMode': 's2s',
+      },
+      'products': const <Map<String, dynamic>>[
+        <String, dynamic>{'skuId': 'sku_1', 'title': 'Pro Mic', 'price': '\$99', 'discountText': '-20%'},
+      ],
+      'trackers': const <String, String>{
+        'impression': 'http://127.0.0.1:9/v1/imp?rid=flt_w2_1&exp=1999999999&sig=s1',
+        'viewability': 'http://127.0.0.1:9/v1/view?rid=flt_w2_1&exp=1999999999&sig=s2',
+        'click': 'http://127.0.0.1:9/v1/click?rid=flt_w2_1&exp=1999999999&sig=s3',
+      },
+    };
+
+    final resolved = AdsosStyleTokens.resolveForDecision(decision);
+    expect(resolved.accentColor, '#059669');
+    expect(resolved.ctaBgColor, '#059669');
+    expect(resolved.cornerRadius, 16.0);
+    expect(resolved.countdownSeconds, 2);
+
+    // Native renders promoCode + products and hides on click via hideAfterClickSec.
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(
+          child: SizedBox(
+            width: 360,
+            child: AdsosNativeAd(
+              client: client,
+              siteId: 's1',
+              zoneId: 'z1',
+              consent: client.consent('NONE'),
+              initialDecision: decision,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('adsos_native_promo')), findsOneWidget);
+    expect(find.text('Code: SAVE20'), findsOneWidget);
+    expect(find.byKey(const Key('adsos_native_products')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('adsos_native_cta')));
+    await tester.pump();
+    expect(find.byKey(const Key('adsos_native_cta')), findsNothing);
+
+    // Rewarded honors videoStartMuted=true, rewardPolicy (+500 Gems), and promoCode.
+    final earned = <AdsosRewardItem>[];
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Stack(
+          children: [
+            AdsosRewardedAd(
+              client: client,
+              decision: decision,
+              durationSeconds: 1,
+              onUserEarnedReward: earned.add,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Audio muted'), findsOneWidget);
+    expect(find.text('Watch 1s for +500 Gems'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('+500 Gems Unlocked ✓'), findsOneWidget);
+    expect(find.byKey(const Key('adsos_rewarded_promo')), findsOneWidget);
+    expect(earned, const <AdsosRewardItem>[AdsosRewardItem(type: 'Gems', amount: 500)]);
   });
 }

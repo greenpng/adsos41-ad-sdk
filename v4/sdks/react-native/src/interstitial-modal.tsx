@@ -4,10 +4,12 @@ import {
   AdsosRnConfig,
   COMPLIANCE_I18N_LABELS,
   Decision,
+  recordCreativeClickHide,
   reportAdFeedback,
   resolveDualTrackClick,
   resolveSafeLanding,
   resolveStyleTokens,
+  resolveZoneControls,
   trackClick,
   trackImpression,
 } from './index';
@@ -41,13 +43,15 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
     onReportFeedback,
   } = props;
 
-  const initialSec = Math.max(0, Math.floor(decision?.countdownSec ?? countdownSec));
+  const zc = resolveZoneControls(decision);
+  const initialSec = Math.max(0, Math.floor(zc.closeDelaySec ?? decision?.countdownSec ?? countdownSec));
   const [remaining, setRemaining] = useState(initialSec);
   const [showFeedback, setShowFeedback] = useState(false);
 
   useEffect(() => {
     if (!visible || !decision) return;
-    const sec = Math.max(0, Math.floor(decision.countdownSec ?? countdownSec));
+    const zcNow = resolveZoneControls(decision);
+    const sec = Math.max(0, Math.floor(zcNow.closeDelaySec ?? decision.countdownSec ?? countdownSec));
     setRemaining(sec);
     setShowFeedback(false);
     if (config) {
@@ -68,12 +72,13 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
 
   if (!visible || !decision) return null;
 
-  const tokens = resolveStyleTokens(decision.style);
+  const tokens = resolveStyleTokens(decision.style, { zoneControls: zc });
   const i18n = COMPLIANCE_I18N_LABELS[locale] || COMPLIANCE_I18N_LABELS.en;
   const adBadgeText = decision.compliance?.ad_label_text || i18n.adLabel;
-  const sponsorName = decision.sponsorName || decision.brandName || i18n.adLabel;
+  const sponsorName = decision.sponsor || decision.sponsorName || decision.brandName || i18n.adLabel;
   const initials = sponsorName.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
   const ctaText = decision.cta || (locale.startsWith('zh') ? '立即了解' : 'Learn More');
+  const promoCode = String(decision.promoCode || decision.promo_code || '').trim().slice(0, 40);
   const canClose = remaining <= 0;
 
   const handleCtaPress = () => {
@@ -82,6 +87,9 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
       void trackClick(config, decision, { visibleRatioBps: 10000, pageVisible: true });
     }
     const target = clickPlan ? clickPlan.url : resolveSafeLanding(decision);
+    if (recordCreativeClickHide(decision)) {
+      onClose?.();
+    }
     if (!target) return;
     if (onOpenLanding) onOpenLanding(target);
     else void Linking.openURL(target);
@@ -231,6 +239,22 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
             <Text numberOfLines={3} style={{ color: tokens.mutedColor, fontSize: 13, lineHeight: 19 }}>
               {decision.body}
             </Text>
+          )}
+          {Boolean(promoCode) && (
+            <View
+              testID="adsos-promo-code-pill"
+              style={{
+                alignSelf: 'flex-start',
+                backgroundColor: '#fef3c7',
+                borderColor: '#d97706',
+                borderWidth: 1,
+                paddingHorizontal: 10,
+                paddingVertical: 4,
+                borderRadius: 999,
+              }}
+            >
+              <Text style={{ color: '#0f172a', fontSize: 11, fontWeight: '800' }}>{`Code: ${promoCode}`}</Text>
+            </View>
           )}
           <Pressable
             onPress={handleCtaPress}

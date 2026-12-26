@@ -83,13 +83,32 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
     widget.onFilled?.call(decision);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _decision == decision && !_rendered) {
-        _rendered = true;
-        _renderedAt = DateTime.now();
-        unawaited(
-          widget.client.trackImpressionWithAnchor(decision, rendered: true).then<void>((_) {}).catchError((Object _) {}),
-        );
+        final zc = AdsosZoneControls.parse(decision['zoneControls'] ?? decision['zone_controls']);
+        final require1px = zc?.appNativeRequireViewport1px == true;
+        if (!require1px || _hasVisibleViewportPixel()) {
+          _rendered = true;
+          _renderedAt = DateTime.now();
+          unawaited(
+            widget.client.trackImpressionWithAnchor(decision, rendered: true).then<void>((_) {}).catchError((Object _) {}),
+          );
+        }
       }
     });
+  }
+
+  bool _hasVisibleViewportPixel() {
+    if (!mounted) return false;
+    final renderObj = context.findRenderObject();
+    if (renderObj is! RenderBox || !renderObj.hasSize || !renderObj.attached) return false;
+    final size = renderObj.size;
+    if (size.width <= 0 || size.height <= 0) return false;
+    final topLeft = renderObj.localToGlobal(Offset.zero);
+    final viewport = MediaQuery.maybeSizeOf(context) ?? const Size(390, 844);
+    final ix0 = math.max(0.0, topLeft.dx);
+    final iy0 = math.max(0.0, topLeft.dy);
+    final ix1 = math.min(viewport.width, topLeft.dx + size.width);
+    final iy1 = math.min(viewport.height, topLeft.dy + size.height);
+    return ix1 > ix0 && iy1 > iy0;
   }
 
   Future<void> _load() async {
@@ -136,6 +155,9 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
         visibleRatioBps: 10000,
         pageVisible: widget.client.isForeground,
       ).catchError((Object _) => 0));
+    }
+    if (AdsosStyleTokens.extractHideAfterClickSec(decision) > 0) {
+      setState(() => _closed = true);
     }
     final target = (clickPlan?['url'] as Uri?) ?? widget.client.resolveSafeLanding(decision);
     if (target != null) {
@@ -258,11 +280,10 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
       return const SizedBox.shrink();
     }
     final decision = _decision!;
-    final rawStyle = decision['style'];
-    final tokens = AdsosStyleTokens.parse(
-      rawStyle is Map<String, dynamic> ? rawStyle : null,
-      systemDark: widget.darkMode,
-    );
+    final tokens = AdsosStyleTokens.resolveForDecision(decision, systemDark: widget.darkMode);
+    final zc = AdsosZoneControls.parse(decision['zoneControls'] ?? decision['zone_controls']);
+    final promoCode = AdsosStyleTokens.extractPromoCode(decision);
+    final products = AdsosProductItem.parseList(decision['products']);
     final comp = decision['compliance'] as Map<String, dynamic>?;
     final i18n = AdsosClient.complianceI18nLabels[widget.locale] ?? AdsosClient.complianceI18nLabels['en']!;
     final rawAdLabel = (comp?['ad_label_text'] as String? ?? '').trim();
@@ -273,7 +294,7 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
         comp['why_this_ad_required'] == true &&
         ((comp['why_this_ad_url'] as String? ?? '').isNotEmpty);
     final showDns = comp != null && comp['do_not_sell_link'] == true;
-    final showClose = comp != null && comp['one_click_close_required'] == true;
+    final showClose = (comp != null && comp['one_click_close_required'] == true) || (zc?.closeable == true);
 
     final imageUrl = (decision['imageUrl'] as String? ?? '').trim();
     final sponsor = ((decision['sponsor'] as String?) ?? '').trim().isNotEmpty
@@ -331,6 +352,57 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
                 fontSize: 13,
                 height: 1.38,
               ),
+            ),
+          ],
+          if (promoCode.isNotEmpty) ...[
+            SizedBox(height: tokens.layout.gap * 0.75),
+            Container(
+              key: const Key('adsos_native_promo'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              decoration: BoxDecoration(
+                color: Color((tokens.accentColorArgb & 0x00FFFFFF) | 0x1E000000),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: Color(tokens.accentColorArgb), width: 1),
+              ),
+              child: Text(
+                'Code: $promoCode',
+                style: TextStyle(
+                  color: Color(tokens.accentColorArgb),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+          if (products.isNotEmpty) ...[
+            SizedBox(height: tokens.layout.gap * 0.75),
+            Wrap(
+              key: const Key('adsos_native_products'),
+              spacing: 6,
+              runSpacing: 6,
+              children: products.take(3).map((AdsosProductItem item) {
+                final titlePart = item.title.isNotEmpty ? item.title : item.skuId;
+                final pricePart = item.price != null ? ' · ${item.price}' : '';
+                final discPart = item.discountText != null ? ' (${item.discountText})' : '';
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Color(tokens.bgColorArgb),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Color(tokens.borderColorArgb), width: 1),
+                  ),
+                  child: Text(
+                    '$titlePart$pricePart$discPart',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Color(tokens.textColorArgb),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                );
+              }).toList(),
             ),
           ],
           SizedBox(height: tokens.layout.gap),

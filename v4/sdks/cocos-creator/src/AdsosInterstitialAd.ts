@@ -4,9 +4,12 @@ import {
   buildCircularProgressRingSvg,
   COMPLIANCE_I18N_LABELS,
   escapeHtml,
+  isCreativeHidden,
+  recordCreativeClickHide,
   resolveDualTrackClick,
   resolveSafeLanding,
   resolveStyleTokens,
+  resolveZoneControls,
 } from './AdsosClient.ts';
 
 export interface InterstitialAdCallbacks {
@@ -55,12 +58,13 @@ export class AdsosInterstitialAd {
       : { ...inputOrSiteId, presentation: inputOrSiteId.presentation || 'interstitial' };
 
     const res = await this.client.requestAd(input);
-    if (res.passback || !res.filled || !res.decision) {
+    if (res.passback || !res.filled || !res.decision || isCreativeHidden(res.decision)) {
       this.decision = null;
       return null;
     }
     this.decision = res.decision;
-    const sec = res.decision.countdownSec ?? this.callbacks.countdownSec ?? 5;
+    const zc = resolveZoneControls(res.decision);
+    const sec = zc.closeDelaySec ?? res.decision.countdownSec ?? this.callbacks.countdownSec ?? 5;
     this.countdownMs = Math.max(0, sec * 1000);
     return this.decision;
   }
@@ -111,6 +115,10 @@ export class AdsosInterstitialAd {
       });
     }
     const safeUrl = clickPlan ? clickPlan.url : resolveSafeLanding(this.decision);
+    if (recordCreativeClickHide(this.decision)) {
+      this.elapsedMs = this.countdownMs;
+      await this.close();
+    }
     if (safeUrl) {
       const ccObj = (globalThis as any).cc;
       if (ccObj?.sys?.openURL) ccObj.sys.openURL(safeUrl);
@@ -152,13 +160,22 @@ export class AdsosInterstitialAd {
     const d = this.decision;
     const loc = this.callbacks.locale || 'en';
     const labels = COMPLIANCE_I18N_LABELS[loc] || COMPLIANCE_I18N_LABELS.en;
-    const tokens = resolveStyleTokens(d.style, { theme: d.style?.tokens?.theme === 'light' ? 'light' : 'dark' });
+    const zc = resolveZoneControls(d);
+    const tokens = resolveStyleTokens(d.style, {
+      theme: d.style?.tokens?.theme === 'light' ? 'light' : 'dark',
+      zoneControls: zc,
+    });
     const adLabel = escapeHtml(d.compliance?.ad_label_text || labels.adLabel);
-    const sponsor = escapeHtml(d.sponsorName || d.brandName || labels.adLabel);
-    const initials = escapeHtml((d.sponsorName || d.brandName || 'AD').replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD');
+    const sponsorRaw = d.sponsor || d.sponsorName || d.brandName || labels.adLabel;
+    const sponsor = escapeHtml(sponsorRaw);
+    const initials = escapeHtml(sponsorRaw.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD');
     const title = escapeHtml(d.title || sponsor);
     const body = escapeHtml(d.body || '');
     const cta = escapeHtml(d.cta || (loc.startsWith('zh') ? '立即体验' : 'Play Now'));
+    const promoCode = String(d.promoCode || d.promo_code || '').trim().slice(0, 40);
+    const promoHtml = promoCode
+      ? `<div data-adsos-promo-code="${escapeHtml(promoCode)}" style="display:inline-flex;align-self:flex-start;padding:4px 10px;border-radius:999px;background:#fef3c7;color:#0f172a;border:1px dashed #d97706;font-size:11px;font-weight:800">Code: ${escapeHtml(promoCode)}</div>`
+      : '';
     const remSec = this.getRemainingSec();
     const totalSec = Math.max(1, Math.round(this.countdownMs / 1000));
     const canClose = this.isCloseEnabled();
@@ -185,6 +202,7 @@ export class AdsosInterstitialAd {
               `<div style="min-width:0;flex:1"><div style="font-size:17px;font-weight:800;line-height:1.3;color:${escapeHtml(tokens.textColor)}">${title}</div><div style="font-size:12px;color:${escapeHtml(tokens.mutedColor)};margin-top:2px">${sponsor}</div></div>` +
             '</div>' +
             (body ? `<p style="margin:0;font-size:13px;line-height:1.45;color:${escapeHtml(tokens.mutedColor)}">${body}</p>` : '') +
+            promoHtml +
             `<button type="button" data-adsos-interstitial-cta="1" style="width:100%;border:0;border-radius:999px;padding:12px 18px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};font-size:14px;font-weight:800;cursor:pointer;margin-top:4px">${cta}</button>` +
           '</div>' +
         '</div>' +

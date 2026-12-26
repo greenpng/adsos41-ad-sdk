@@ -87,11 +87,7 @@ class _AdsosInterstitialAdState extends State<AdsosInterstitialAd> {
   @override
   void initState() {
     super.initState();
-    final rawStyle = widget.decision['style'];
-    final tokens = AdsosStyleTokens.parse(
-      rawStyle is Map<String, dynamic> ? rawStyle : null,
-      systemDark: widget.darkMode,
-    );
+    final tokens = AdsosStyleTokens.resolveForDecision(widget.decision, systemDark: widget.darkMode);
     _totalCountdown = math.max(0, widget.countdownSeconds ?? tokens.countdownSeconds);
     _remainingCountdown = _totalCountdown;
     _shownAt = DateTime.now();
@@ -158,11 +154,8 @@ class _AdsosInterstitialAdState extends State<AdsosInterstitialAd> {
   @override
   Widget build(BuildContext context) {
     if (_dismissed) return const SizedBox.shrink();
-    final rawStyle = widget.decision['style'];
-    final tokens = AdsosStyleTokens.parse(
-      rawStyle is Map<String, dynamic> ? rawStyle : null,
-      systemDark: widget.darkMode,
-    );
+    final tokens = AdsosStyleTokens.resolveForDecision(widget.decision, systemDark: widget.darkMode);
+    final promoCode = AdsosStyleTokens.extractPromoCode(widget.decision);
     final comp = widget.decision['compliance'] as Map<String, dynamic>?;
     final i18n = AdsosClient.complianceI18nLabels[widget.locale] ?? AdsosClient.complianceI18nLabels['en']!;
     final rawAdLabel = (comp?['ad_label_text'] as String? ?? '').trim();
@@ -276,6 +269,29 @@ class _AdsosInterstitialAdState extends State<AdsosInterstitialAd> {
                                   height: 1.4,
                                 ),
                               ),
+                              if (promoCode.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Container(
+                                    key: const Key('adsos_interstitial_promo'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: Color((tokens.accentColorArgb & 0x00FFFFFF) | 0x1E000000),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(color: Color(tokens.accentColorArgb), width: 1),
+                                    ),
+                                    child: Text(
+                                      'Code: $promoCode',
+                                      style: TextStyle(
+                                        color: Color(tokens.accentColorArgb),
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 16),
                               GestureDetector(
                                 key: const Key('adsos_interstitial_cta'),

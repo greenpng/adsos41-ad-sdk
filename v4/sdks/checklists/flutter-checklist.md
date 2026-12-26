@@ -31,6 +31,6 @@
 - [ ] Enforce strict TLS certificate validation (`HttpClient` without `badCertificateCallback` bypass).
 
 ## 6. Commercial Visual UI & `adsos.ad-style/v1` Formats
-- [ ] All widgets (`AdsosBanner`, `AdsosNativeAd`, `AdsosInterstitialAd`, `AdsosRewardedAd`) build purely on `package:flutter/widgets.dart` (zero Material dependency) while `lib/adsos.dart` remains pure-Dart runnable via conditional export.
+- [ ] All widgets (`AdsosBanner`, `AdsosNativeAd`, `AdsosInterstitialAd`, `AdsosRewardedAd`) build purely on `package:flutter/widgets.dart` (zero Material dependency) via `lib/adsos_widgets.dart`, while `lib/adsos.dart` remains pure-Dart runnable for VM/server/live-wire clients.
 - [ ] Banner overlays a `0px`-inflation translucent corner AdChoices pill (`Ad · ⓘ`), in-frame frosted feedback overlay, and `>=44×44` close target.
 - [ ] Parse `decision['style']` (`adsos.ad-style/v1` L1/L2 tokens) via `AdsosStyleTokens` with responsive `LayoutBuilder` narrow/wide native cards, `CustomPaint` countdown ring, and single-fire `onUserEarnedReward`.

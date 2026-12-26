@@ -411,6 +411,33 @@ function startOfflineDisplayFixture() {
             kind: 'html',
             html: `<a id="creative-cta" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="display:block;width:300px;height:250px;background:#0f172a"><img src="${base}/assets/ad.png" width="300" height="250" alt="Ad"/></a>`,
             imageUrl: `${base}/assets/ad.png`,
+            image2xUrl: `${base}/assets/ad.png`,
+            iconUrl: `${base}/assets/ad.png`,
+            sponsor: 'Aurora Audio',
+            adomain: ['advertiser.example.test'],
+            durationSec: 15,
+            skipOffsetSec: 5,
+            promoCode: 'SAVE20',
+            hideAfterClickSec: 120,
+            rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500, verifyMode: 'client_timer' },
+            zoneControls: {
+              themeMode: 'auto_host',
+              borderRadiusPx: 12,
+              closeDelaySec: 0,
+              videoStartMuted: true,
+              responsiveScale: true,
+            },
+            products: [
+              {
+                skuId: 'SKU-AUR-1',
+                title: 'Aurora ANC Pro',
+                imageUrl: `${base}/assets/ad.png`,
+                price: '$199.00',
+                originalPrice: '$249.00',
+                discountText: '-20%',
+                landingUrl: landing,
+              },
+            ],
             sandbox: true,
             landingUrl: 'https://advertiser.example.test/landing',
             resolvedLandingUrl: landing,
@@ -710,8 +737,10 @@ async function runUniAppRealSdk(proxyOrigin, nativeFetch, args, record) {
       const rel = await uni.releaseOnNoRender(cfg, resRel.decision, 'uni_cleanup');
       assert.equal(rel.status, 200);
     }
-    const uniToks = uni.resolveStyleTokens(res.decision.style || {});
-    assert.ok(uniToks && typeof uniToks.ctaBg === 'string', 'uni-app resolveStyleTokens failed');
+    const uniToks = uni.resolveStyleTokens(res.decision.style || {}, res.decision.zoneControls || null);
+    const uniZc = uni.resolveZoneControls(res.decision.zoneControls || {});
+    const uniRew = uni.resolveRewardDisplay(res.decision);
+    assert.ok(uniToks && typeof uniToks.ctaBg === 'string' && uniZc && uniRew, 'uni-app Wave 2 resolvers failed');
     record('uni_app_sdk', true, { filled: true, imp: imp.status, view: [v1.status, v2.status], click: clk.status, cmp: cmp.status });
   } catch (err) {
     record('uni_app_sdk', false, { error: String(err.message || err) });
@@ -757,9 +786,11 @@ async function runReactNativeRealSdk(proxyOrigin, nativeFetch, args, record) {
     assert.equal(res2.filled, true);
     const rel = await rn.releaseOnNoRender(cfg, res2.decision, 'rn_no_render');
     assert.equal(rel, 200);
-    const rnToks = rn.resolveStyleTokens(res.decision.style || {});
+    const rnToks = rn.resolveStyleTokens(res.decision.style || {}, res.decision.zoneControls || null);
     const rnLayout = rn.resolveStyleLayout(res.decision.style || {});
-    assert.ok(rnToks && typeof rnToks.ctaBg === 'string' && rnLayout, 'react-native L1/L2 style token resolver failed');
+    const rnZc = rn.resolveZoneControls(res.decision.zoneControls || {});
+    const rnRew = rn.resolveRewardDisplay(res.decision);
+    assert.ok(rnToks && typeof rnToks.ctaBg === 'string' && rnLayout && rnZc && rnRew, 'react-native Wave 2 resolvers failed');
     record('react_native_sdk', true, { filled: true, imp, view: [v1, v2], click: clk, cmp: cmp.status, release: rel });
   } catch (err) {
     record('react_native_sdk', false, { error: String(err.message || err) });
@@ -833,6 +864,7 @@ async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record) {
       await adapter.releaseOnNoRender(interProof.rid, interProof.exp, interProof.sig, 'cocos_inter_cleanup');
     }
     assert.match(cocosCreator.buildCircularProgressRingSvg(5, 3, '#f59e0b'), /<svg[\s\S]*<circle/);
+    assert.ok(cocosCreator.resolveZoneControls(res.decision.zoneControls || {}) && cocosCreator.resolveRewardDisplay(res.decision));
 
     record('cocos_and_cocos_creator_sdks', true, {
       creator_filled: true,

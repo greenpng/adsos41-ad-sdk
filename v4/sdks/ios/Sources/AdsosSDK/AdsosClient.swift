@@ -311,6 +311,220 @@ public final class AdsosClient {
         }
     }
 
+    /// Publisher-configured zone UI harmony & runtime controls synced from Publisher Console.
+    public struct ZoneControls: Codable, Equatable {
+        public let themeMode: String?
+        public let bgColor: String?
+        public let textColor: String?
+        public let accentColor: String?
+        public let borderRadiusPx: Int?
+        public let fontFamily: String?
+        public let autoRefreshSec: Int?
+        public let lazyLoadMarginPx: Int?
+        public let maxAdsPerPage: Int?
+        public let closeable: Bool?
+        public let closeDelaySec: Int?
+        public let videoStartMuted: Bool?
+        public let responsiveScale: Bool?
+        public let appNativeRequireViewport1px: Bool?
+        public let vastExternalCpmTrigger: String?
+        public let gamAdUnit: String?
+
+        public init(
+            themeMode: String? = nil,
+            bgColor: String? = nil,
+            textColor: String? = nil,
+            accentColor: String? = nil,
+            borderRadiusPx: Int? = nil,
+            fontFamily: String? = nil,
+            autoRefreshSec: Int? = nil,
+            lazyLoadMarginPx: Int? = nil,
+            maxAdsPerPage: Int? = nil,
+            closeable: Bool? = nil,
+            closeDelaySec: Int? = nil,
+            videoStartMuted: Bool? = nil,
+            responsiveScale: Bool? = nil,
+            appNativeRequireViewport1px: Bool? = nil,
+            vastExternalCpmTrigger: String? = nil,
+            gamAdUnit: String? = nil
+        ) {
+            self.themeMode = themeMode
+            self.bgColor = bgColor
+            self.textColor = textColor
+            self.accentColor = accentColor
+            self.borderRadiusPx = borderRadiusPx
+            self.fontFamily = fontFamily
+            self.autoRefreshSec = autoRefreshSec
+            self.lazyLoadMarginPx = lazyLoadMarginPx
+            self.maxAdsPerPage = maxAdsPerPage
+            self.closeable = closeable
+            self.closeDelaySec = closeDelaySec
+            self.videoStartMuted = videoStartMuted
+            self.responsiveScale = responsiveScale
+            self.appNativeRequireViewport1px = appNativeRequireViewport1px
+            self.vastExternalCpmTrigger = vastExternalCpmTrigger
+            self.gamAdUnit = gamAdUnit
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case themeMode, theme_mode
+            case bgColor, bg_color
+            case textColor, text_color
+            case accentColor, accent_color
+            case borderRadiusPx, border_radius_px
+            case fontFamily, font_family
+            case autoRefreshSec, auto_refresh_sec
+            case lazyLoadMarginPx, lazy_load_margin_px
+            case maxAdsPerPage, max_ads_per_page
+            case closeable
+            case closeDelaySec, close_delay_sec
+            case videoStartMuted, video_start_muted
+            case responsiveScale, responsive_scale
+            case appNativeRequireViewport1px, app_native_require_viewport_1px_before_imp, app_native_require_viewport_1px
+            case vastExternalCpmTrigger, vast_external_cpm_trigger
+            case gamAdUnit, gam_ad_unit
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            themeMode = try c.decodeIfPresent(String.self, forKey: .themeMode) ?? c.decodeIfPresent(String.self, forKey: .theme_mode)
+            bgColor = try c.decodeIfPresent(String.self, forKey: .bgColor) ?? c.decodeIfPresent(String.self, forKey: .bg_color)
+            textColor = try c.decodeIfPresent(String.self, forKey: .textColor) ?? c.decodeIfPresent(String.self, forKey: .text_color)
+            accentColor = try c.decodeIfPresent(String.self, forKey: .accentColor) ?? c.decodeIfPresent(String.self, forKey: .accent_color)
+            borderRadiusPx = try c.decodeIfPresent(Int.self, forKey: .borderRadiusPx) ?? c.decodeIfPresent(Int.self, forKey: .border_radius_px)
+            fontFamily = try c.decodeIfPresent(String.self, forKey: .fontFamily) ?? c.decodeIfPresent(String.self, forKey: .font_family)
+            autoRefreshSec = try c.decodeIfPresent(Int.self, forKey: .autoRefreshSec) ?? c.decodeIfPresent(Int.self, forKey: .auto_refresh_sec)
+            lazyLoadMarginPx = try c.decodeIfPresent(Int.self, forKey: .lazyLoadMarginPx) ?? c.decodeIfPresent(Int.self, forKey: .lazy_load_margin_px)
+            maxAdsPerPage = try c.decodeIfPresent(Int.self, forKey: .maxAdsPerPage) ?? c.decodeIfPresent(Int.self, forKey: .max_ads_per_page)
+            closeable = try c.decodeIfPresent(Bool.self, forKey: .closeable)
+            closeDelaySec = try c.decodeIfPresent(Int.self, forKey: .closeDelaySec) ?? c.decodeIfPresent(Int.self, forKey: .close_delay_sec)
+            videoStartMuted = try c.decodeIfPresent(Bool.self, forKey: .videoStartMuted) ?? c.decodeIfPresent(Bool.self, forKey: .video_start_muted)
+            responsiveScale = try c.decodeIfPresent(Bool.self, forKey: .responsiveScale) ?? c.decodeIfPresent(Bool.self, forKey: .responsive_scale)
+            appNativeRequireViewport1px = try c.decodeIfPresent(Bool.self, forKey: .appNativeRequireViewport1px)
+                ?? c.decodeIfPresent(Bool.self, forKey: .app_native_require_viewport_1px_before_imp)
+                ?? c.decodeIfPresent(Bool.self, forKey: .app_native_require_viewport_1px)
+            vastExternalCpmTrigger = try c.decodeIfPresent(String.self, forKey: .vastExternalCpmTrigger) ?? c.decodeIfPresent(String.self, forKey: .vast_external_cpm_trigger)
+            gamAdUnit = try c.decodeIfPresent(String.self, forKey: .gamAdUnit) ?? c.decodeIfPresent(String.self, forKey: .gam_ad_unit)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(themeMode, forKey: .themeMode)
+            try c.encodeIfPresent(bgColor, forKey: .bgColor)
+            try c.encodeIfPresent(textColor, forKey: .textColor)
+            try c.encodeIfPresent(accentColor, forKey: .accentColor)
+            try c.encodeIfPresent(borderRadiusPx, forKey: .borderRadiusPx)
+            try c.encodeIfPresent(fontFamily, forKey: .fontFamily)
+            try c.encodeIfPresent(autoRefreshSec, forKey: .autoRefreshSec)
+            try c.encodeIfPresent(lazyLoadMarginPx, forKey: .lazyLoadMarginPx)
+            try c.encodeIfPresent(maxAdsPerPage, forKey: .maxAdsPerPage)
+            try c.encodeIfPresent(closeable, forKey: .closeable)
+            try c.encodeIfPresent(closeDelaySec, forKey: .closeDelaySec)
+            try c.encodeIfPresent(videoStartMuted, forKey: .videoStartMuted)
+            try c.encodeIfPresent(responsiveScale, forKey: .responsiveScale)
+            try c.encodeIfPresent(appNativeRequireViewport1px, forKey: .appNativeRequireViewport1px)
+            try c.encodeIfPresent(vastExternalCpmTrigger, forKey: .vastExternalCpmTrigger)
+            try c.encodeIfPresent(gamAdUnit, forKey: .gamAdUnit)
+        }
+    }
+
+    /// Advertiser rewarded policy metadata emitted on rewarded decisions.
+    public struct RewardPolicy: Codable, Equatable {
+        public let rewardItem: String
+        public let rewardAmount: Int
+        public let verifyMode: String?
+
+        public init(rewardItem: String = "Reward", rewardAmount: Int = 1, verifyMode: String? = nil) {
+            self.rewardItem = rewardItem
+            self.rewardAmount = rewardAmount
+            self.verifyMode = verifyMode
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case rewardItem, reward_item
+            case rewardAmount, reward_amount
+            case verifyMode, verify_mode
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let item = (try c.decodeIfPresent(String.self, forKey: .rewardItem) ?? c.decodeIfPresent(String.self, forKey: .reward_item) ?? "Reward")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let amount = try c.decodeIfPresent(Int.self, forKey: .rewardAmount) ?? c.decodeIfPresent(Int.self, forKey: .reward_amount) ?? 1
+            self.rewardItem = item.isEmpty ? "Reward" : item
+            self.rewardAmount = amount > 0 ? amount : 1
+            self.verifyMode = try c.decodeIfPresent(String.self, forKey: .verifyMode) ?? c.decodeIfPresent(String.self, forKey: .verify_mode)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(rewardItem, forKey: .rewardItem)
+            try c.encode(rewardAmount, forKey: .rewardAmount)
+            try c.encodeIfPresent(verifyMode, forKey: .verifyMode)
+        }
+    }
+
+    /// Advertiser DPA SKU product item.
+    public struct ProductItem: Codable, Equatable {
+        public let skuId: String
+        public let title: String
+        public let imageUrl: String?
+        public let price: String?
+        public let originalPrice: String?
+        public let discountText: String?
+        public let landingUrl: String?
+
+        public init(
+            skuId: String = "",
+            title: String = "",
+            imageUrl: String? = nil,
+            price: String? = nil,
+            originalPrice: String? = nil,
+            discountText: String? = nil,
+            landingUrl: String? = nil
+        ) {
+            self.skuId = skuId
+            self.title = title
+            self.imageUrl = imageUrl
+            self.price = price
+            self.originalPrice = originalPrice
+            self.discountText = discountText
+            self.landingUrl = landingUrl
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case skuId, sku_id
+            case title
+            case imageUrl, image_url
+            case price
+            case originalPrice, original_price
+            case discountText, discount_text
+            case landingUrl, landing_url
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.skuId = try c.decodeIfPresent(String.self, forKey: .skuId) ?? c.decodeIfPresent(String.self, forKey: .sku_id) ?? ""
+            self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+            self.imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl) ?? c.decodeIfPresent(String.self, forKey: .image_url)
+            self.price = try c.decodeIfPresent(String.self, forKey: .price)
+            self.originalPrice = try c.decodeIfPresent(String.self, forKey: .originalPrice) ?? c.decodeIfPresent(String.self, forKey: .original_price)
+            self.discountText = try c.decodeIfPresent(String.self, forKey: .discountText) ?? c.decodeIfPresent(String.self, forKey: .discount_text)
+            self.landingUrl = try c.decodeIfPresent(String.self, forKey: .landingUrl) ?? c.decodeIfPresent(String.self, forKey: .landing_url)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(skuId, forKey: .skuId)
+            try c.encode(title, forKey: .title)
+            try c.encodeIfPresent(imageUrl, forKey: .imageUrl)
+            try c.encodeIfPresent(price, forKey: .price)
+            try c.encodeIfPresent(originalPrice, forKey: .originalPrice)
+            try c.encodeIfPresent(discountText, forKey: .discountText)
+            try c.encodeIfPresent(landingUrl, forKey: .landingUrl)
+        }
+    }
+
     public struct Decision: Codable {
         public let requestId: String?
         public let auctionId: String?
@@ -339,6 +553,11 @@ public final class AdsosClient {
         public let sponsor: String?
         public let iconUrl: String?
         public let style: StyleDescriptor?
+        public let zoneControls: ZoneControls?
+        public let rewardPolicy: RewardPolicy?
+        public let promoCode: String?
+        public let products: [ProductItem]?
+        public let hideAfterClickSec: Int?
 
         public struct Trackers: Codable {
             public let impression: String
@@ -362,7 +581,10 @@ public final class AdsosClient {
                     clickNavigationMode: String? = nil, viewAnchorToken: String? = nil,
                     compliance: ComplianceDecision? = nil, title: String? = nil,
                     body: String? = nil, cta: String? = nil, sponsor: String? = nil,
-                    iconUrl: String? = nil, style: StyleDescriptor? = nil) {
+                    iconUrl: String? = nil, style: StyleDescriptor? = nil,
+                    zoneControls: ZoneControls? = nil, rewardPolicy: RewardPolicy? = nil,
+                    promoCode: String? = nil, products: [ProductItem]? = nil,
+                    hideAfterClickSec: Int? = nil) {
             self.requestId = requestId
             self.auctionId = auctionId
             self.campaignId = campaignId
@@ -390,6 +612,11 @@ public final class AdsosClient {
             self.sponsor = sponsor
             self.iconUrl = iconUrl
             self.style = style
+            self.zoneControls = zoneControls
+            self.rewardPolicy = rewardPolicy
+            self.promoCode = promoCode
+            self.products = products
+            self.hideAfterClickSec = hideAfterClickSec
         }
     }
 

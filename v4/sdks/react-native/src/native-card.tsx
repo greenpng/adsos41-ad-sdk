@@ -5,6 +5,8 @@ import {
   AdsosRnConfig,
   COMPLIANCE_I18N_LABELS,
   Decision,
+  isCreativeHidden,
+  recordCreativeClickHide,
   releaseOnNoRender,
   reportAdFeedback,
   requestAd,
@@ -12,6 +14,7 @@ import {
   resolveSafeLanding,
   resolveStyleLayout,
   resolveStyleTokens,
+  resolveZoneControls,
   trackClick,
   trackImpression,
 } from './index';
@@ -75,17 +78,19 @@ export function AdsosNativeCard(props: AdsosNativeCardProps) {
     };
   }, [externalDecision, config, input?.siteId, input?.zoneId]);
 
-  if (closed || !decision) {
+  if (closed || !decision || isCreativeHidden(decision)) {
     return null;
   }
 
-  const tokens = resolveStyleTokens(decision.style);
+  const zc = resolveZoneControls(decision);
+  const tokens = resolveStyleTokens(decision.style, { zoneControls: zc });
   const layout = resolveStyleLayout(decision.style);
   const i18n = COMPLIANCE_I18N_LABELS[locale] || COMPLIANCE_I18N_LABELS.en;
   const adBadgeText = decision.compliance?.ad_label_text || i18n.adLabel;
-  const sponsorName = decision.sponsorName || decision.brandName || i18n.adLabel;
+  const sponsorName = decision.sponsor || decision.sponsorName || decision.brandName || i18n.adLabel;
   const initials = sponsorName.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
   const ctaText = decision.cta || (locale.startsWith('zh') ? '立即了解' : 'Learn More');
+  const promoCode = String(decision.promoCode || decision.promo_code || '').trim().slice(0, 40);
 
   const emitImpression = () => {
     if (renderedRef.current) return;
@@ -110,6 +115,9 @@ export function AdsosNativeCard(props: AdsosNativeCardProps) {
       });
     }
     const target = clickPlan ? clickPlan.url : resolveSafeLanding(decision);
+    if (recordCreativeClickHide(decision)) {
+      setClosed(true);
+    }
     if (!target) return;
     if (onOpenLanding) onOpenLanding(target);
     else void Linking.openURL(target);
@@ -264,7 +272,25 @@ export function AdsosNativeCard(props: AdsosNativeCardProps) {
             borderTopColor: tokens.borderColor,
           }}
         >
-          <Text style={{ color: tokens.mutedColor, fontSize: 11, fontWeight: '600' }}>{adBadgeText}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+            {promoCode ? (
+              <View
+                testID="adsos-promo-code-pill"
+                style={{
+                  backgroundColor: '#fef3c7',
+                  borderColor: '#d97706',
+                  borderWidth: 1,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: 999,
+                }}
+              >
+                <Text style={{ color: '#0f172a', fontSize: 11, fontWeight: '800' }}>{`Code: ${promoCode}`}</Text>
+              </View>
+            ) : (
+              <Text style={{ color: tokens.mutedColor, fontSize: 11, fontWeight: '600' }}>{adBadgeText}</Text>
+            )}
+          </View>
           <Pressable
             onPress={handlePress}
             testID="adsos-native-cta"

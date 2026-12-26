@@ -271,3 +271,74 @@ test('WeChat Mini-Program commercial UI: in-frame corner pill, 4 presentations, 
   assert.ok(events.some((e) => e.name === 'reward' && e.detail.rewardUnlocked === true));
   inst.cleanupObservers();
 });
+
+
+test('WeChat Mini-Program Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promoCode, appNativeRequireViewport1px, and hideAfterClickSec', () => {
+  wxSdk.clearHiddenCreatives();
+  const zc = wxSdk.resolveZoneControls({
+    zoneControls: {
+      themeMode: 'custom',
+      bgColor: '#ecfdf5',
+      textColor: '#064e3b',
+      accentColor: '#059669',
+      borderRadiusPx: 18,
+      closeDelaySec: 3,
+      videoStartMuted: false,
+      appNativeRequireViewport1px: true
+    }
+  });
+  assert.equal(zc.accentColor, '#059669');
+  assert.equal(zc.borderRadiusPx, 18);
+  assert.equal(zc.closeDelaySec, 3);
+  assert.equal(zc.videoStartMuted, false);
+  assert.equal(zc.appNativeRequireViewport1px, true);
+
+  const vars = wxSdk.buildStyleVarString(null, { zoneControls: zc });
+  assert.match(vars, /--adsos-cta-bg:#059669;/);
+  assert.match(vars, /--adsos-radius:18px;/);
+
+  let capturedDef = null;
+  const prevComp = globalThis.Component;
+  globalThis.Component = (def) => { capturedDef = def; };
+  try {
+    const compPath = require.resolve('../components/adsos-ad/adsos-ad.js');
+    delete require.cache[compPath];
+    require(compPath);
+  } finally {
+    if (prevComp === undefined) delete globalThis.Component;
+    else globalThis.Component = prevComp;
+  }
+  const events = [];
+  const inst = {
+    data: Object.assign({}, capturedDef.data, { endpoint: '', zoneId: 'z1', locale: 'en', countdownSec: 2 }),
+    setData(patch) { Object.assign(this.data, patch); },
+    triggerEvent(name, detail) { events.push({ name, detail }); },
+  };
+  Object.keys(capturedDef.methods).forEach((k) => { inst[k] = capturedDef.methods[k].bind(inst); });
+
+  const dec = {
+    requestId: 'r_wx_j',
+    campaignId: 'cmp_wx_j',
+    presentation: 'rewarded',
+    rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500 },
+    promoCode: 'WX500',
+    hideAfterClickSec: 30,
+    zoneControls: { accentColor: '#059669', videoStartMuted: false, appNativeRequireViewport1px: true },
+    landingUrl: 'https://adv.example/wx',
+    trackers: { impression: 'https://a.test/i?rid=r_wx_j&exp=9&sig=s', viewability: '', click: '' }
+  };
+  inst.applyDecision(dec);
+  assert.equal(inst.data.promoCode, 'WX500');
+  assert.equal(inst.data.videoMuted, false);
+  assert.equal(inst.requiresPixelGate(dec), true);
+  assert.match(inst.data.rewardCapsuleText, /\+500 Gems/);
+  inst.tickCountdown();
+  inst.tickCountdown();
+  assert.equal(inst.data.rewardCapsuleText, '+500 Gems Unlocked ✓');
+  assert.ok(events.some((e) => e.name === 'reward' && e.detail.rewardAmount === 500 && e.detail.rewardItem === 'Gems'));
+  inst.onTap();
+  assert.equal(inst.data.visible, false);
+  assert.equal(wxSdk.isCreativeHidden(dec), true);
+  wxSdk.clearHiddenCreatives();
+  inst.cleanupObservers();
+});

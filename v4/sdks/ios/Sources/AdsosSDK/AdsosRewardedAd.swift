@@ -18,10 +18,22 @@ public enum AdsosRewardedHTMLBuilder {
         style: AdsosStyleTokens? = nil,
         locale: String = "en",
         durationSeconds: Int = 15,
-        rewardItem: AdsosRewardItem = AdsosRewardItem()
+        rewardItem: AdsosRewardItem? = nil
     ) -> String {
-        let tokens = style ?? AdsosStyleTokens.parse(descriptor: decision.style)
+        let tokens = style ?? AdsosStyleTokens.parse(decision: decision)
         let dur = max(1, durationSeconds)
+        let resolvedReward: AdsosRewardItem
+        let rewardLabel: String
+        if let explicit = rewardItem {
+            resolvedReward = explicit
+            rewardLabel = (decision.rewardPolicy != nil) ? "+\(explicit.amount) \(explicit.type)" : "Reward"
+        } else if let rp = decision.rewardPolicy {
+            resolvedReward = AdsosRewardItem(type: rp.rewardItem, amount: rp.rewardAmount)
+            rewardLabel = "+\(rp.rewardAmount) \(rp.rewardItem)"
+        } else {
+            resolvedReward = AdsosRewardItem()
+            rewardLabel = "Reward"
+        }
         let pack = AdsosClient.complianceI18nLabels[locale] ?? AdsosClient.complianceI18nLabels["en"]!
         let adBadge = AdsosStyleTokens.escapeHTML(
             (decision.compliance?.ad_label_text?.isEmpty == false)
@@ -32,7 +44,13 @@ public enum AdsosRewardedHTMLBuilder {
         let body = AdsosStyleTokens.escapeHTML(decision.body ?? "Complete watching to unlock your reward.")
         let sponsor = AdsosStyleTokens.escapeHTML((decision.sponsor?.isEmpty == false) ? decision.sponsor! : "Sponsor")
         let cta = AdsosStyleTokens.escapeHTML((decision.cta?.isEmpty == false) ? decision.cta! : tokens.ctaLabel)
-        let rewardType = AdsosStyleTokens.escapeHTML(rewardItem.type)
+        let rewardType = AdsosStyleTokens.escapeHTML(resolvedReward.type)
+        let escapedRewardLabel = AdsosStyleTokens.escapeHTML(rewardLabel)
+        let promoHtml: String = {
+            let trimmed = (decision.promoCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "" }
+            return "<div class=\"adsos-promo\" data-adsos-promo=\"1\">Code: \(AdsosStyleTokens.escapeHTML(trimmed))</div>"
+        }()
 
         return """
         <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -54,9 +72,9 @@ public enum AdsosRewardedHTMLBuilder {
         .adsos-body{margin:0;font-size:13.5px;line-height:1.45;color:var(--adsos-muted)}
         .adsos-cta{margin-top:8px;display:block;text-align:center;padding:12px 18px;border-radius:999px;background:var(--adsos-cta-bg);color:var(--adsos-cta-text);font-size:15px;font-weight:700}
         </style></head><body>
-        <section class="adsos-stage" data-format="rewarded" data-duration="\(dur)" data-reward-type="\(rewardType)" data-reward-amount="\(rewardItem.amount)">
+        <section class="adsos-stage" data-format="rewarded" data-duration="\(dur)" data-reward-type="\(rewardType)" data-reward-amount="\(resolvedReward.amount)">
           <div class="adsos-topbar">
-            <span class="adsos-capsule">Watch \(dur)s for Reward</span>
+            <span class="adsos-capsule">Watch \(dur)s for \(escapedRewardLabel)</span>
             <div class="adsos-controls">
               <span class="adsos-circle">🔊</span>
               <span class="adsos-circle">✕</span>
@@ -70,6 +88,7 @@ public enum AdsosRewardedHTMLBuilder {
             <div class="adsos-sponsor">\(sponsor)</div>
             <h2 class="adsos-title">\(title)</h2>
             <p class="adsos-body">\(body)</p>
+            \(promoHtml)
             <span class="adsos-cta">\(cta)</span>
           </div>
         </section></body></html>
@@ -123,7 +142,9 @@ public final class AdsosRewardedOverlayView: UIView {
     private let endCardSponsorLabel = UILabel()
     private let endCardTitleLabel = UILabel()
     private let endCardBodyLabel = UILabel()
+    private let endCardPromoLabel = UILabel()
     private let endCardCtaButton = UIButton(type: .system)
+    private var rewardTargetLabel: String = "Reward"
 
     #if canImport(AVFoundation)
     private var player: AVPlayer?
@@ -199,6 +220,13 @@ public final class AdsosRewardedOverlayView: UIView {
         endCardBodyLabel.font = UIFont.systemFont(ofSize: 14, weight: .regular)
         endCardBodyLabel.numberOfLines = 4
 
+        endCardPromoLabel.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        endCardPromoLabel.textAlignment = .center
+        endCardPromoLabel.layer.cornerRadius = 10
+        endCardPromoLabel.layer.borderWidth = 1
+        endCardPromoLabel.layer.masksToBounds = true
+        endCardPromoLabel.isHidden = true
+
         var ctaCfg = UIButton.Configuration.filled()
         ctaCfg.cornerStyle = .capsule
         ctaCfg.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
@@ -209,6 +237,7 @@ public final class AdsosRewardedOverlayView: UIView {
         endStack.addArrangedSubview(endCardSponsorLabel)
         endStack.addArrangedSubview(endCardTitleLabel)
         endStack.addArrangedSubview(endCardBodyLabel)
+        endStack.addArrangedSubview(endCardPromoLabel)
         endStack.addArrangedSubview(endCardCtaButton)
 
         rewardCapsuleLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
@@ -332,7 +361,9 @@ public final class AdsosRewardedOverlayView: UIView {
         #endif
     }
 
-    public func configure(decision: AdsosClient.Decision, tokens: AdsosStyleTokens, locale: String, remainingSeconds: Int, totalSeconds: Int, muted: Bool) {
+    public func configure(decision: AdsosClient.Decision, tokens: AdsosStyleTokens, locale: String, remainingSeconds: Int, totalSeconds: Int, muted: Bool, rewardLabel: String = "Reward") {
+        self.rewardTargetLabel = rewardLabel
+        endCardBadgeLabel.text = "  \(rewardLabel) Unlocked ✓  "
         let pack = AdsosClient.complianceI18nLabels[locale] ?? AdsosClient.complianceI18nLabels["en"]!
         let adText = (decision.compliance?.ad_label_text?.isEmpty == false) ? decision.compliance!.ad_label_text! : (pack["adLabel"] ?? "Ad")
         adPillLabel.text = "  \(adText) · ⓘ  "
@@ -350,6 +381,11 @@ public final class AdsosRewardedOverlayView: UIView {
         endCardSponsorLabel.text = (decision.sponsor?.isEmpty == false) ? decision.sponsor : (pack["adLabel"] ?? "Sponsored")
         endCardTitleLabel.text = (decision.title?.isEmpty == false) ? decision.title : "Reward Unlocked"
         endCardBodyLabel.text = (decision.body?.isEmpty == false) ? decision.body : "Explore our sponsor to continue."
+        let promoText = (decision.promoCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        endCardPromoLabel.isHidden = promoText.isEmpty
+        endCardPromoLabel.text = promoText.isEmpty ? nil : "  Code: \(promoText)  "
+        endCardPromoLabel.textColor = tokens.accentUIColor
+        endCardPromoLabel.layer.borderColor = tokens.accentUIColor.cgColor
 
         var ctaCfg = endCardCtaButton.configuration ?? UIButton.Configuration.filled()
         ctaCfg.baseBackgroundColor = tokens.ctaBgUIColor
@@ -397,7 +433,7 @@ public final class AdsosRewardedOverlayView: UIView {
 
     public func updateRewardState(remainingSeconds: Int, totalSeconds: Int, unlocked: Bool) {
         if unlocked {
-            rewardCapsuleLabel.text = "  Reward Unlocked ✓  "
+            rewardCapsuleLabel.text = "  \(rewardTargetLabel) Unlocked ✓  "
             rewardCapsuleLabel.backgroundColor = UIColor(red: 0.961, green: 0.62, blue: 0.043, alpha: 0.96)
             rewardCapsuleLabel.textColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 1.0)
             rewardCapsuleLabel.layer.borderColor = UIColor(red: 0.996, green: 0.941, blue: 0.541, alpha: 0.85).cgColor
@@ -406,7 +442,7 @@ public final class AdsosRewardedOverlayView: UIView {
             player?.pause()
             #endif
         } else {
-            rewardCapsuleLabel.text = "  Watch \(remainingSeconds)s for Reward  "
+            rewardCapsuleLabel.text = "  Watch \(remainingSeconds)s for \(rewardTargetLabel)  "
             rewardCapsuleLabel.backgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.84)
             rewardCapsuleLabel.textColor = UIColor(red: 0.973, green: 0.98, blue: 0.988, alpha: 1.0)
             rewardCapsuleLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
@@ -449,6 +485,7 @@ public final class AdsosRewardedAd {
     private var shownAt: Date?
     private var rendered = false
     private var rewardItem = AdsosRewardItem()
+    private var hasDecisionRewardPolicy = false
     public var locale: String = "en"
 
     public private(set) var totalDurationSeconds: Int = 15
@@ -474,9 +511,11 @@ public final class AdsosRewardedAd {
         self.client = client
     }
 
-    public func load(_ input: AdsosClient.AdInput, durationSeconds: Int = 15, rewardItem: AdsosRewardItem = AdsosRewardItem()) {
+    public func load(_ input: AdsosClient.AdInput, durationSeconds: Int = 15, rewardItem: AdsosRewardItem? = nil) {
         self.totalDurationSeconds = max(1, durationSeconds)
-        self.rewardItem = rewardItem
+        if let explicit = rewardItem {
+            self.rewardItem = explicit
+        }
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -495,12 +534,24 @@ public final class AdsosRewardedAd {
         }
     }
 
-    public func loadDecision(_ decision: AdsosClient.Decision, durationSeconds: Int? = nil, rewardItem: AdsosRewardItem = AdsosRewardItem()) {
+    public func loadDecision(_ decision: AdsosClient.Decision, durationSeconds: Int? = nil, rewardItem: AdsosRewardItem? = nil) {
         self.decision = decision
-        self.rewardItem = rewardItem
+        if let explicit = rewardItem {
+            self.rewardItem = explicit
+            self.hasDecisionRewardPolicy = (decision.rewardPolicy != nil)
+        } else if let rp = decision.rewardPolicy {
+            self.rewardItem = AdsosRewardItem(type: rp.rewardItem, amount: rp.rewardAmount)
+            self.hasDecisionRewardPolicy = true
+        } else {
+            self.rewardItem = AdsosRewardItem()
+            self.hasDecisionRewardPolicy = false
+        }
+        if let startMuted = decision.zoneControls?.videoStartMuted {
+            self.isMuted = startMuted
+        }
         self.rendered = false
         self.hasEarnedReward = false
-        let tokens = AdsosStyleTokens.parse(descriptor: decision.style)
+        let tokens = AdsosStyleTokens.parse(decision: decision)
         let dur = max(1, durationSeconds ?? max(1, tokens.countdownSeconds))
         self.totalDurationSeconds = dur
         self.remainingSeconds = dur
@@ -512,6 +563,7 @@ public final class AdsosRewardedAd {
         let tokens = AdsosStyleTokens.resolve(for: dec, traitCollection: hostView.traitCollection)
         hasEarnedReward = false
         remainingSeconds = totalDurationSeconds
+        let rLabel = hasDecisionRewardPolicy ? "+\(rewardItem.amount) \(rewardItem.type)" : "Reward"
 
         let stage = AdsosRewardedOverlayView(frame: hostView.bounds)
         stage.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -521,7 +573,8 @@ public final class AdsosRewardedAd {
             locale: locale,
             remainingSeconds: remainingSeconds,
             totalSeconds: totalDurationSeconds,
-            muted: isMuted
+            muted: isMuted,
+            rewardLabel: rLabel
         )
         stage.onMuteToggle = { [weak self] in self?.toggleMute() }
         stage.onCloseTapped = { [weak self] in self?.dismiss() }

@@ -123,11 +123,104 @@ function isDarkHex(color) {
   return lum < 0.35;
 }
 
+function resolveZoneControls(source) {
+  const raw = source && typeof source === 'object'
+    ? (source.zoneControls || source.zone_controls || source)
+    : null;
+  if (!raw || typeof raw !== 'object') return {};
+  const themeRaw = String(raw.themeMode || raw.theme_mode || '').toLowerCase().trim();
+  const themeMode = (themeRaw === 'light' || themeRaw === 'dark' || themeRaw === 'custom' || themeRaw === 'auto_host') ? themeRaw : '';
+  const radiusPx = Number(raw.borderRadiusPx != null ? raw.borderRadiusPx : raw.border_radius_px);
+  const closeDelay = Number(raw.closeDelaySec != null ? raw.closeDelaySec : raw.close_delay_sec);
+  return {
+    themeMode,
+    bgColor: sanitizeStyleTokenValue(raw.bgColor || raw.bg_color),
+    textColor: sanitizeStyleTokenValue(raw.textColor || raw.text_color),
+    accentColor: sanitizeStyleTokenValue(raw.accentColor || raw.accent_color),
+    borderRadiusPx: Number.isFinite(radiusPx) && radiusPx >= 0 ? Math.min(64, Math.floor(radiusPx)) : null,
+    fontFamily: sanitizeStyleTokenValue(raw.fontFamily || raw.font_family),
+    closeable: typeof raw.closeable === 'boolean' ? raw.closeable : null,
+    closeDelaySec: Number.isFinite(closeDelay) && closeDelay >= 0 ? Math.min(5, Math.floor(closeDelay)) : null,
+    videoStartMuted: typeof (raw.videoStartMuted != null ? raw.videoStartMuted : raw.video_start_muted) === 'boolean'
+      ? Boolean(raw.videoStartMuted != null ? raw.videoStartMuted : raw.video_start_muted)
+      : null,
+    appNativeRequireViewport1px: typeof (raw.appNativeRequireViewport1px != null ? raw.appNativeRequireViewport1px : raw.app_native_require_viewport_1px) === 'boolean'
+      ? Boolean(raw.appNativeRequireViewport1px != null ? raw.appNativeRequireViewport1px : raw.app_native_require_viewport_1px)
+      : null
+  };
+}
+
+function resolveRewardPolicy(raw) {
+  const rp = raw && typeof raw === 'object'
+    ? (raw.rewardPolicy || raw.reward_policy || null)
+    : null;
+  if (!rp || typeof rp !== 'object') return null;
+  const amount = Number(rp.rewardAmount != null ? rp.rewardAmount : rp.reward_amount);
+  const item = String(rp.rewardItem || rp.reward_item || '').trim();
+  const verifyMode = String(rp.verifyMode || rp.verify_mode || '').trim();
+  if ((!Number.isFinite(amount) || amount <= 0) && !item) return null;
+  return {
+    rewardAmount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+    rewardItem: item || 'Coins',
+    verifyMode
+  };
+}
+
+const hiddenOfferExpiry = new Map();
+
+function offerHideKey(offer) {
+  if (!offer || typeof offer !== 'object') return '';
+  return String(offer.campaignId || offer.campaign_id || offer.creativeId || offer.creative_id || offer.id || offer.taskId || '').trim();
+}
+
+function recordOfferClickHide(offer, nowMs) {
+  const sec = Number(offer && (offer.hideAfterClickSec != null ? offer.hideAfterClickSec : offer.hide_after_click_sec));
+  const key = offerHideKey(offer);
+  if (!key || !Number.isFinite(sec) || sec <= 0) return false;
+  const until = (typeof nowMs === 'number' ? nowMs : Date.now()) + Math.floor(sec) * 1000;
+  hiddenOfferExpiry.set(key, until);
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.setItem === 'function') {
+      sessionStorage.setItem('adsos_ow_hide_' + key, String(until));
+    }
+  } catch (_) {}
+  return true;
+}
+
+function isOfferHidden(offer, nowMs) {
+  const key = offerHideKey(offer);
+  if (!key) return false;
+  const now = typeof nowMs === 'number' ? nowMs : Date.now();
+  let until = hiddenOfferExpiry.get(key) || 0;
+  if (!until) {
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.getItem === 'function') {
+        until = Number(sessionStorage.getItem('adsos_ow_hide_' + key) || 0);
+      }
+    } catch (_) {}
+  }
+  if (until > now) return true;
+  if (until > 0) hiddenOfferExpiry.delete(key);
+  return false;
+}
+
+function clearHiddenOffers() {
+  hiddenOfferExpiry.clear();
+}
+
 function resolveOfferwallStyleTokens(style, opts) {
   const o = opts || {};
   const tokens = normalizeTokenMap(style);
-  const explicitTheme = String(o.theme || tokens.theme || tokens.mode || '').toLowerCase().trim();
-  const inferredDark = explicitTheme === 'dark' || (!explicitTheme && isDarkHex(tokens.bg_color || tokens.bg || tokens.background));
+  const zc = resolveZoneControls(o.zoneControls || o.zone_controls || (o.decision && (o.decision.zoneControls || o.decision.zone_controls)));
+  const explicitTheme = String(
+    (zc.themeMode === 'dark' || zc.themeMode === 'light' ? zc.themeMode : '') ||
+    o.theme ||
+    tokens.theme ||
+    tokens.mode ||
+    ''
+  ).toLowerCase().trim();
+  const effectiveBgHint = zc.bgColor || tokens.bg_color || tokens.bg || tokens.background;
+  const inferredDark = explicitTheme === 'dark' || (!explicitTheme && isDarkHex(effectiveBgHint));
   const theme = inferredDark ? 'dark' : 'light';
 
   const defaults = theme === 'dark'
@@ -180,15 +273,16 @@ function resolveOfferwallStyleTokens(style, opts) {
         fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif'
       };
 
+  const zcRadius = zc.borderRadiusPx != null ? (zc.borderRadiusPx + 'px') : '';
   return {
     theme,
-    bgColor: pickToken(tokens, ['bg_color', 'bg', 'background'], defaults.bgColor),
+    bgColor: zc.bgColor || pickToken(tokens, ['bg_color', 'bg', 'background'], defaults.bgColor),
     surfaceColor: pickToken(tokens, ['surface_color', 'card_bg', 'panel_bg'], defaults.surfaceColor),
-    textColor: pickToken(tokens, ['text_color', 'text', 'color', 'fg_color'], defaults.textColor),
+    textColor: zc.textColor || pickToken(tokens, ['text_color', 'text', 'color', 'fg_color'], defaults.textColor),
     mutedColor: pickToken(tokens, ['muted_color', 'muted', 'secondary_text'], defaults.mutedColor),
     borderColor: pickToken(tokens, ['border_color', 'border'], defaults.borderColor),
-    borderRadius: pickToken(tokens, ['border_radius', 'radius'], defaults.borderRadius),
-    ctaBg: pickToken(tokens, ['cta_bg', 'ctabg', 'accent_color', 'accent', 'primary_color'], defaults.ctaBg),
+    borderRadius: zcRadius || pickToken(tokens, ['border_radius', 'radius'], defaults.borderRadius),
+    ctaBg: zc.accentColor || pickToken(tokens, ['cta_bg', 'ctabg', 'accent_color', 'accent', 'primary_color'], defaults.ctaBg),
     ctaText: pickToken(tokens, ['cta_text', 'cta_color', 'ctatext'], defaults.ctaText),
     claimedBg: pickToken(tokens, ['claimed_bg', 'success_bg'], defaults.claimedBg),
     claimedText: pickToken(tokens, ['claimed_text', 'success_text'], defaults.claimedText),
@@ -203,7 +297,7 @@ function resolveOfferwallStyleTokens(style, opts) {
     headerSubtext: pickToken(tokens, ['header_subtext'], defaults.headerSubtext),
     balancePillBg: pickToken(tokens, ['balance_pill_bg'], defaults.balancePillBg),
     balancePillText: pickToken(tokens, ['balance_pill_text'], defaults.balancePillText),
-    fontFamily: pickToken(tokens, ['font_family'], defaults.fontFamily)
+    fontFamily: zc.fontFamily || pickToken(tokens, ['font_family'], defaults.fontFamily)
   };
 }
 
@@ -236,8 +330,12 @@ function normalizeOffer(raw, idx, fallbackCurrency) {
     ? 'claimed'
     : (rawStatus === 'in_progress' || rawStatus === 'started' ? 'in_progress' : 'available');
   const payoutMicros = Number(r.payoutMicros != null ? r.payoutMicros : (r.payout_micros || 0)) || 0;
-  const currency = String(r.currency || fallbackCurrency || 'Coins');
-  let rewardAmount = Number(r.rewardAmount != null ? r.rewardAmount : r.reward_amount);
+  const rp = resolveRewardPolicy(r);
+  const currency = String((rp && rp.rewardItem) || r.currency || fallbackCurrency || 'Coins');
+  let rewardAmount = Number(
+    (rp && rp.rewardAmount > 0 ? rp.rewardAmount : null) ??
+    (r.rewardAmount != null ? r.rewardAmount : r.reward_amount)
+  );
   if (!Number.isFinite(rewardAmount) || rewardAmount <= 0) {
     if (payoutMicros > 0) {
       rewardAmount = currency.toUpperCase() === 'USD' || currency === '$'
@@ -264,6 +362,8 @@ function normalizeOffer(raw, idx, fallbackCurrency) {
     (r.compliance && (r.compliance.why_this_ad_url || r.compliance.whyThisAdUrl)) || r.whyThisAdUrl || ''
   );
   const adLabel = String((r.compliance && r.compliance.ad_label_text) || '');
+  const promoCode = String(r.promoCode || r.promo_code || '').trim().slice(0, 40);
+  const hideAfterClickSec = Number(r.hideAfterClickSec != null ? r.hideAfterClickSec : (r.hide_after_click_sec || 0)) || 0;
 
   return {
     id,
@@ -282,6 +382,10 @@ function normalizeOffer(raw, idx, fallbackCurrency) {
     landingUrl,
     whyThisAdUrl,
     adLabel,
+    promoCode,
+    hideAfterClickSec,
+    rewardPolicy: rp,
+    zoneControls: r.zoneControls || r.zone_controls || null,
     steps,
     status,
     rewardAmount,
@@ -301,9 +405,15 @@ function renderOfferwallHtml(offers, opts) {
   const labels = COMPLIANCE_I18N_LABELS[locale];
   const rawList = Array.isArray(offers) ? offers : [];
   const firstOfferStyle = rawList.find((item) => item && item.style)?.style || null;
-  const tokens = resolveOfferwallStyleTokens(o.style || firstOfferStyle, o);
+  const firstOfferZoneControls = rawList.find((item) => item && (item.zoneControls || item.zone_controls));
+  const tokens = resolveOfferwallStyleTokens(o.style || firstOfferStyle, Object.assign({}, o, {
+    zoneControls: o.zoneControls || o.zone_controls || (firstOfferZoneControls && (firstOfferZoneControls.zoneControls || firstOfferZoneControls.zone_controls)) || null
+  }));
   const currency = String(o.currency || 'Coins');
-  const normalized = rawList.map((item, idx) => normalizeOffer(item, idx, currency)).filter((item) => !item.reported);
+  const nowMs = typeof o.nowMs === 'number' ? o.nowMs : Date.now();
+  const normalized = rawList
+    .map((item, idx) => normalizeOffer(item, idx, currency))
+    .filter((item) => !item.reported && !isOfferHidden(item, nowMs));
   const availableCount = normalized.filter((item) => item.status !== 'claimed').length;
   const claimedCount = normalized.filter((item) => item.status === 'claimed').length;
   const hallTitle = escapeHtml(o.title || labels.hallTitle);
@@ -341,6 +451,9 @@ function renderOfferwallHtml(offers, opts) {
         const stepsHtml = offer.steps.slice(0, 3).map((step) =>
           '<span class="adsos-ow-step-tag">' + escapeHtml(step) + '</span>'
         ).join('');
+        const promoHtml = offer.promoCode
+          ? '<span class="adsos-ow-promo-pill" data-adsos-promo-code="' + escapeHtml(offer.promoCode) + '">Code: ' + escapeHtml(offer.promoCode) + '</span>'
+          : '';
         const adBadgeText = escapeHtml(offer.adLabel || labels.adLabel);
         const showMenu = openFeedbackId && openFeedbackId === offer.id;
         const whyLinkHtml = offer.whyThisAdUrl
@@ -360,7 +473,7 @@ function renderOfferwallHtml(offers, opts) {
               '</div>' +
             '</div>' +
             '<div class="adsos-ow-card-footer">' +
-              '<div class="adsos-ow-steps">' + stepsHtml + '</div>' +
+              '<div class="adsos-ow-steps">' + stepsHtml + promoHtml + '</div>' +
               '<button type="button" class="' + ctaClass + '" data-adsos-ow-cta="' + escapeHtml(offer.id) + '" data-adsos-status="' + escapeHtml(offer.status) + '"' + (isClaimed ? ' disabled' : '') + '>' +
                 '<span class="adsos-ow-cta-reward">' + escapeHtml(offer.rewardLabel) + '</span>' +
                 '<span class="adsos-ow-cta-state">' + escapeHtml(stateText) + '</span>' +
@@ -402,6 +515,7 @@ function renderOfferwallHtml(offers, opts) {
     '.adsos-ow-card-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid ' + tokens.borderColor + ';flex-wrap:wrap;}',
     '.adsos-ow-steps{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1 1 160px;min-width:0;}',
     '.adsos-ow-step-tag{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;background:' + tokens.tagBg + ';color:' + tokens.tagText + ';font-size:11px;font-weight:500;line-height:1.3;}',
+    '.adsos-ow-promo-pill{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;background:#fef3c7;color:#0f172a;border:1px dashed #d97706;font-size:11px;font-weight:800;line-height:1.3;letter-spacing:0.02em;}',
     '.adsos-ow-cta{border:0;cursor:pointer;display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:700;line-height:1.2;white-space:nowrap;transition:transform 0.12s ease,opacity 0.12s ease;}',
     '.adsos-ow-cta--start{background:' + tokens.ctaBg + ';color:' + tokens.ctaText + ';}',
     '.adsos-ow-cta--progress{background:' + tokens.inProgressBg + ';color:' + tokens.inProgressText + ';}',
@@ -460,6 +574,10 @@ function decisionToOffer(decision, reqOpts) {
     landingUrl: decision.resolvedLandingUrl || decision.clickRedirectUrl || decision.landingUrl || '',
     rewardAmount: decision.rewardAmount,
     rewardLabel: decision.rewardLabel,
+    rewardPolicy: decision.rewardPolicy || decision.reward_policy || null,
+    promoCode: decision.promoCode || decision.promo_code || '',
+    hideAfterClickSec: decision.hideAfterClickSec != null ? decision.hideAfterClickSec : (decision.hide_after_click_sec || 0),
+    zoneControls: decision.zoneControls || decision.zone_controls || null,
     payoutMicros: decision.payoutMicros || 0,
     currency: decision.currency || o.currency || 'Coins',
     steps: decision.steps,
@@ -532,6 +650,9 @@ function mountOfferwall(container, client, opts) {
     const offer = findOffer(offerId);
     if (!offer || offer.status === 'claimed') return offer;
     offer.status = 'in_progress';
+    if (offer.hideAfterClickSec > 0) {
+      recordOfferClickHide(offer);
+    }
     render();
     if (typeof o.onOpenOffer === 'function') {
       o.onOpenOffer(offer);
@@ -770,6 +891,11 @@ module.exports = {
   buildOfferwallAdRequest,
   COMPLIANCE_I18N_LABELS,
   sanitizeStyleTokenValue,
+  resolveZoneControls,
+  resolveRewardPolicy,
+  isOfferHidden,
+  recordOfferClickHide,
+  clearHiddenOffers,
   resolveOfferwallStyleTokens,
   renderOfferwallHtml,
   mountOfferwall

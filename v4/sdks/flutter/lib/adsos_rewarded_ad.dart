@@ -29,8 +29,8 @@ class AdsosRewardedAd extends StatefulWidget {
   final Map<String, dynamic> decision;
   final String locale;
   final int durationSeconds;
-  final AdsosRewardItem rewardItem;
-  final bool initiallyMuted;
+  final AdsosRewardItem? rewardItem;
+  final bool? initiallyMuted;
   final bool darkMode;
   final void Function(AdsosRewardItem reward)? onUserEarnedReward;
   final void Function(Uri target)? onOpenLanding;
@@ -43,8 +43,8 @@ class AdsosRewardedAd extends StatefulWidget {
     required this.decision,
     this.locale = 'en',
     this.durationSeconds = 15,
-    this.rewardItem = const AdsosRewardItem(),
-    this.initiallyMuted = false,
+    this.rewardItem,
+    this.initiallyMuted,
     this.darkMode = true,
     this.onUserEarnedReward,
     this.onOpenLanding,
@@ -60,6 +60,8 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
   late int _totalSeconds;
   late int _remainingSeconds;
   late bool _muted;
+  late AdsosRewardItem _resolvedReward;
+  late bool _hasDecisionRewardPolicy;
   bool _rewardEarned = false;
   bool _dismissed = false;
   Timer? _timer;
@@ -68,9 +70,19 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
   @override
   void initState() {
     super.initState();
+    final zc = AdsosZoneControls.parse(widget.decision['zoneControls'] ?? widget.decision['zone_controls']);
+    final rp = AdsosRewardPolicy.parse(widget.decision['rewardPolicy'] ?? widget.decision['reward_policy']);
+    _hasDecisionRewardPolicy = rp != null;
+    if (widget.rewardItem != null) {
+      _resolvedReward = widget.rewardItem!;
+    } else if (rp != null) {
+      _resolvedReward = AdsosRewardItem(type: rp.rewardItem, amount: rp.rewardAmount);
+    } else {
+      _resolvedReward = const AdsosRewardItem();
+    }
     _totalSeconds = math.max(1, widget.durationSeconds);
     _remainingSeconds = _totalSeconds;
-    _muted = widget.initiallyMuted;
+    _muted = widget.initiallyMuted ?? (zc?.videoStartMuted ?? false);
     _shownAt = DateTime.now();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -101,7 +113,7 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
         }
       });
       if (triggerReward) {
-        widget.onUserEarnedReward?.call(widget.rewardItem);
+        widget.onUserEarnedReward?.call(_resolvedReward);
       }
     });
   }
@@ -145,11 +157,11 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
   @override
   Widget build(BuildContext context) {
     if (_dismissed) return const SizedBox.shrink();
-    final rawStyle = widget.decision['style'];
-    final tokens = AdsosStyleTokens.parse(
-      rawStyle is Map<String, dynamic> ? rawStyle : null,
-      systemDark: widget.darkMode,
-    );
+    final tokens = AdsosStyleTokens.resolveForDecision(widget.decision, systemDark: widget.darkMode);
+    final promoCode = AdsosStyleTokens.extractPromoCode(widget.decision);
+    final rewardLabel = _hasDecisionRewardPolicy
+        ? '+${_resolvedReward.amount} ${_resolvedReward.type}'
+        : 'Reward';
     final comp = widget.decision['compliance'] as Map<String, dynamic>?;
     final i18n = AdsosClient.complianceI18nLabels[widget.locale] ?? AdsosClient.complianceI18nLabels['en']!;
     final rawAdLabel = (comp?['ad_label_text'] as String? ?? '').trim();
@@ -271,7 +283,7 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
                                       border: Border.all(color: const Color(0x88F59E0B), width: 1),
                                     ),
                                     child: Text(
-                                      '+${widget.rewardItem.amount} ${widget.rewardItem.type}',
+                                      '+${_resolvedReward.amount} ${_resolvedReward.type}',
                                       style: const TextStyle(
                                         color: Color(0xFFFBBF24),
                                         fontSize: 12,
@@ -315,6 +327,29 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
                                   height: 1.4,
                                 ),
                               ),
+                              if (promoCode.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Container(
+                                    key: const Key('adsos_rewarded_promo'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: Color((tokens.accentColorArgb & 0x00FFFFFF) | 0x1E000000),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(color: Color(tokens.accentColorArgb), width: 1),
+                                    ),
+                                    child: Text(
+                                      'Code: $promoCode',
+                                      style: TextStyle(
+                                        color: Color(tokens.accentColorArgb),
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 14),
                               GestureDetector(
                                 key: const Key('adsos_rewarded_cta'),
@@ -357,7 +392,7 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
                         ),
                       ),
                       child: Text(
-                        unlocked ? 'Reward Unlocked ✓' : 'Watch ${_remainingSeconds}s for Reward',
+                        unlocked ? '$rewardLabel Unlocked ✓' : 'Watch ${_remainingSeconds}s for $rewardLabel',
                         style: TextStyle(
                           color: unlocked ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
                           fontSize: 11.5,

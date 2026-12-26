@@ -98,6 +98,7 @@ public struct AdsosStyleTokens: Equatable {
     public let cornerRadiusPt: Double
     public let paddingPt: Double
     public let countdownSeconds: Int
+    public let fontFamily: String
     public let layout: AdsosStyleLayout
     public let rawTokens: [String: String]
 
@@ -120,6 +121,7 @@ public struct AdsosStyleTokens: Equatable {
         cornerRadiusPt: Double = 12.0,
         paddingPt: Double = 12.0,
         countdownSeconds: Int = 5,
+        fontFamily: String = "",
         layout: AdsosStyleLayout = AdsosStyleLayout(),
         rawTokens: [String: String] = [:]
     ) {
@@ -141,6 +143,7 @@ public struct AdsosStyleTokens: Equatable {
         self.cornerRadiusPt = cornerRadiusPt
         self.paddingPt = paddingPt
         self.countdownSeconds = countdownSeconds
+        self.fontFamily = fontFamily
         self.layout = layout
         self.rawTokens = rawTokens
     }
@@ -322,8 +325,66 @@ public struct AdsosStyleTokens: Equatable {
         )
     }
 
+    public func applyingZoneControls(_ controls: AdsosClient.ZoneControls?) -> AdsosStyleTokens {
+        guard let zc = controls else { return self }
+        let mode = (zc.themeMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var nextDark = darkMode
+        var nextBg = bgColor
+        var nextText = textColor
+        var nextMuted = mutedTextColor
+        var nextBorder = borderColor
+        if mode == "dark" && !darkMode {
+            nextDark = true
+            nextBg = Self.defaultDarkBg
+            nextText = Self.defaultDarkText
+            nextMuted = Self.defaultDarkMuted
+            nextBorder = Self.defaultDarkBorder
+        } else if mode == "light" && darkMode {
+            nextDark = false
+            nextBg = Self.defaultLightBg
+            nextText = Self.defaultLightText
+            nextMuted = Self.defaultLightMuted
+            nextBorder = Self.defaultLightBorder
+        }
+
+        let customBg = Self.normalizeHexColor(zc.bgColor, fallback: "")
+        let customText = Self.normalizeHexColor(zc.textColor, fallback: "")
+        let customAccent = Self.normalizeHexColor(zc.accentColor, fallback: "")
+        let nextRadius = zc.borderRadiusPx.map { Double(max(0, min(32, $0))) } ?? cornerRadiusPt
+        let nextFont = Self.sanitizeTokenValue(zc.fontFamily) ?? fontFamily
+        let nextCountdown = zc.closeDelaySec.map { max(0, min(5, $0)) } ?? countdownSeconds
+
+        return AdsosStyleTokens(
+            schemaVersion: schemaVersion,
+            styleId: styleId,
+            version: version,
+            level: level,
+            darkMode: nextDark,
+            bgColor: customBg.isEmpty ? nextBg : customBg,
+            textColor: customText.isEmpty ? nextText : customText,
+            mutedTextColor: nextMuted,
+            borderColor: nextBorder,
+            ctaBgColor: customAccent.isEmpty ? ctaBgColor : customAccent,
+            ctaTextColor: ctaTextColor,
+            ctaLabel: ctaLabel,
+            accentColor: customAccent.isEmpty ? accentColor : customAccent,
+            badgeBgColor: badgeBgColor,
+            badgeTextColor: badgeTextColor,
+            cornerRadiusPt: nextRadius,
+            paddingPt: paddingPt,
+            countdownSeconds: nextCountdown,
+            fontFamily: nextFont,
+            layout: layout,
+            rawTokens: rawTokens
+        )
+    }
+
+    public static func parse(decision: AdsosClient.Decision?, systemDark: Bool = false) -> AdsosStyleTokens {
+        return parse(descriptor: decision?.style, systemDark: systemDark).applyingZoneControls(decision?.zoneControls)
+    }
+
     public func toCssVariables() -> String {
-        let parts = [
+        var parts = [
             "--adsos-bg:\(Self.cssColor(bgColor, fallback: darkMode ? Self.defaultDarkBg : Self.defaultLightBg))",
             "--adsos-text:\(Self.cssColor(textColor, fallback: darkMode ? Self.defaultDarkText : Self.defaultLightText))",
             "--adsos-muted:\(Self.cssColor(mutedTextColor, fallback: darkMode ? Self.defaultDarkMuted : Self.defaultLightMuted))",
@@ -336,6 +397,9 @@ public struct AdsosStyleTokens: Equatable {
             "--adsos-radius:\(Int(cornerRadiusPt.rounded()))px",
             "--adsos-pad:\(Int(paddingPt.rounded()))px",
         ]
+        if !fontFamily.isEmpty {
+            parts.append("--adsos-font:\(fontFamily)")
+        }
         return parts.joined(separator: ";") + ";"
     }
 
@@ -366,7 +430,7 @@ public extension AdsosRGBA {
 public extension AdsosStyleTokens {
     static func resolve(for decision: AdsosClient.Decision?, traitCollection: UITraitCollection? = nil) -> AdsosStyleTokens {
         let sysDark = (traitCollection?.userInterfaceStyle == .dark)
-        return parse(descriptor: decision?.style, systemDark: sysDark)
+        return parse(decision: decision, systemDark: sysDark)
     }
 
     var bgUIColor: UIColor {

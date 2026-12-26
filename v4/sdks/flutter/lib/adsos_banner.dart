@@ -71,6 +71,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
   Map<String, dynamic>? _decision;
   String? _passbackHtml;
   bool _closed = false;
+  bool _closeUnlocked = true;
   bool _feedbackOpen = false;
   bool _feedbackSubmitted = false;
   bool _assetLoaded = false;
@@ -83,6 +84,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
   DateTime? _renderedAt;
   DateTime? _lastTickAt;
   Timer? _viewTimer;
+  Timer? _closeDelayTimer;
   ImageStream? _imageStream;
   ImageStreamListener? _imageListener;
 
@@ -137,6 +139,19 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
       return;
     }
     _decision = decision;
+    _closeDelayTimer?.cancel();
+    _closeDelayTimer = null;
+    final comp = decision['compliance'] as Map<String, dynamic>?;
+    final zc = AdsosZoneControls.parse(decision['zoneControls'] ?? decision['zone_controls']);
+    final mandatoryClose = comp != null && comp['one_click_close_required'] == true;
+    final delaySec = mandatoryClose ? 0 : (zc?.closeDelaySec ?? 0);
+    _closeUnlocked = delaySec <= 0;
+    if (delaySec > 0) {
+      _closeDelayTimer = Timer(Duration(seconds: delaySec), () {
+        if (!mounted || _decision != decision) return;
+        setState(() => _closeUnlocked = true);
+      });
+    }
     widget.onFilled?.call(decision);
 
     final imageUrl = (decision['imageUrl'] as String? ?? '').trim();
@@ -228,9 +243,12 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
     _imageListener = null;
   }
 
-  bool _requiresPixelGate(Map<String, dynamic> decision) =>
-      widget.requireViewportPixelForImpression ||
-      ((decision['format'] as String?) ?? '').toLowerCase() == 'native_feed';
+  bool _requiresPixelGate(Map<String, dynamic> decision) {
+    final zc = AdsosZoneControls.parse(decision['zoneControls'] ?? decision['zone_controls']);
+    return widget.requireViewportPixelForImpression ||
+        ((decision['format'] as String?) ?? '').toLowerCase() == 'native_feed' ||
+        zc?.appNativeRequireViewport1px == true;
+  }
 
   void _emitGatedImpression(Map<String, dynamic> decision) {
     if (_rendered || _renderFailed || _passbackHtml != null) return;
@@ -361,6 +379,12 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
         pageVisible: widget.client.isForeground,
       ).catchError((Object _) => 0));
     }
+    final hideSec = AdsosStyleTokens.extractHideAfterClickSec(decision);
+    if (hideSec > 0) {
+      _viewTimer?.cancel();
+      _viewTimer = null;
+      setState(() => _closed = true);
+    }
     final target = (clickPlan?['url'] as Uri?) ?? widget.client.resolveSafeLanding(decision);
     if (target != null) {
       widget.onOpenLanding?.call(target);
@@ -412,6 +436,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
   }
 
   void _handleClose() {
+    if (!_closeUnlocked) return;
     setState(() {
       _closed = true;
     });
@@ -425,6 +450,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _viewTimer?.cancel();
+    _closeDelayTimer?.cancel();
     _clearImageListener();
     if (_decision != null && !_rendered && _passbackHtml == null) {
       unawaited(widget.client.releaseOnNoRender(_decision!, reason: 'widget_disposed').catchError((Object _) => 0));
@@ -476,8 +502,8 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
     if (decision == null) {
       return SizedBox(width: widget.width, height: widget.height);
     }
-    final rawStyle = decision['style'];
-    final tokens = AdsosStyleTokens.parse(rawStyle is Map<String, dynamic> ? rawStyle : null);
+    final tokens = AdsosStyleTokens.resolveForDecision(decision);
+    final zc = AdsosZoneControls.parse(decision['zoneControls'] ?? decision['zone_controls']);
     final imageUrl = (decision['imageUrl'] as String? ?? '').trim();
     final title = (decision['title'] as String? ?? '').trim();
     final cta = (decision['cta'] as String? ?? '').trim();
@@ -491,7 +517,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
         comp['why_this_ad_required'] == true &&
         ((comp['why_this_ad_url'] as String? ?? '').isNotEmpty);
     final showDns = comp != null && comp['do_not_sell_link'] == true;
-    final showClose = comp != null && comp['one_click_close_required'] == true;
+    final showClose = (comp != null && comp['one_click_close_required'] == true) || (zc?.closeable == true);
 
     return SizedBox(
       width: widget.width,

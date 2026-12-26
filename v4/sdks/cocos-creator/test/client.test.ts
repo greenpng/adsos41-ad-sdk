@@ -572,3 +572,101 @@ test('Cocos Creator commercial UI: AdsosBannerView corner pill, AdsosInterstitia
     srv.close();
   }
 });
+
+
+test('Cocos Creator Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promoCode, appNativeRequireViewport1px, and hideAfterClickSec', async () => {
+  const { clearHiddenCreatives, isCreativeHidden } = await import('../src/AdsosClient.ts');
+  const { AdsosInterstitialAd } = await import('../src/AdsosInterstitialAd.ts');
+  clearHiddenCreatives();
+
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      if (req.url === '/v1/ad/request') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: body.requestId,
+            campaignId: 'cmp_cc_j',
+            title: 'Gem Rush Arena',
+            sponsor: 'GemStudio',
+            cta: 'Claim Pack',
+            durationSec: 3,
+            videoUrl: 'https://cdn.example/gem.mp4',
+            landingUrl: 'https://adv.example/gems',
+            rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500 },
+            promoCode: 'CC500',
+            hideAfterClickSec: 60,
+            zoneControls: {
+              themeMode: 'custom',
+              accentColor: '#059669',
+              borderRadiusPx: 20,
+              closeDelaySec: 2,
+              videoStartMuted: true,
+              appNativeRequireViewport1px: true,
+            },
+            trackers: {
+              impression: `https://ads.example/v1/imp?rid=${body.requestId}&exp=1999999999&sig=i`,
+              viewability: `https://ads.example/v1/view?rid=${body.requestId}&exp=1999999999&sig=v`,
+              click: `https://ads.example/v1/click?rid=${body.requestId}&exp=1999999999&sig=c`,
+            },
+          },
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const client = new AdsosClient({ endpoint: `http://127.0.0.1:${port}` });
+
+    // 1. Rewarded honors rewardPolicy (+500 Gems), promoCode, zoneControls accentColor/radius/muted
+    const rew = new AdsosRewardedAd(client);
+    const rewDec = await rew.load('s1', 'z_rew');
+    assert.ok(rewDec);
+    await rew.show();
+    const watchingHtml = rew.renderHtml();
+    assert.match(watchingHtml, /Watch 3s for \+500 Gems/);
+    assert.match(watchingHtml, /#059669/);
+    assert.match(watchingHtml, /20px/);
+    assert.match(watchingHtml, /controls muted/);
+    await rew.tickCountdown(3000);
+    const endHtml = rew.renderHtml();
+    assert.match(endHtml, /\+500 Gems Unlocked ✓/);
+    assert.match(endHtml, /data-adsos-promo-code="CC500"/);
+
+    // 2. Interstitial honors closeDelaySec=2 and hideAfterClickSec
+    const inter = new AdsosInterstitialAd(client, { countdownSec: 5 });
+    const intDec = await inter.load('s1', 'z_int');
+    assert.ok(intDec);
+    assert.equal(inter.getRemainingSec(), 2, 'zoneControls.closeDelaySec=2 must override default countdown');
+    await inter.show();
+    assert.match(inter.renderHtml(), /data-adsos-promo-code="CC500"/);
+    await inter.handleClick();
+    assert.equal(inter.isClosed(), true, 'hideAfterClickSec must close/hide clicked interstitial');
+    assert.equal(isCreativeHidden(intDec), true);
+
+    // 3. Banner honors appNativeRequireViewport1px and skips hidden creative
+    const hiddenBanner = new AdsosBannerView(client);
+    const skipped = await hiddenBanner.load({ siteId: 's1', zoneId: 'z_b', consent: { region: 'NONE' } });
+    assert.equal(skipped, null, 'already clicked creative inside hideAfterClickSec window must be hidden');
+
+    clearHiddenCreatives();
+    const freshBanner = new AdsosBannerView(client);
+    const freshDec = await freshBanner.load({ siteId: 's1', zoneId: 'z_b', consent: { region: 'NONE' } });
+    assert.ok(freshDec);
+    assert.equal(await freshBanner.confirmRendered(), 0, 'zoneControls.appNativeRequireViewport1px must gate impression until >=1px visible');
+    assert.equal(await freshBanner.confirmRendered(1000), 200);
+    assert.match(freshBanner.renderHtml(), /data-adsos-promo-code="CC500"/);
+  } finally {
+    clearHiddenCreatives();
+    srv.close();
+  }
+});

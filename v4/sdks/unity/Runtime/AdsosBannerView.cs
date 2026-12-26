@@ -61,6 +61,8 @@ namespace Adsos.Sdk
         private string _lastPublisherId = "";
         private Coroutine _loadRoutine;
         private Coroutine _viewRoutine;
+        private Coroutine _closeDelayRoutine;
+        private bool _closeUnlocked = true;
 
         private void Awake()
         {
@@ -348,8 +350,10 @@ namespace Adsos.Sdk
 
             _viewAnchorSig = filled.viewAnchorToken ?? "";
             _firstViewableAt = "";
+            var zc = AdsosUnityStyleBridge.ResolveZoneControls(filled);
             var needsPixelGate = requireViewportPixelForImpression ||
-                string.Equals(filled.format, "native_feed", StringComparison.OrdinalIgnoreCase);
+                string.Equals(filled.format, "native_feed", StringComparison.OrdinalIgnoreCase) ||
+                (zc != null && zc.appNativeRequireViewport1px);
             if (needsPixelGate)
             {
                 var gateWait = new WaitForSeconds(0.1f);
@@ -392,7 +396,16 @@ namespace Adsos.Sdk
             }
 
             var comp = decision?.compliance;
-            var showClose = comp != null && comp.one_click_close_required;
+            var zc = AdsosUnityStyleBridge.ResolveZoneControls(decision);
+            var mandatoryClose = comp != null && comp.one_click_close_required;
+            var showClose = mandatoryClose || (zc != null && zc.closeable);
+            int delaySec = mandatoryClose ? 0 : (zc != null && zc.closeDelaySec > 0 ? Math.Min(5, zc.closeDelaySec) : 0);
+            _closeUnlocked = delaySec <= 0;
+            if (_closeDelayRoutine != null) { StopCoroutine(_closeDelayRoutine); _closeDelayRoutine = null; }
+            if (showClose && delaySec > 0 && gameObject.activeInHierarchy)
+            {
+                _closeDelayRoutine = StartCoroutine(UnlockCloseAfterDelayCoroutine(delaySec));
+            }
             if (adLabelText != null)
             {
                 var showLabel = comp == null || comp.ad_label_required || !string.IsNullOrEmpty(comp.ad_label_text);
@@ -450,18 +463,33 @@ namespace Adsos.Sdk
             if (closeButton != null)
             {
                 closeButton.gameObject.SetActive(showClose);
+                closeButton.interactable = _closeUnlocked;
             }
+        }
+
+        private IEnumerator UnlockCloseAfterDelayCoroutine(int delaySec)
+        {
+            yield return new WaitForSeconds(delaySec);
+            _closeUnlocked = true;
+            if (closeButton != null) closeButton.interactable = true;
+            _closeDelayRoutine = null;
         }
 
         public void OnAdClicked()
         {
             if (_passbackActive || _activeDecision == null || client == null) return;
+            var d = _activeDecision;
             long elapsedMs = _renderedAtRealtime > 0f ? (long)Mathf.Max(0f, (Time.realtimeSinceStartup - _renderedAtRealtime) * 1000f) : 0L;
             int ratioBps = ComputeCurrentViewportRatioBps();
-            var clickPlan = client.ResolveDualTrackClick(_activeDecision);
+            var clickPlan = client.ResolveDualTrackClick(d);
             if (clickPlan == null || clickPlan.shouldPostAsyncClick)
             {
-                client.StartCoroutine(client.TrackClick(_activeDecision, elapsedMs, ratioBps));
+                client.StartCoroutine(client.TrackClick(d, elapsedMs, ratioBps));
+            }
+            if (d.hideAfterClickSec > 0)
+            {
+                StopActiveRoutines();
+                gameObject.SetActive(false);
             }
             if (clickPlan != null && !string.IsNullOrEmpty(clickPlan.url))
             {
@@ -469,7 +497,7 @@ namespace Adsos.Sdk
             }
             else
             {
-                client.OpenSafeLanding(_activeDecision);
+                client.OpenSafeLanding(d);
             }
         }
 
@@ -505,6 +533,7 @@ namespace Adsos.Sdk
 
         public void OnCloseClicked()
         {
+            if (!_closeUnlocked) return;
             StopActiveRoutines();
             if (_activeDecision != null && !_rendered && !_passbackActive && client != null)
             {
@@ -563,6 +592,7 @@ namespace Adsos.Sdk
         {
             if (_loadRoutine != null) { StopCoroutine(_loadRoutine); _loadRoutine = null; }
             if (_viewRoutine != null) { StopCoroutine(_viewRoutine); _viewRoutine = null; }
+            if (_closeDelayRoutine != null) { StopCoroutine(_closeDelayRoutine); _closeDelayRoutine = null; }
         }
 
         private void OnDestroy()

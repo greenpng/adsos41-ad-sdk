@@ -6,7 +6,7 @@
   <block tt:if="{{presentationMode === 'banner'}}">
     <view class="adsos-mp-banner-frame" bindtap="onTap">
       <image class="adsos-mp-img" tt:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" bindload="onAssetLoad" binderror="onAssetError" />
-      <video class="adsos-mp-video" tt:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" />
+      <video class="adsos-mp-video" tt:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" muted="{{videoMuted}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" />
       <rich-text class="adsos-mp-rich" tt:elif="{{decision.html}}" nodes="{{decision.html}}" />
       <view class="adsos-mp-fallback" tt:else>
         <text class="adsos-mp-fallback-title">{{decision.title || sponsorName}}</text>
@@ -24,7 +24,7 @@
     <view class="adsos-mp-native-card" bindtap="onTap">
       <view class="adsos-mp-native-media-wrap" tt:if="{{decision.imageUrl || decision.videoUrl}}">
         <image class="adsos-mp-native-img" tt:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" bindload="onAssetLoad" binderror="onAssetError" />
-        <video class="adsos-mp-native-video" tt:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" />
+        <video class="adsos-mp-native-video" tt:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" muted="{{videoMuted}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" />
         <view class="adsos-mp-corner-pill" catchtap="onOpenFeedback">
           <text class="adsos-mp-pill-label">{{adLabel}} · ⓘ</text>
         </view>
@@ -43,6 +43,7 @@
         </view>
         <text class="adsos-mp-native-title">{{decision.title || sponsorName}}</text>
         <text class="adsos-mp-native-body" tt:if="{{decision.body}}">{{decision.body}}</text>
+        <view class="adsos-mp-promo-pill" tt:if="{{promoCode}}" catchtap="onCopyPromo"><text>Code: {{promoCode}}</text></view>
         <view class="adsos-mp-native-footer">
           <text class="adsos-mp-native-badge">{{adLabel}}</text>
           <view class="adsos-mp-cta-pill"><text>{{ctaText}}</text></view>
@@ -57,7 +58,7 @@
       <view class="adsos-mp-modal-card">
         <view class="adsos-mp-modal-hero" bindtap="onTap">
           <image class="adsos-mp-modal-img" tt:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" bindload="onAssetLoad" binderror="onAssetError" />
-          <video class="adsos-mp-modal-video" tt:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" />
+          <video class="adsos-mp-modal-video" tt:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" muted="{{videoMuted}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" />
           <view class="adsos-mp-corner-pill adsos-mp-corner-pill-left" catchtap="onOpenFeedback">
             <text class="adsos-mp-pill-label">{{adLabel}} · ⓘ</text>
           </view>
@@ -78,6 +79,7 @@
             </view>
           </view>
           <text class="adsos-mp-native-body" tt:if="{{decision.body}}">{{decision.body}}</text>
+          <view class="adsos-mp-promo-pill" tt:if="{{promoCode}}" catchtap="onCopyPromo"><text>Code: {{promoCode}}</text></view>
           <view class="adsos-mp-cta-pill adsos-mp-cta-pill-full"><text>{{ctaText}}</text></view>
         </view>
       </view>
@@ -106,10 +108,11 @@
           <view class="adsos-mp-endcard-monogram" tt:else><text>{{brandInitials}}</text></view>
           <text class="adsos-mp-endcard-title">{{decision.title || sponsorName}}</text>
           <text class="adsos-mp-endcard-sub">{{decision.body || sponsorName}}</text>
+          <view class="adsos-mp-promo-pill" tt:if="{{promoCode}}" catchtap="onCopyPromo"><text>Code: {{promoCode}}</text></view>
           <view class="adsos-mp-cta-pill adsos-mp-cta-pill-full"><text>{{ctaText}}</text></view>
         </view>
         <view class="adsos-mp-modal-hero" tt:else bindtap="onTap">
-          <video class="adsos-mp-modal-video" tt:if="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" autoplay="{{true}}" bindloadedmetadata="onAssetLoad" bindended="onVideoEnded" binderror="onAssetError" />
+          <video class="adsos-mp-modal-video" tt:if="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" autoplay="{{true}}" muted="{{videoMuted}}" bindloadedmetadata="onAssetLoad" bindended="onVideoEnded" binderror="onAssetError" />
           <image class="adsos-mp-modal-img" tt:elif="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" bindload="onAssetLoad" binderror="onAssetError" />
           <view class="adsos-mp-modal-body">
             <text class="adsos-mp-modal-title">{{decision.title || sponsorName}}</text>

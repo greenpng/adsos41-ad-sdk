@@ -8,8 +8,8 @@ public enum AdsosInterstitialHTMLBuilder {
         locale: String = "en",
         countdownSeconds: Int? = nil
     ) -> String {
-        let tokens = style ?? AdsosStyleTokens.parse(descriptor: decision.style)
-        let countdown = max(0, countdownSeconds ?? tokens.countdownSeconds)
+        let tokens = style ?? AdsosStyleTokens.parse(decision: decision)
+        let countdown = max(0, countdownSeconds ?? decision.zoneControls?.closeDelaySec ?? tokens.countdownSeconds)
         let pack = AdsosClient.complianceI18nLabels[locale] ?? AdsosClient.complianceI18nLabels["en"]!
         let adBadge = AdsosStyleTokens.escapeHTML(
             (decision.compliance?.ad_label_text?.isEmpty == false)
@@ -20,6 +20,11 @@ public enum AdsosInterstitialHTMLBuilder {
         let body = AdsosStyleTokens.escapeHTML(decision.body ?? "Explore this curated offer from our sponsor.")
         let sponsor = AdsosStyleTokens.escapeHTML((decision.sponsor?.isEmpty == false) ? decision.sponsor! : "Sponsor")
         let cta = AdsosStyleTokens.escapeHTML((decision.cta?.isEmpty == false) ? decision.cta! : tokens.ctaLabel)
+        let promoHtml: String = {
+            let trimmed = (decision.promoCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "" }
+            return "<div class=\"adsos-promo\" data-adsos-promo=\"1\">Code: \(AdsosStyleTokens.escapeHTML(trimmed))</div>"
+        }()
         let closeText = countdown > 0 ? "\(countdown)s" : "×"
         let safeImg = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl)?.absoluteString ?? ""
         let heroHtml = !safeImg.isEmpty
@@ -55,6 +60,7 @@ public enum AdsosInterstitialHTMLBuilder {
             <div class="adsos-sponsor">\(sponsor)</div>
             <h2 class="adsos-title">\(title)</h2>
             <p class="adsos-body">\(body)</p>
+            \(promoHtml)
             <span class="adsos-cta">\(cta)</span>
           </div>
         </section></body></html>
@@ -96,6 +102,7 @@ public final class AdsosInterstitialOverlayView: UIView {
     private let endCardSponsorLabel = UILabel()
     private let endCardTitleLabel = UILabel()
     private let endCardBodyLabel = UILabel()
+    private let endCardPromoLabel = UILabel()
     private let endCardCtaButton = UIButton(type: .system)
     private let adPillLabel = UILabel()
     private let closeButton = UIButton(type: .system)
@@ -151,6 +158,13 @@ public final class AdsosInterstitialOverlayView: UIView {
         endCardBodyLabel.font = UIFont.systemFont(ofSize: 14, weight: .regular)
         endCardBodyLabel.numberOfLines = 4
 
+        endCardPromoLabel.font = UIFont.systemFont(ofSize: 12, weight: .bold)
+        endCardPromoLabel.textAlignment = .center
+        endCardPromoLabel.layer.cornerRadius = 10
+        endCardPromoLabel.layer.borderWidth = 1
+        endCardPromoLabel.layer.masksToBounds = true
+        endCardPromoLabel.isHidden = true
+
         var ctaCfg = UIButton.Configuration.filled()
         ctaCfg.cornerStyle = .capsule
         ctaCfg.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
@@ -160,6 +174,7 @@ public final class AdsosInterstitialOverlayView: UIView {
         endStack.addArrangedSubview(endCardSponsorLabel)
         endStack.addArrangedSubview(endCardTitleLabel)
         endStack.addArrangedSubview(endCardBodyLabel)
+        endStack.addArrangedSubview(endCardPromoLabel)
         endStack.addArrangedSubview(endCardCtaButton)
 
         adPillLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
@@ -240,6 +255,11 @@ public final class AdsosInterstitialOverlayView: UIView {
         endCardSponsorLabel.text = (decision.sponsor?.isEmpty == false) ? decision.sponsor : (pack["adLabel"] ?? "Sponsored")
         endCardTitleLabel.text = (decision.title?.isEmpty == false) ? decision.title : "Featured Offer"
         endCardBodyLabel.text = (decision.body?.isEmpty == false) ? decision.body : "Tap below to learn more."
+        let promoText = (decision.promoCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        endCardPromoLabel.isHidden = promoText.isEmpty
+        endCardPromoLabel.text = promoText.isEmpty ? nil : "  Code: \(promoText)  "
+        endCardPromoLabel.textColor = tokens.accentUIColor
+        endCardPromoLabel.layer.borderColor = tokens.accentUIColor.cgColor
 
         var ctaCfg = endCardCtaButton.configuration ?? UIButton.Configuration.filled()
         ctaCfg.baseBackgroundColor = tokens.ctaBgUIColor
@@ -340,7 +360,7 @@ public final class AdsosInterstitialAd {
     public func loadDecision(_ decision: AdsosClient.Decision) {
         self.decision = decision
         self.rendered = false
-        let tokens = AdsosStyleTokens.parse(descriptor: decision.style)
+        let tokens = AdsosStyleTokens.parse(decision: decision)
         self.remainingCountdownSeconds = tokens.countdownSeconds
         onLoaded?(decision)
     }

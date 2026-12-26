@@ -15,18 +15,43 @@ namespace Adsos.Sdk
             return new Color(c.R, c.G, c.B, c.A);
         }
 
+        public static AdsosZoneControls ResolveZoneControls(AdsosDecision decision)
+        {
+            if (decision == null) return null;
+            if (!string.IsNullOrWhiteSpace(decision.rawZoneControlsJson))
+            {
+                return AdsosZoneControls.ParseJson(decision.rawZoneControlsJson);
+            }
+            return decision.zoneControls;
+        }
+
+        public static AdsosRewardPolicy ResolveRewardPolicy(AdsosDecision decision)
+        {
+            if (decision == null) return null;
+            if (!string.IsNullOrWhiteSpace(decision.rawRewardPolicyJson))
+            {
+                return AdsosRewardPolicy.ParseJson(decision.rawRewardPolicyJson);
+            }
+            return decision.rewardPolicy;
+        }
+
         public static AdsosStyleTokens ResolveTokens(AdsosDecision decision, bool systemDark = false)
         {
             if (decision == null) return AdsosStyleTokens.Defaults(systemDark);
+            AdsosStyleTokens baseTokens;
             if (!string.IsNullOrWhiteSpace(decision.rawStyleJson))
             {
-                return AdsosStyleTokens.ParseJson(decision.rawStyleJson, systemDark);
+                baseTokens = AdsosStyleTokens.ParseJson(decision.rawStyleJson, systemDark);
             }
-            if (decision.style != null)
+            else if (decision.style != null)
             {
-                return AdsosStyleTokens.FromDescriptor(decision.style, systemDark);
+                baseTokens = AdsosStyleTokens.FromDescriptor(decision.style, systemDark);
             }
-            return AdsosStyleTokens.Defaults(systemDark);
+            else
+            {
+                baseTokens = AdsosStyleTokens.Defaults(systemDark);
+            }
+            return baseTokens.ApplyZoneControls(ResolveZoneControls(decision));
         }
 
         public static Font LoadDefaultFont()

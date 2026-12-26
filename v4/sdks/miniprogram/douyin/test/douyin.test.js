@@ -195,3 +195,24 @@ test('Douyin Mini-Program commercial UI: in-frame corner pill, 4 presentations, 
   assert.ok(events.some((e) => e.name === 'reward' && e.detail.rewardUnlocked === true));
   inst.cleanupObservers();
 });
+
+
+test('Douyin Mini-Program Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promoCode, appNativeRequireViewport1px, and hideAfterClickSec', () => {
+  dySdk.clearHiddenCreatives();
+  const vars = dySdk.buildStyleVarString(null, {
+    zoneControls: { themeMode: 'custom', accentColor: '#059669', borderRadiusPx: 16 }
+  });
+  assert.match(vars, /--adsos-cta-bg:#059669;/);
+  assert.match(vars, /--adsos-radius:16px;/);
+
+  const rp = dySdk.resolveRewardDisplay({ rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500 } }, 'en');
+  assert.equal(rp.rewardLabel, '+500 Gems');
+  assert.equal(rp.formatWatching(5), 'Watch 5s for +500 Gems');
+  assert.equal(rp.formatUnlocked(), '+500 Gems Unlocked ✓');
+
+  const dec = { campaignId: 'cmp_dy_j', hideAfterClickSec: 45, zoneControls: { appNativeRequireViewport1px: true } };
+  assert.equal(dySdk.recordCreativeClickHide(dec, 1000), true);
+  assert.equal(dySdk.isCreativeHidden(dec, 20000), true);
+  assert.equal(dySdk.isCreativeHidden(dec, 50000), false);
+  dySdk.clearHiddenCreatives();
+});

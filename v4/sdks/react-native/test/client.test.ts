@@ -309,9 +309,71 @@ test('React Native commercial UI: resolveStyleTokens/Layout (L1/L2) and componen
   assert.match(interSrc, /export function AdsosInterstitialModal/);
   assert.match(interSrc, /width:\s*44,\s*\n\s*height:\s*44,\s*\n\s*borderRadius:\s*22/);
   assert.match(rewSrc, /export function AdsosRewardedModal/);
-  assert.match(rewSrc, /Reward Unlocked ✓/);
+  assert.match(rewSrc, /resolveRewardDisplay/);
   assert.match(rewSrc, /adsos-rewarded-endcard/);
   assert.match(barrelSrc, /AdsosNativeCard/);
   assert.match(barrelSrc, /AdsosInterstitialModal/);
   assert.match(barrelSrc, /AdsosRewardedModal/);
+});
+
+
+test('React Native Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promoCode, appNativeRequireViewport1px, and hideAfterClickSec', async () => {
+  const {
+    resolveZoneControls,
+    resolveStyleTokens,
+    resolveRewardDisplay,
+    recordCreativeClickHide,
+    isCreativeHidden,
+    clearHiddenCreatives,
+  } = await import('../src/index.ts');
+
+  clearHiddenCreatives();
+  const rawZc = {
+    themeMode: 'custom' as const,
+    bgColor: '#ecfdf5',
+    textColor: '#064e3b',
+    accentColor: '#059669',
+    borderRadiusPx: 18,
+    closeDelaySec: 3,
+    videoStartMuted: true,
+    appNativeRequireViewport1px: true,
+  };
+  const zc = resolveZoneControls(rawZc);
+  assert.equal(zc.accentColor, '#059669');
+  assert.equal(zc.borderRadiusPx, 18);
+  assert.equal(zc.closeDelaySec, 3);
+  assert.equal(zc.videoStartMuted, true);
+  assert.equal(zc.appNativeRequireViewport1px, true);
+
+  const styled = resolveStyleTokens({ tokens: { cta_bg: '#1d4ed8' } }, { zoneControls: zc });
+  assert.equal(styled.ctaBg, '#059669');
+  assert.equal(styled.borderRadiusNum, 18);
+  assert.equal(styled.bgColor, '#ecfdf5');
+
+  const dec = {
+    requestId: 'r_rn_j', auctionId: 'a', campaignId: 'cmp_rn_j', creativeId: 'cr',
+    billingModel: 'CPM', format: 'rewarded', width: 320, height: 480, kind: 'video',
+    rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500 },
+    promoCode: 'RN500',
+    hideAfterClickSec: 60,
+    zoneControls: rawZc,
+    trackers: { impression: '', viewability: '', click: '' },
+  };
+  const rp = resolveRewardDisplay(dec, 'en');
+  assert.equal(rp.rewardAmount, 500);
+  assert.equal(rp.rewardItem, 'Gems');
+  assert.equal(rp.formatWatching(5), 'Watch 5s for +500 Gems');
+  assert.equal(rp.formatUnlocked(), '+500 Gems Unlocked ✓');
+
+  assert.equal(recordCreativeClickHide(dec, 1000), true);
+  assert.equal(isCreativeHidden(dec, 20000), true);
+  assert.equal(isCreativeHidden(dec, 70000), false);
+  clearHiddenCreatives();
+
+  const bannerSrc = fs.readFileSync(path.resolve(__dirname, '../src/banner.tsx'), 'utf8');
+  const rewSrc = fs.readFileSync(path.resolve(__dirname, '../src/rewarded-modal.tsx'), 'utf8');
+  assert.match(bannerSrc, /appNativeRequireViewport1px/);
+  assert.match(bannerSrc, /recordCreativeClickHide/);
+  assert.match(rewSrc, /resolveRewardDisplay/);
+  assert.match(rewSrc, /adsos-promo-code-pill/);
 });

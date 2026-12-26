@@ -38,6 +38,185 @@ class AdsosStyleLayout {
   }
 }
 
+/// Publisher-configured zone UI harmony & runtime controls synced from Publisher Console.
+class AdsosZoneControls {
+  final String themeMode;
+  final String? bgColor;
+  final String? textColor;
+  final String? accentColor;
+  final int? borderRadiusPx;
+  final String? fontFamily;
+  final int? autoRefreshSec;
+  final int? lazyLoadMarginPx;
+  final int? maxAdsPerPage;
+  final bool? closeable;
+  final int? closeDelaySec;
+  final bool? videoStartMuted;
+  final bool? responsiveScale;
+  final bool? appNativeRequireViewport1px;
+  final String? vastExternalCpmTrigger;
+  final String? gamAdUnit;
+
+  const AdsosZoneControls({
+    this.themeMode = '',
+    this.bgColor,
+    this.textColor,
+    this.accentColor,
+    this.borderRadiusPx,
+    this.fontFamily,
+    this.autoRefreshSec,
+    this.lazyLoadMarginPx,
+    this.maxAdsPerPage,
+    this.closeable,
+    this.closeDelaySec,
+    this.videoStartMuted,
+    this.responsiveScale,
+    this.appNativeRequireViewport1px,
+    this.vastExternalCpmTrigger,
+    this.gamAdUnit,
+  });
+
+  static AdsosZoneControls? parse(Object? raw) {
+    if (raw is! Map) return null;
+    String? pickStr(List<String> keys) {
+      for (final k in keys) {
+        final v = raw[k];
+        if (v != null) {
+          final s = v.toString().trim();
+          if (s.isNotEmpty) return s;
+        }
+      }
+      return null;
+    }
+
+    int? pickInt(List<String> keys) {
+      for (final k in keys) {
+        final v = raw[k];
+        if (v is int) return v;
+        if (v is num) return v.toInt();
+        if (v is String) {
+          final parsed = int.tryParse(v.trim());
+          if (parsed != null) return parsed;
+        }
+      }
+      return null;
+    }
+
+    bool? pickBool(List<String> keys) {
+      for (final k in keys) {
+        final v = raw[k];
+        if (v is bool) return v;
+        if (v is String) {
+          final low = v.trim().toLowerCase();
+          if (low == 'true' || low == '1') return true;
+          if (low == 'false' || low == '0') return false;
+        }
+      }
+      return null;
+    }
+
+    final delay = pickInt(const <String>['closeDelaySec', 'close_delay_sec']);
+    return AdsosZoneControls(
+      themeMode: pickStr(const <String>['themeMode', 'theme_mode']) ?? '',
+      bgColor: pickStr(const <String>['bgColor', 'bg_color']),
+      textColor: pickStr(const <String>['textColor', 'text_color']),
+      accentColor: pickStr(const <String>['accentColor', 'accent_color']),
+      borderRadiusPx: pickInt(const <String>['borderRadiusPx', 'border_radius_px']),
+      fontFamily: pickStr(const <String>['fontFamily', 'font_family']),
+      autoRefreshSec: pickInt(const <String>['autoRefreshSec', 'auto_refresh_sec']),
+      lazyLoadMarginPx: pickInt(const <String>['lazyLoadMarginPx', 'lazy_load_margin_px']),
+      maxAdsPerPage: pickInt(const <String>['maxAdsPerPage', 'max_ads_per_page']),
+      closeable: pickBool(const <String>['closeable']),
+      closeDelaySec: delay?.clamp(0, 5).toInt(),
+      videoStartMuted: pickBool(const <String>['videoStartMuted', 'video_start_muted']),
+      responsiveScale: pickBool(const <String>['responsiveScale', 'responsive_scale']),
+      appNativeRequireViewport1px: pickBool(const <String>[
+        'appNativeRequireViewport1px',
+        'app_native_require_viewport_1px_before_imp',
+        'app_native_require_viewport_1px',
+      ]),
+      vastExternalCpmTrigger: pickStr(const <String>['vastExternalCpmTrigger', 'vast_external_cpm_trigger']),
+      gamAdUnit: pickStr(const <String>['gamAdUnit', 'gam_ad_unit']),
+    );
+  }
+}
+
+/// Advertiser rewarded policy metadata emitted on rewarded decisions.
+class AdsosRewardPolicy {
+  final String rewardItem;
+  final int rewardAmount;
+  final String? verifyMode;
+
+  const AdsosRewardPolicy({
+    this.rewardItem = 'Reward',
+    this.rewardAmount = 1,
+    this.verifyMode,
+  });
+
+  static AdsosRewardPolicy? parse(Object? raw) {
+    if (raw is! Map) return null;
+    final item = ((raw['rewardItem'] ?? raw['reward_item']) ?? '').toString().trim();
+    final amtRaw = raw['rewardAmount'] ?? raw['reward_amount'];
+    final amt = amtRaw is num ? amtRaw.toInt() : int.tryParse((amtRaw ?? '').toString().trim()) ?? 0;
+    if (item.isEmpty && amt <= 0) return null;
+    final vm = ((raw['verifyMode'] ?? raw['verify_mode']) ?? '').toString().trim();
+    return AdsosRewardPolicy(
+      rewardItem: item.isEmpty ? 'Reward' : item,
+      rewardAmount: amt > 0 ? amt : 1,
+      verifyMode: vm.isEmpty ? null : vm,
+    );
+  }
+}
+
+/// Advertiser DPA SKU product item.
+class AdsosProductItem {
+  final String skuId;
+  final String title;
+  final String? imageUrl;
+  final String? price;
+  final String? originalPrice;
+  final String? discountText;
+  final String? landingUrl;
+
+  const AdsosProductItem({
+    this.skuId = '',
+    this.title = '',
+    this.imageUrl,
+    this.price,
+    this.originalPrice,
+    this.discountText,
+    this.landingUrl,
+  });
+
+  static List<AdsosProductItem> parseList(Object? raw) {
+    if (raw is! List) return const <AdsosProductItem>[];
+    final out = <AdsosProductItem>[];
+    for (final entry in raw) {
+      if (entry is! Map) continue;
+      final sku = ((entry['skuId'] ?? entry['sku_id']) ?? '').toString().trim();
+      final title = (entry['title'] ?? '').toString().trim();
+      if (sku.isEmpty && title.isEmpty) continue;
+      String? optStr(String a, [String? b]) {
+        final v = entry[a] ?? (b != null ? entry[b] : null);
+        if (v == null) return null;
+        final s = v.toString().trim();
+        return s.isEmpty ? null : s;
+      }
+
+      out.add(AdsosProductItem(
+        skuId: sku,
+        title: title,
+        imageUrl: optStr('imageUrl', 'image_url'),
+        price: optStr('price'),
+        originalPrice: optStr('originalPrice', 'original_price'),
+        discountText: optStr('discountText', 'discount_text'),
+        landingUrl: optStr('landingUrl', 'landing_url'),
+      ));
+    }
+    return out;
+  }
+}
+
 /// L1/L2 commercial style token parser conforming to `adsos.ad-style/v1`.
 /// Rejects CSS/script injection tokens and falls back cleanly to crisp light/dark palettes.
 class AdsosStyleTokens {
@@ -76,6 +255,7 @@ class AdsosStyleTokens {
   final double cornerRadius;
   final double padding;
   final int countdownSeconds;
+  final String fontFamily;
   final AdsosStyleLayout layout;
   final Map<String, String> rawTokens;
 
@@ -98,6 +278,7 @@ class AdsosStyleTokens {
     this.cornerRadius = 12.0,
     this.padding = 12.0,
     this.countdownSeconds = 5,
+    this.fontFamily = '',
     this.layout = const AdsosStyleLayout(),
     this.rawTokens = const <String, String>{},
   });
@@ -299,7 +480,85 @@ class AdsosStyleTokens {
     return norm;
   }
 
+  AdsosStyleTokens applyZoneControls(AdsosZoneControls? controls) {
+    if (controls == null) return this;
+    final mode = controls.themeMode.trim().toLowerCase();
+    var nextDark = darkMode;
+    var nextBg = bgColor;
+    var nextText = textColor;
+    var nextMuted = mutedTextColor;
+    var nextBorder = borderColor;
+    if (mode == 'dark' && !darkMode) {
+      nextDark = true;
+      nextBg = defaultDarkBg;
+      nextText = defaultDarkText;
+      nextMuted = defaultDarkMuted;
+      nextBorder = defaultDarkBorder;
+    } else if (mode == 'light' && darkMode) {
+      nextDark = false;
+      nextBg = defaultLightBg;
+      nextText = defaultLightText;
+      nextMuted = defaultLightMuted;
+      nextBorder = defaultLightBorder;
+    }
+
+    final customBg = normalizeHexColor(controls.bgColor, '');
+    final customText = normalizeHexColor(controls.textColor, '');
+    final customAccent = normalizeHexColor(controls.accentColor, '');
+    final nextRadius = controls.borderRadiusPx != null
+        ? controls.borderRadiusPx!.clamp(0, 32).toDouble()
+        : cornerRadius;
+    final nextFont = sanitizeTokenValue(controls.fontFamily) ?? fontFamily;
+    final nextCountdown = controls.closeDelaySec != null
+        ? controls.closeDelaySec!.clamp(0, 5).toInt()
+        : countdownSeconds;
+
+    return AdsosStyleTokens(
+      schemaVersion: schemaVersion,
+      styleId: styleId,
+      version: version,
+      level: level,
+      darkMode: nextDark,
+      bgColor: customBg.isEmpty ? nextBg : customBg,
+      textColor: customText.isEmpty ? nextText : customText,
+      mutedTextColor: nextMuted,
+      borderColor: nextBorder,
+      ctaBgColor: customAccent.isEmpty ? ctaBgColor : customAccent,
+      ctaTextColor: ctaTextColor,
+      ctaLabel: ctaLabel,
+      accentColor: customAccent.isEmpty ? accentColor : customAccent,
+      badgeBgColor: badgeBgColor,
+      badgeTextColor: badgeTextColor,
+      cornerRadius: nextRadius,
+      padding: padding,
+      countdownSeconds: nextCountdown,
+      fontFamily: nextFont,
+      layout: layout,
+      rawTokens: rawTokens,
+    );
+  }
+
+  static AdsosStyleTokens resolveForDecision(Map<String, dynamic>? decision, {bool systemDark = false}) {
+    final rawStyle = decision?['style'];
+    final base = parse(rawStyle is Map<String, dynamic> ? rawStyle : null, systemDark: systemDark);
+    final zc = AdsosZoneControls.parse(decision?['zoneControls'] ?? decision?['zone_controls']);
+    return base.applyZoneControls(zc);
+  }
+
+  static String extractPromoCode(Map<String, dynamic>? decision) {
+    if (decision == null) return '';
+    return ((decision['promoCode'] ?? decision['promo_code']) ?? '').toString().trim();
+  }
+
+  static int extractHideAfterClickSec(Map<String, dynamic>? decision) {
+    if (decision == null) return 0;
+    final raw = decision['hideAfterClickSec'] ?? decision['hide_after_click_sec'];
+    final secs = raw is num ? raw.toInt() : int.tryParse((raw ?? '').toString().trim()) ?? 0;
+    return secs > 0 ? secs : 0;
+  }
+
   String toCssVariables() {
+    final fontPart = fontFamily.isNotEmpty ? '--adsos-font:$fontFamily;' : '';
     return '--adsos-bg:${toCssColor(bgColor, darkMode ? defaultDarkBg : defaultLightBg)};'
         '--adsos-text:${toCssColor(textColor, darkMode ? defaultDarkText : defaultLightText)};'
         '--adsos-muted:${toCssColor(mutedTextColor, darkMode ? defaultDarkMuted : defaultLightMuted)};'
@@ -310,6 +569,6 @@ class AdsosStyleTokens {
         '--adsos-badge-bg:${toCssColor(badgeBgColor, defaultBadgeBg)};'
         '--adsos-badge-text:${toCssColor(badgeTextColor, defaultBadgeText)};'
         '--adsos-radius:${cornerRadius.round()}px;'
-        '--adsos-pad:${padding.round()}px;';
+        '--adsos-pad:${padding.round()}px;$fontPart';
   }
 }

@@ -158,6 +158,82 @@ export interface AdStyleDescriptor {
   l3_url?: string;
 }
 
+export interface ZoneControls {
+  themeMode?: 'auto_host' | 'light' | 'dark' | 'custom' | string;
+  theme_mode?: string;
+  bgColor?: string;
+  bg_color?: string;
+  textColor?: string;
+  text_color?: string;
+  accentColor?: string;
+  accent_color?: string;
+  borderRadiusPx?: number;
+  border_radius_px?: number;
+  fontFamily?: string;
+  font_family?: string;
+  autoRefreshSec?: number;
+  lazyLoadMarginPx?: number;
+  maxAdsPerPage?: number;
+  closeable?: boolean;
+  closeDelaySec?: number;
+  close_delay_sec?: number;
+  videoStartMuted?: boolean;
+  video_start_muted?: boolean;
+  responsiveScale?: boolean;
+  appNativeRequireViewport1px?: boolean;
+  app_native_require_viewport_1px?: boolean;
+  vastExternalCpmTrigger?: string;
+  gamAdUnit?: string;
+}
+
+export interface ResolvedZoneControls {
+  themeMode: '' | 'auto_host' | 'light' | 'dark' | 'custom';
+  bgColor: string;
+  textColor: string;
+  accentColor: string;
+  borderRadiusPx: number | null;
+  fontFamily: string;
+  closeable: boolean | null;
+  closeDelaySec: number | null;
+  videoStartMuted: boolean | null;
+  appNativeRequireViewport1px: boolean | null;
+}
+
+export interface RewardPolicy {
+  rewardItem?: string;
+  reward_item?: string;
+  rewardAmount?: number;
+  reward_amount?: number;
+  verifyMode?: string;
+  verify_mode?: string;
+}
+
+export interface ResolvedRewardDisplay {
+  hasPolicy: boolean;
+  rewardAmount: number;
+  rewardItem: string;
+  rewardLabel: string;
+  formatWatching: (remainingSec: number) => string;
+  formatUnlocked: () => string;
+}
+
+export interface ProductItem {
+  skuId?: string;
+  sku_id?: string;
+  sku?: string;
+  id?: string;
+  title?: string;
+  imageUrl?: string;
+  image_url?: string;
+  price?: number | string;
+  originalPrice?: number | string;
+  original_price?: number | string;
+  discountText?: string;
+  discount_text?: string;
+  landingUrl?: string;
+  landing_url?: string;
+}
+
 export interface ResolvedStyleTokens {
   theme: 'light' | 'dark';
   bgColor: string;
@@ -172,6 +248,7 @@ export interface ResolvedStyleTokens {
   badgeText: string;
   rewardBg: string;
   rewardText: string;
+  fontFamily: string;
 }
 
 export interface Decision {
@@ -183,19 +260,32 @@ export interface Decision {
   width?: number;
   height?: number;
   durationSec?: number;
+  skipOffsetSec?: number;
   countdownSec?: number;
   kind?: string;
   html?: string;
   imageUrl?: string;
+  image2xUrl?: string;
   iconUrl?: string;
   videoUrl?: string;
   title?: string;
   body?: string;
   cta?: string;
+  sponsor?: string;
   sponsorName?: string;
   brandName?: string;
+  adomain?: string;
   rewardLabel?: string;
   rewardAmount?: number;
+  rewardPolicy?: RewardPolicy;
+  reward_policy?: RewardPolicy;
+  promoCode?: string;
+  promo_code?: string;
+  products?: ProductItem[];
+  hideAfterClickSec?: number;
+  hide_after_click_sec?: number;
+  zoneControls?: ZoneControls;
+  zone_controls?: ZoneControls;
   style?: AdStyleDescriptor;
   landingUrl?: string;
   deepLinkUrl?: string;
@@ -319,9 +409,111 @@ export function sanitizeStyleTokenValue(raw: unknown): string {
   return val;
 }
 
+export function resolveZoneControls(
+  source?: Decision | ZoneControls | null,
+): ResolvedZoneControls {
+  const rawObj = source && typeof source === 'object'
+    ? (('zoneControls' in source && source.zoneControls) || ('zone_controls' in source && source.zone_controls) || source)
+    : null;
+  const raw = rawObj && typeof rawObj === 'object' ? (rawObj as ZoneControls) : null;
+  if (!raw) {
+    return {
+      themeMode: '',
+      bgColor: '',
+      textColor: '',
+      accentColor: '',
+      borderRadiusPx: null,
+      fontFamily: '',
+      closeable: null,
+      closeDelaySec: null,
+      videoStartMuted: null,
+      appNativeRequireViewport1px: null,
+    };
+  }
+  const tRaw = String(raw.themeMode || raw.theme_mode || '').toLowerCase().trim();
+  const themeMode: ResolvedZoneControls['themeMode'] =
+    tRaw === 'light' || tRaw === 'dark' || tRaw === 'custom' || tRaw === 'auto_host' ? tRaw : '';
+  const radiusVal = raw.borderRadiusPx ?? raw.border_radius_px;
+  const closeDelayVal = raw.closeDelaySec ?? raw.close_delay_sec;
+  const vMutedVal = raw.videoStartMuted ?? raw.video_start_muted;
+  const req1pxVal = raw.appNativeRequireViewport1px ?? raw.app_native_require_viewport_1px;
+  return {
+    themeMode,
+    bgColor: sanitizeStyleTokenValue(raw.bgColor || raw.bg_color),
+    textColor: sanitizeStyleTokenValue(raw.textColor || raw.text_color),
+    accentColor: sanitizeStyleTokenValue(raw.accentColor || raw.accent_color),
+    borderRadiusPx: typeof radiusVal === 'number' && Number.isFinite(radiusVal) && radiusVal >= 0 ? Math.min(64, Math.floor(radiusVal)) : null,
+    fontFamily: sanitizeStyleTokenValue(raw.fontFamily || raw.font_family),
+    closeable: typeof raw.closeable === 'boolean' ? raw.closeable : null,
+    closeDelaySec: typeof closeDelayVal === 'number' && Number.isFinite(closeDelayVal) && closeDelayVal >= 0 ? Math.min(5, Math.floor(closeDelayVal)) : null,
+    videoStartMuted: typeof vMutedVal === 'boolean' ? vMutedVal : null,
+    appNativeRequireViewport1px: typeof req1pxVal === 'boolean' ? req1pxVal : null,
+  };
+}
+
+export function resolveRewardDisplay(decision?: Decision | null, locale = 'en'): ResolvedRewardDisplay {
+  const isZh = String(locale || 'en').startsWith('zh');
+  const rp = decision?.rewardPolicy || decision?.reward_policy || null;
+  const rawAmount = rp ? Number(rp.rewardAmount ?? rp.reward_amount ?? 0) : 0;
+  const item = rp ? String(rp.rewardItem || rp.reward_item || '').trim() : '';
+  const hasPolicy = Boolean(rp && ((Number.isFinite(rawAmount) && rawAmount > 0) || item));
+  const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.round(rawAmount) : 0;
+  const rewardLabel = hasPolicy
+    ? `+${amount > 0 ? amount : ''}${item ? `${amount > 0 ? ' ' : ''}${item}` : ''}`.trim()
+    : '';
+  return {
+    hasPolicy,
+    rewardAmount: amount,
+    rewardItem: item,
+    rewardLabel,
+    formatWatching(rem: number) {
+      if (hasPolicy && rewardLabel) {
+        return isZh ? `观看 ${rem}s 领 ${rewardLabel}` : `Watch ${rem}s for ${rewardLabel}`;
+      }
+      return isZh ? `观看 ${rem}s 解锁奖励` : `Reward in ${rem}s`;
+    },
+    formatUnlocked() {
+      if (hasPolicy && rewardLabel) {
+        return isZh ? `${rewardLabel} 已解锁 ✓` : `${rewardLabel} Unlocked ✓`;
+      }
+      return isZh ? '已解锁奖励 ✓' : 'Reward Unlocked ✓';
+    },
+  };
+}
+
+const cocosHiddenCreativeExpiry = new Map<string, number>();
+
+function cocosCreativeHideKey(decision?: Decision | null): string {
+  if (!decision) return '';
+  return String(decision.campaignId || decision.creativeId || decision.requestId || '').trim();
+}
+
+export function recordCreativeClickHide(decision?: Decision | null, nowMs?: number): boolean {
+  if (!decision) return false;
+  const sec = Number(decision.hideAfterClickSec ?? decision.hide_after_click_sec ?? 0);
+  const key = cocosCreativeHideKey(decision);
+  if (!key || !Number.isFinite(sec) || sec <= 0) return false;
+  cocosHiddenCreativeExpiry.set(key, (typeof nowMs === 'number' ? nowMs : Date.now()) + Math.floor(sec) * 1000);
+  return true;
+}
+
+export function isCreativeHidden(decision?: Decision | null, nowMs?: number): boolean {
+  const key = cocosCreativeHideKey(decision);
+  if (!key) return false;
+  const now = typeof nowMs === 'number' ? nowMs : Date.now();
+  const until = cocosHiddenCreativeExpiry.get(key) || 0;
+  if (until > now) return true;
+  if (until > 0) cocosHiddenCreativeExpiry.delete(key);
+  return false;
+}
+
+export function clearHiddenCreatives(): void {
+  cocosHiddenCreativeExpiry.clear();
+}
+
 export function resolveStyleTokens(
   style?: AdStyleDescriptor | Record<string, string> | null,
-  opts?: { theme?: 'light' | 'dark' },
+  opts?: { theme?: 'light' | 'dark'; zoneControls?: ZoneControls | ResolvedZoneControls | null },
 ): ResolvedStyleTokens {
   const rawObj = style && typeof style === 'object'
     ? ('tokens' in style && style.tokens && typeof style.tokens === 'object'
@@ -335,23 +527,25 @@ export function resolveStyleTokens(
     const nv = sanitizeStyleTokenValue(v);
     if (nv) clean[nk] = nv;
   }
-  const theme: 'light' | 'dark' =
-    String(opts?.theme || clean.theme || clean.mode || 'dark').toLowerCase() === 'light' ? 'light' : 'dark';
+  const zc = resolveZoneControls(opts?.zoneControls as ZoneControls | null | undefined);
+  const themeHint = (zc.themeMode === 'dark' || zc.themeMode === 'light') ? zc.themeMode : (opts?.theme || clean.theme || clean.mode || 'dark');
+  const theme: 'light' | 'dark' = String(themeHint).toLowerCase() === 'light' ? 'light' : 'dark';
   const isDark = theme === 'dark';
   return {
     theme,
-    bgColor: clean.bg_color || clean.bg || clean.background || (isDark ? '#0b1120' : '#ffffff'),
-    surfaceColor: clean.surface_color || clean.card_bg || (isDark ? '#1e293b' : '#ffffff'),
-    textColor: clean.text_color || clean.text || clean.color || (isDark ? '#f8fafc' : '#0f172a'),
+    bgColor: zc.bgColor || clean.bg_color || clean.bg || clean.background || (isDark ? '#0b1120' : '#ffffff'),
+    surfaceColor: zc.bgColor || clean.surface_color || clean.card_bg || (isDark ? '#1e293b' : '#ffffff'),
+    textColor: zc.textColor || clean.text_color || clean.text || clean.color || (isDark ? '#f8fafc' : '#0f172a'),
     mutedColor: clean.muted_color || clean.muted || (isDark ? '#cbd5e1' : '#475569'),
     borderColor: clean.border_color || clean.border || (isDark ? '#334155' : '#e2e8f0'),
-    borderRadius: clean.border_radius || clean.radius || '16px',
-    ctaBg: clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8'),
+    borderRadius: (zc.borderRadiusPx !== null ? `${zc.borderRadiusPx}px` : '') || clean.border_radius || clean.radius || '16px',
+    ctaBg: zc.accentColor || clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8'),
     ctaText: clean.cta_text || clean.cta_color || clean.ctatext || '#ffffff',
     badgeBg: clean.badge_bg || 'rgba(15, 23, 42, 0.84)',
     badgeText: clean.badge_text || clean.badge_color || '#f8fafc',
     rewardBg: clean.reward_bg || '#fbbf24',
     rewardText: clean.reward_text || '#0f172a',
+    fontFamily: zc.fontFamily || clean.font_family || "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif",
   };
 }
 

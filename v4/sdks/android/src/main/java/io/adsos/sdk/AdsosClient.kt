@@ -256,6 +256,41 @@ class AdsosClient(
         val sig: String,
     )
 
+    data class ZoneControls(
+        val themeMode: String = "",
+        val bgColor: String? = null,
+        val textColor: String? = null,
+        val accentColor: String? = null,
+        val borderRadiusPx: Int? = null,
+        val fontFamily: String? = null,
+        val autoRefreshSec: Int? = null,
+        val lazyLoadMarginPx: Int? = null,
+        val maxAdsPerPage: Int? = null,
+        val closeable: Boolean? = null,
+        val closeDelaySec: Int? = null,
+        val videoStartMuted: Boolean? = null,
+        val responsiveScale: Boolean? = null,
+        val appNativeRequireViewport1px: Boolean? = null,
+        val vastExternalCpmTrigger: String? = null,
+        val gamAdUnit: String? = null,
+    )
+
+    data class RewardPolicy(
+        val rewardItem: String = "Reward",
+        val rewardAmount: Int = 1,
+        val verifyMode: String? = null,
+    )
+
+    data class ProductItem(
+        val skuId: String = "",
+        val title: String = "",
+        val imageUrl: String? = null,
+        val price: String? = null,
+        val originalPrice: String? = null,
+        val discountText: String? = null,
+        val landingUrl: String? = null,
+    )
+
     data class Decision(
         val requestId: String,
         val auctionId: String,
@@ -290,6 +325,11 @@ class AdsosClient(
         val sponsor: String? = null,
         val iconUrl: String? = null,
         val style: AdsosStyleTokens? = null,
+        val zoneControls: ZoneControls? = null,
+        val rewardPolicy: RewardPolicy? = null,
+        val promoCode: String? = null,
+        val products: List<ProductItem> = emptyList(),
+        val hideAfterClickSec: Int = 0,
     )
 
     data class DualTrackClickResolution(
@@ -432,6 +472,17 @@ class AdsosClient(
         val compliance = compObj?.let { parseCompliance(it) }
         val styleObj = d.optJSONObject("style")
         val styleTokens = styleObj?.let { AdsosStyleTokens.parse(it) }
+        val zcObj = d.optJSONObject("zoneControls") ?: d.optJSONObject("zone_controls")
+        val zoneControls = zcObj?.let { parseZoneControls(it) }
+        val rpObj = d.optJSONObject("rewardPolicy") ?: d.optJSONObject("reward_policy")
+        val rewardPolicy = rpObj?.let { parseRewardPolicy(it) }
+        val promoCode = d.optString("promoCode").ifEmpty { d.optString("promo_code") }.trim().takeIf { it.isNotEmpty() }
+        val products = parseProducts(d.optJSONArray("products"))
+        val hideAfterClickSec = when {
+            d.has("hideAfterClickSec") -> d.optInt("hideAfterClickSec", 0)
+            d.has("hide_after_click_sec") -> d.optInt("hide_after_click_sec", 0)
+            else -> 0
+        }.coerceAtLeast(0)
         val seed = d.optString("viewAnchorToken").ifEmpty { d.optString("view_anchor_token") }.takeIf { it.isNotEmpty() }
         return AdResult.Filled(
             Decision(
@@ -466,8 +517,97 @@ class AdsosClient(
                 sponsor = d.optString("sponsor").takeIf { it.isNotEmpty() },
                 iconUrl = d.optString("iconUrl").ifEmpty { d.optString("icon_url") }.takeIf { it.isNotEmpty() },
                 style = styleTokens,
+                zoneControls = zoneControls,
+                rewardPolicy = rewardPolicy,
+                promoCode = promoCode,
+                products = products,
+                hideAfterClickSec = hideAfterClickSec,
             ),
         )
+    }
+
+    fun parseZoneControls(obj: JSONObject): ZoneControls {
+        fun optStr(vararg keys: String): String? {
+            for (k in keys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    val v = obj.optString(k, "").trim()
+                    if (v.isNotEmpty()) return v
+                }
+            }
+            return null
+        }
+        fun optIntVal(vararg keys: String): Int? {
+            for (k in keys) {
+                if (obj.has(k) && !obj.isNull(k)) return obj.optInt(k)
+            }
+            return null
+        }
+        fun optBoolVal(vararg keys: String): Boolean? {
+            for (k in keys) {
+                if (obj.has(k) && !obj.isNull(k)) return obj.optBoolean(k)
+            }
+            return null
+        }
+        return ZoneControls(
+            themeMode = optStr("themeMode", "theme_mode").orEmpty(),
+            bgColor = optStr("bgColor", "bg_color"),
+            textColor = optStr("textColor", "text_color"),
+            accentColor = optStr("accentColor", "accent_color"),
+            borderRadiusPx = optIntVal("borderRadiusPx", "border_radius_px"),
+            fontFamily = optStr("fontFamily", "font_family"),
+            autoRefreshSec = optIntVal("autoRefreshSec", "auto_refresh_sec"),
+            lazyLoadMarginPx = optIntVal("lazyLoadMarginPx", "lazy_load_margin_px"),
+            maxAdsPerPage = optIntVal("maxAdsPerPage", "max_ads_per_page"),
+            closeable = optBoolVal("closeable"),
+            closeDelaySec = optIntVal("closeDelaySec", "close_delay_sec")?.coerceIn(0, 5),
+            videoStartMuted = optBoolVal("videoStartMuted", "video_start_muted"),
+            responsiveScale = optBoolVal("responsiveScale", "responsive_scale"),
+            appNativeRequireViewport1px = optBoolVal(
+                "appNativeRequireViewport1px",
+                "app_native_require_viewport_1px_before_imp",
+                "app_native_require_viewport_1px",
+            ),
+            vastExternalCpmTrigger = optStr("vastExternalCpmTrigger", "vast_external_cpm_trigger"),
+            gamAdUnit = optStr("gamAdUnit", "gam_ad_unit"),
+        )
+    }
+
+    fun parseRewardPolicy(obj: JSONObject): RewardPolicy? {
+        val item = obj.optString("rewardItem").ifEmpty { obj.optString("reward_item") }.trim()
+        val amount = when {
+            obj.has("rewardAmount") -> obj.optInt("rewardAmount", 0)
+            obj.has("reward_amount") -> obj.optInt("reward_amount", 0)
+            else -> 0
+        }
+        if (item.isEmpty() && amount <= 0) return null
+        return RewardPolicy(
+            rewardItem = item.ifEmpty { "Reward" },
+            rewardAmount = if (amount > 0) amount else 1,
+            verifyMode = obj.optString("verifyMode").ifEmpty { obj.optString("verify_mode") }.trim().takeIf { it.isNotEmpty() },
+        )
+    }
+
+    fun parseProducts(arr: JSONArray?): List<ProductItem> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<ProductItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val skuId = item.optString("skuId").ifEmpty { item.optString("sku_id") }.trim()
+            val title = item.optString("title").trim()
+            if (skuId.isEmpty() && title.isEmpty()) continue
+            out.add(
+                ProductItem(
+                    skuId = skuId,
+                    title = title,
+                    imageUrl = item.optString("imageUrl").ifEmpty { item.optString("image_url") }.trim().takeIf { it.isNotEmpty() },
+                    price = item.optString("price").trim().takeIf { it.isNotEmpty() },
+                    originalPrice = item.optString("originalPrice").ifEmpty { item.optString("original_price") }.trim().takeIf { it.isNotEmpty() },
+                    discountText = item.optString("discountText").ifEmpty { item.optString("discount_text") }.trim().takeIf { it.isNotEmpty() },
+                    landingUrl = item.optString("landingUrl").ifEmpty { item.optString("landing_url") }.trim().takeIf { it.isNotEmpty() },
+                ),
+            )
+        }
+        return out
     }
 
     private fun jsonStringList(arr: JSONArray?): List<String> {

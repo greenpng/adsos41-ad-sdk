@@ -222,5 +222,48 @@ namespace Adsos.Sdk.Core.Tests
             Assert.False(reward.TickSecond());
             Assert.False(reward.TickSecond());
         }
+
+        [Fact]
+        public void ZoneControlsAndRewardPolicy_ParseApplyAndFormatExactRewardCapsule()
+        {
+            const string payload = "{\"ok\":true,\"decision\":{\"requestId\":\"u_w2\",\"zoneControls\":{\"themeMode\":\"custom\",\"bgColor\":\"#0B1120\",\"textColor\":\"#F8FAFC\",\"accentColor\":\"#059669\",\"borderRadiusPx\":18,\"fontFamily\":\"Inter, sans-serif\",\"closeable\":true,\"closeDelaySec\":3,\"videoStartMuted\":true,\"appNativeRequireViewport1px\":true},\"rewardPolicy\":{\"rewardItem\":\"Gems\",\"rewardAmount\":500,\"verifyMode\":\"s2s\"}}}";
+
+            var zcJson = AdsosStyleTokens.ExtractZoneControlsJsonFromPayload(payload);
+            var zc = AdsosZoneControls.ParseJson(zcJson);
+            Assert.NotNull(zc);
+            Assert.Equal("custom", zc.themeMode);
+            Assert.Equal("#059669", zc.accentColor);
+            Assert.Equal(18, zc.borderRadiusPx);
+            Assert.Equal(3, zc.closeDelaySec);
+            Assert.True(zc.hasVideoStartMuted && zc.videoStartMuted);
+            Assert.True(zc.appNativeRequireViewport1px);
+
+            var merged = AdsosStyleTokens.Defaults().ApplyZoneControls(zc);
+            Assert.Equal("#0B1120", merged.BgColor);
+            Assert.Equal("#F8FAFC", merged.TextColor);
+            Assert.Equal("#059669", merged.AccentColor);
+            Assert.Equal("#059669", merged.CtaBgColor);
+            Assert.Equal(18f, merged.CornerRadiusPx);
+            Assert.Equal(3, merged.CountdownSeconds);
+            Assert.Contains("--adsos-font:Inter, sans-serif;", merged.ToCssVariables());
+
+            var rpJson = AdsosStyleTokens.ExtractRewardPolicyJsonFromPayload(payload);
+            var rp = AdsosRewardPolicy.ParseJson(rpJson);
+            Assert.NotNull(rp);
+            Assert.Equal("Gems", rp.rewardItem);
+            Assert.Equal(500, rp.rewardAmount);
+            Assert.Equal("s2s", rp.verifyMode);
+
+            var state = AdsosRewardState.FromPolicy(2, rp, initiallyMuted: zc.videoStartMuted);
+            Assert.True(state.IsMuted);
+            Assert.Equal("Watch 2s for +500 Gems", state.CapsuleText);
+            Assert.False(state.TickSecond());
+            Assert.Equal("Watch 1s for +500 Gems", state.CapsuleText);
+            Assert.True(state.TickSecond());
+            Assert.Equal("+500 Gems Unlocked ✓", state.CapsuleText);
+            Assert.Equal("Gems", state.RewardItem.type);
+            Assert.Equal(500, state.RewardItem.amount);
+            Assert.False(state.TickSecond());
+        }
     }
 }

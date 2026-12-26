@@ -44,6 +44,7 @@ namespace Adsos.Sdk
         private Text _sponsorText;
         private Text _titleText;
         private Text _bodyText;
+        private Text _promoText;
         private Button _ctaButton;
         private Image _ctaImage;
         private Text _ctaLabel;
@@ -143,7 +144,11 @@ namespace Adsos.Sdk
             PositionRect(_titleText.rectTransform, new Vector2(18f, -264f), new Vector2(328f, 52f));
 
             _bodyText = AdsosUnityStyleBridge.CreateLabel(stageGo.transform, "Body", "Watch to unlock your reward.", 13, new Color(0.796f, 0.835f, 0.882f, 1f), TextAnchor.UpperLeft, FontStyle.Normal);
-            PositionRect(_bodyText.rectTransform, new Vector2(18f, -320f), new Vector2(328f, 76f));
+            PositionRect(_bodyText.rectTransform, new Vector2(18f, -320f), new Vector2(328f, 64f));
+
+            _promoText = AdsosUnityStyleBridge.CreateLabel(stageGo.transform, "PromoCode", "", 11, new Color(0.145f, 0.388f, 0.922f, 1f), TextAnchor.MiddleLeft, FontStyle.Bold);
+            PositionRect(_promoText.rectTransform, new Vector2(18f, -392f), new Vector2(328f, 22f));
+            _promoText.gameObject.SetActive(false);
 
             _ctaButton = AdsosUnityStyleBridge.CreatePillButton(
                 stageGo.transform, "CtaButton", "Install Now", new Color(0.145f, 0.388f, 0.922f, 1f),
@@ -205,7 +210,17 @@ namespace Adsos.Sdk
             _decision = decision;
             _rendered = false;
             var tokens = AdsosUnityStyleBridge.ResolveTokens(decision, systemDark: true);
-            _rewardState = new AdsosRewardState(durationSeconds, rewardItem ?? new AdsosRewardItem());
+            var zc = AdsosUnityStyleBridge.ResolveZoneControls(decision);
+            var rp = AdsosUnityStyleBridge.ResolveRewardPolicy(decision);
+            bool startMuted = zc != null && zc.hasVideoStartMuted && zc.videoStartMuted;
+            if (rewardItem != null)
+            {
+                _rewardState = new AdsosRewardState(durationSeconds, rewardItem, startMuted, useExactRewardLabel: rp != null);
+            }
+            else
+            {
+                _rewardState = AdsosRewardState.FromPolicy(durationSeconds, rp, startMuted);
+            }
 
             if (_stageImage != null) _stageImage.color = AdsosUnityStyleBridge.ToUnityColor(tokens.BgRgba);
             if (_sponsorText != null)
@@ -222,6 +237,13 @@ namespace Adsos.Sdk
             {
                 _bodyText.text = !string.IsNullOrEmpty(decision.body) ? decision.body : "Watch through to unlock your reward.";
                 _bodyText.color = AdsosUnityStyleBridge.ToUnityColor(tokens.MutedTextRgba);
+            }
+            if (_promoText != null)
+            {
+                var promo = (decision.promoCode ?? "").Trim();
+                _promoText.gameObject.SetActive(!string.IsNullOrEmpty(promo));
+                _promoText.text = string.IsNullOrEmpty(promo) ? "" : ("Code: " + promo);
+                _promoText.color = AdsosUnityStyleBridge.ToUnityColor(tokens.AccentRgba);
             }
             if (_ctaImage != null) _ctaImage.color = AdsosUnityStyleBridge.ToUnityColor(tokens.CtaBgRgba);
             if (_ctaLabel != null)

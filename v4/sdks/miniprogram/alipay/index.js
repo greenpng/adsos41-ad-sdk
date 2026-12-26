@@ -506,6 +506,89 @@ function sanitizeStyleTokenValue(raw) {
   return val;
 }
 
+function resolveZoneControls(source) {
+  var raw = source && typeof source === 'object'
+    ? (source.zoneControls || source.zone_controls || source)
+    : null;
+  if (!raw || typeof raw !== 'object') return {};
+  var themeRaw = String(raw.themeMode || raw.theme_mode || '').toLowerCase().trim();
+  var themeMode = (themeRaw === 'light' || themeRaw === 'dark' || themeRaw === 'custom' || themeRaw === 'auto_host') ? themeRaw : '';
+  var radiusPx = Number(raw.borderRadiusPx != null ? raw.borderRadiusPx : raw.border_radius_px);
+  var closeDelay = Number(raw.closeDelaySec != null ? raw.closeDelaySec : raw.close_delay_sec);
+  var vMuted = raw.videoStartMuted != null ? raw.videoStartMuted : raw.video_start_muted;
+  var req1px = raw.appNativeRequireViewport1px != null ? raw.appNativeRequireViewport1px : raw.app_native_require_viewport_1px;
+  return {
+    themeMode: themeMode,
+    bgColor: sanitizeStyleTokenValue(raw.bgColor || raw.bg_color),
+    textColor: sanitizeStyleTokenValue(raw.textColor || raw.text_color),
+    accentColor: sanitizeStyleTokenValue(raw.accentColor || raw.accent_color),
+    borderRadiusPx: isFinite(radiusPx) && radiusPx >= 0 ? Math.min(64, Math.floor(radiusPx)) : null,
+    fontFamily: sanitizeStyleTokenValue(raw.fontFamily || raw.font_family),
+    closeable: typeof raw.closeable === 'boolean' ? raw.closeable : null,
+    closeDelaySec: isFinite(closeDelay) && closeDelay >= 0 ? Math.min(5, Math.floor(closeDelay)) : null,
+    videoStartMuted: typeof vMuted === 'boolean' ? vMuted : null,
+    appNativeRequireViewport1px: typeof req1px === 'boolean' ? req1px : null
+  };
+}
+
+function resolveRewardDisplay(decision, locale) {
+  var isZh = String(locale || 'zh-CN').indexOf('zh') === 0;
+  var rp = decision && (decision.rewardPolicy || decision.reward_policy);
+  var amount = rp ? Number(rp.rewardAmount != null ? rp.rewardAmount : rp.reward_amount) : 0;
+  var item = rp ? String(rp.rewardItem || rp.reward_item || '').trim() : '';
+  var hasPolicy = Boolean(rp && ((isFinite(amount) && amount > 0) || item));
+  var rewardLabel = hasPolicy
+    ? ('+' + (isFinite(amount) && amount > 0 ? Math.round(amount) : '') + (item ? ((isFinite(amount) && amount > 0 ? ' ' : '') + item) : '')).trim()
+    : '';
+  return {
+    hasPolicy: hasPolicy,
+    rewardAmount: isFinite(amount) && amount > 0 ? Math.round(amount) : 0,
+    rewardItem: item,
+    rewardLabel: rewardLabel,
+    formatWatching: function (rem) {
+      if (hasPolicy && rewardLabel) {
+        return isZh ? ('观看 ' + rem + 's 领 ' + rewardLabel) : ('Watch ' + rem + 's for ' + rewardLabel);
+      }
+      return isZh ? ('观看 ' + rem + 's 解锁奖励') : ('Reward in ' + rem + 's');
+    },
+    formatUnlocked: function () {
+      if (hasPolicy && rewardLabel) {
+        return isZh ? (rewardLabel + ' 已解锁 ✓') : (rewardLabel + ' Unlocked ✓');
+      }
+      return isZh ? '已解锁奖励 ✓' : 'Reward Unlocked ✓';
+    }
+  };
+}
+
+var hiddenCreativeExpiry = {};
+
+function creativeHideKey(decision) {
+  if (!decision || typeof decision !== 'object') return '';
+  return String(decision.campaignId || decision.campaign_id || decision.creativeId || decision.creative_id || decision.requestId || '').trim();
+}
+
+function recordCreativeClickHide(decision, nowMs) {
+  var sec = Number(decision && (decision.hideAfterClickSec != null ? decision.hideAfterClickSec : decision.hide_after_click_sec));
+  var key = creativeHideKey(decision);
+  if (!key || !isFinite(sec) || sec <= 0) return false;
+  hiddenCreativeExpiry[key] = (typeof nowMs === 'number' ? nowMs : Date.now()) + Math.floor(sec) * 1000;
+  return true;
+}
+
+function isCreativeHidden(decision, nowMs) {
+  var key = creativeHideKey(decision);
+  if (!key) return false;
+  var now = typeof nowMs === 'number' ? nowMs : Date.now();
+  var until = hiddenCreativeExpiry[key] || 0;
+  if (until > now) return true;
+  if (until > 0) delete hiddenCreativeExpiry[key];
+  return false;
+}
+
+function clearHiddenCreatives() {
+  hiddenCreativeExpiry = {};
+}
+
 function resolveStyleTokens(style, opts) {
   var raw = style && typeof style === 'object'
     ? (style.tokens && typeof style.tokens === 'object' ? style.tokens : style)
@@ -518,28 +601,31 @@ function resolveStyleTokens(style, opts) {
     var nv = sanitizeStyleTokenValue(raw[keys[i]]);
     if (nv) clean[nk] = nv;
   }
-  var theme = String((opts && opts.theme) || clean.theme || clean.mode || 'light').toLowerCase() === 'dark' ? 'dark' : 'light';
+  var zc = resolveZoneControls(opts && (opts.zoneControls || opts.zone_controls));
+  var themeHint = (zc.themeMode === 'dark' || zc.themeMode === 'light') ? zc.themeMode : ((opts && opts.theme) || clean.theme || clean.mode || 'light');
+  var theme = String(themeHint).toLowerCase() === 'dark' ? 'dark' : 'light';
   var isDark = theme === 'dark';
   return {
     theme: theme,
-    bgColor: clean.bg_color || clean.bg || clean.background || (isDark ? '#0f172a' : '#ffffff'),
-    surfaceColor: clean.surface_color || clean.card_bg || (isDark ? '#1e293b' : '#ffffff'),
-    textColor: clean.text_color || clean.text || clean.color || (isDark ? '#f8fafc' : '#0f172a'),
+    bgColor: zc.bgColor || clean.bg_color || clean.bg || clean.background || (isDark ? '#0f172a' : '#ffffff'),
+    surfaceColor: zc.bgColor || clean.surface_color || clean.card_bg || (isDark ? '#1e293b' : '#ffffff'),
+    textColor: zc.textColor || clean.text_color || clean.text || clean.color || (isDark ? '#f8fafc' : '#0f172a'),
     mutedColor: clean.muted_color || clean.muted || (isDark ? '#cbd5e1' : '#475569'),
     borderColor: clean.border_color || clean.border || (isDark ? '#334155' : '#e2e8f0'),
-    borderRadius: clean.border_radius || clean.radius || '12px',
-    ctaBg: clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8'),
+    borderRadius: (zc.borderRadiusPx != null ? (zc.borderRadiusPx + 'px') : '') || clean.border_radius || clean.radius || '12px',
+    ctaBg: zc.accentColor || clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8'),
     ctaText: clean.cta_text || clean.cta_color || clean.ctatext || '#ffffff',
     badgeBg: clean.badge_bg || 'rgba(15, 23, 42, 0.82)',
     badgeText: clean.badge_text || clean.badge_color || '#f8fafc',
     rewardBg: clean.reward_bg || '#fbbf24',
-    rewardText: clean.reward_text || '#0f172a'
+    rewardText: clean.reward_text || '#0f172a',
+    fontFamily: zc.fontFamily || clean.font_family || ''
   };
 }
 
 function buildStyleVarString(style, opts) {
   var t = resolveStyleTokens(style, opts);
-  return [
+  var parts = [
     '--adsos-bg:' + t.bgColor,
     '--adsos-surface:' + t.surfaceColor,
     '--adsos-text:' + t.textColor,
@@ -552,7 +638,9 @@ function buildStyleVarString(style, opts) {
     '--adsos-badge-text:' + t.badgeText,
     '--adsos-reward-bg:' + t.rewardBg,
     '--adsos-reward-text:' + t.rewardText
-  ].join(';') + ';';
+  ];
+  if (t.fontFamily) parts.push('--adsos-font:' + t.fontFamily);
+  return parts.join(';') + ';';
 }
 
 function resolvePresentation(decision, explicit) {
@@ -593,6 +681,11 @@ module.exports = {
   COMPLIANCE_I18N_LABELS: COMPLIANCE_I18N_LABELS,
   sanitizePassbackHtml: sanitizePassbackHtml,
   sanitizeStyleTokenValue: sanitizeStyleTokenValue,
+  resolveZoneControls: resolveZoneControls,
+  resolveRewardDisplay: resolveRewardDisplay,
+  recordCreativeClickHide: recordCreativeClickHide,
+  isCreativeHidden: isCreativeHidden,
+  clearHiddenCreatives: clearHiddenCreatives,
   resolveStyleTokens: resolveStyleTokens,
   buildStyleVarString: buildStyleVarString,
   resolvePresentation: resolvePresentation,

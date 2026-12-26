@@ -783,4 +783,147 @@ final class AdsosSDKTests: XCTestCase {
         XCTAssertTrue(rewHtml.contains("Watch 12s for Reward"))
         XCTAssertTrue(rewHtml.contains("data-reward-amount=\"25\""))
     }
+
+    func testZoneControlsRewardPolicyPromoProductsDecodingAndHtml() throws {
+        let rawJSON = """
+        {
+          "requestId": "r_w2",
+          "campaignId": "cmp_w2",
+          "creativeId": "cre_w2",
+          "title": "Green Partner Deal",
+          "body": "Harmonized with host publisher controls.",
+          "cta": "Shop Deal",
+          "sponsor": "Emerald Co",
+          "promoCode": "SAVE20",
+          "hideAfterClickSec": 45,
+          "zoneControls": {
+            "themeMode": "custom",
+            "bgColor": "#0B1120",
+            "textColor": "#F8FAFC",
+            "accentColor": "#059669",
+            "borderRadiusPx": 18,
+            "fontFamily": "Inter, sans-serif",
+            "closeable": true,
+            "closeDelaySec": 3,
+            "videoStartMuted": true,
+            "appNativeRequireViewport1px": true
+          },
+          "rewardPolicy": {
+            "rewardItem": "Gems",
+            "rewardAmount": 500,
+            "verifyMode": "s2s"
+          },
+          "products": [
+            {"skuId": "sku_1", "title": "Studio Mic", "price": "$99", "discountText": "-20%", "landingUrl": "https://shop.example/1"}
+          ],
+          "trackers": {
+            "impression": "https://ads.example.com/v1/imp?rid=r_w2&exp=1999999999&sig=s",
+            "viewability": "https://ads.example.com/v1/view?rid=r_w2&exp=1999999999&sig=s",
+            "click": "https://ads.example.com/v1/click?rid=r_w2&exp=1999999999&sig=s"
+          }
+        }
+        """
+        let dec = try JSONDecoder().decode(AdsosClient.Decision.self, from: Data(rawJSON.utf8))
+        XCTAssertEqual(dec.promoCode, "SAVE20")
+        XCTAssertEqual(dec.hideAfterClickSec, 45)
+        XCTAssertEqual(dec.zoneControls?.accentColor, "#059669")
+        XCTAssertEqual(dec.zoneControls?.closeDelaySec, 3)
+        XCTAssertEqual(dec.zoneControls?.videoStartMuted, true)
+        XCTAssertEqual(dec.zoneControls?.appNativeRequireViewport1px, true)
+        XCTAssertEqual(dec.rewardPolicy?.rewardItem, "Gems")
+        XCTAssertEqual(dec.rewardPolicy?.rewardAmount, 500)
+        XCTAssertEqual(dec.products?.count, 1)
+
+        let resolved = AdsosStyleTokens.parse(decision: dec)
+        XCTAssertEqual(resolved.accentColor, "#059669")
+        XCTAssertEqual(resolved.ctaBgColor, "#059669")
+        XCTAssertEqual(resolved.cornerRadiusPt, 18.0)
+        XCTAssertEqual(resolved.countdownSeconds, 3)
+        XCTAssertTrue(resolved.toCssVariables().contains("--adsos-font:Inter, sans-serif;"))
+
+        let nativeHtml = AdsosNativeAdHTMLBuilder.buildHTML(decision: dec)
+        XCTAssertTrue(nativeHtml.contains("Code: SAVE20"))
+        XCTAssertTrue(nativeHtml.contains("sku_1"))
+        XCTAssertTrue(nativeHtml.contains("#059669"))
+
+        let interHtml = AdsosInterstitialHTMLBuilder.buildHTML(decision: dec)
+        XCTAssertTrue(interHtml.contains("Code: SAVE20"))
+        XCTAssertTrue(interHtml.contains("3s"))
+
+        let rewHtml = AdsosRewardedHTMLBuilder.buildHTML(decision: dec, durationSeconds: 5)
+        XCTAssertTrue(rewHtml.contains("Watch 5s for +500 Gems"))
+        XCTAssertTrue(rewHtml.contains("Code: SAVE20"))
+    }
+
+    #if canImport(UIKit) && canImport(WebKit)
+    @MainActor
+    func testZoneControlsRewardPolicyAndHideAfterClickUI() {
+        MockURLProtocol.configure { _, _ in (200, Data("{\"ok\":true}".utf8)) }
+        let client = makeClient()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.isHidden = false
+        let trackers = AdsosClient.Decision.Trackers(
+            impression: "https://ads.example.com/v1/imp?rid=r_w2ui&exp=1999999999&sig=s",
+            viewability: "https://ads.example.com/v1/view?rid=r_w2ui&exp=1999999999&sig=s",
+            click: "https://ads.example.com/v1/click?rid=r_w2ui&exp=1999999999&sig=s"
+        )
+        let dec = AdsosClient.Decision(
+            requestId: "r_w2ui",
+            campaignId: "cmp_w2ui",
+            creativeId: "cre_w2ui",
+            format: "native",
+            kind: "native",
+            trackers: trackers,
+            landingUrl: "https://advertiser.example/w2",
+            title: "Emerald Offer",
+            body: "Custom publisher theme.",
+            cta: "Claim",
+            sponsor: "Emerald Co",
+            zoneControls: AdsosClient.ZoneControls(
+                themeMode: "custom",
+                bgColor: "#0B1120",
+                textColor: "#F8FAFC",
+                accentColor: "#059669",
+                borderRadiusPx: 16,
+                closeable: true,
+                closeDelaySec: 3,
+                videoStartMuted: true,
+                appNativeRequireViewport1px: true
+            ),
+            rewardPolicy: AdsosClient.RewardPolicy(rewardItem: "Gems", rewardAmount: 500),
+            promoCode: "SAVE20",
+            products: [AdsosClient.ProductItem(skuId: "sku_1", title: "Pro Mic", price: "$99", discountText: "-20%")],
+            hideAfterClickSec: 30
+        )
+
+        let banner = AdsosBannerView(client: client, frame: CGRect(x: 0, y: 0, width: 320, height: 50))
+        XCTAssertTrue(banner.requiresPixelGate(dec))
+        banner.renderDecision(dec)
+        banner.handleCreativeTap()
+        XCTAssertTrue(banner.isHiddenAfterClick)
+        banner.destroy()
+
+        let detachedNative = AdsosNativeAdView(client: client, frame: CGRect(x: 0, y: 0, width: 342, height: 280))
+        detachedNative.bind(dec)
+        XCTAssertFalse(detachedNative.hasTrackedImpression)
+        XCTAssertEqual(detachedNative.activeStyleTokens.accentColor, "#059669")
+        XCTAssertEqual(detachedNative.promoBadgeText, "Code: SAVE20")
+        XCTAssertEqual(detachedNative.renderedProductCount, 1)
+        detachedNative.handleCtaTap()
+        XCTAssertTrue(detachedNative.isHiddenAfterClick)
+        detachedNative.destroy()
+
+        let rew = AdsosRewardedAd(client: client)
+        var rewards: [AdsosRewardItem] = []
+        rew.onUserEarnedReward = { rewards.append($0) }
+        rew.loadDecision(dec, durationSeconds: 1)
+        rew.show(in: window)
+        XCTAssertTrue(rew.isMuted)
+        XCTAssertEqual(rew.rewardCapsuleText, "Watch 1s for +500 Gems")
+        rew.tickSecond()
+        XCTAssertEqual(rew.rewardCapsuleText, "+500 Gems Unlocked ✓")
+        XCTAssertEqual(rewards, [AdsosRewardItem(type: "Gems", amount: 500)])
+        rew.dismiss()
+    }
+    #endif
 }

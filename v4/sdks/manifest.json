@@ -9,7 +9,9 @@
   "contract_vectors": {
     "consent_fields": ["region", "tcf", "gpp", "gppSid", "ccpa", "gpc", "consentModeV2", "piplConsent", "piplCrossBorderConsent", "coppaChildDirected", "visitorAge", "purposeConsents", "withdrawn", "denied"],
     "dual_track_click_fields": ["clickId", "resolvedLandingUrl", "resolvedDeepLinkUrl", "clickRedirectUrl", "clickNavigationMode", "viewAnchorToken"],
-    "vcpm_anchor_fields": ["view_anchor_sig", "first_viewable_at", "continuous_visible_ms", "visible_ratio_bps"]
+    "vcpm_anchor_fields": ["view_anchor_sig", "first_viewable_at", "continuous_visible_ms", "visible_ratio_bps"],
+    "zone_controls_fields": ["themeMode", "bgColor", "textColor", "accentColor", "borderRadiusPx", "fontFamily", "autoRefreshSec", "lazyLoadMarginPx", "maxAdsPerPage", "closeable", "closeDelaySec", "videoStartMuted", "responsiveScale", "appNativeRequireViewport1px", "vastExternalCpmTrigger", "gamAdUnit"],
+    "advertiser_condition_fields": ["iconUrl", "image2xUrl", "sponsor", "adomain", "products", "durationSec", "skipOffsetSec", "rewardPolicy", "promoCode", "hideAfterClickSec"]
   },
   "sdks": [
     {
@@ -100,7 +102,6 @@
         "flutter/lib/adsos.dart",
         "flutter/lib/adsos_style.dart",
         "flutter/lib/adsos_widgets.dart",
-        "flutter/lib/adsos_widgets_stub.dart",
         "flutter/lib/adsos_banner.dart",
         "flutter/lib/adsos_native_ad.dart",
         "flutter/lib/adsos_interstitial_ad.dart",

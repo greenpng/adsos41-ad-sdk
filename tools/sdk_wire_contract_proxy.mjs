@@ -933,15 +933,21 @@ export function validateNoFillAllowlist({ pathname, status, headers, parsedJson 
         });
       }
     }
-    if (pathname === '/v1/spc' && Array.isArray(parsedJson.slots)) {
-      parsedJson.slots.forEach((slot, idx) => {
-        if (isPlainObject(slot) && slot.filled === false && typeof slot.reason === 'string') {
+    if (pathname === '/v1/spc') {
+      const spcList = Array.isArray(parsedJson.slots)
+        ? parsedJson.slots
+        : Array.isArray(parsedJson.results)
+          ? parsedJson.results
+          : [];
+      const listKey = Array.isArray(parsedJson.slots) ? 'slots' : 'results';
+      spcList.forEach((slot, idx) => {
+        if (isPlainObject(slot) && (slot.filled === false || slot.passback === true) && typeof slot.reason === 'string') {
           const r = slot.reason.trim();
           if (r && !PUBLIC_NO_FILL_ALLOWLIST.has(r)) {
             violations.push({
               route: pathname,
               status,
-              source: `json:slots[${idx}].reason`,
+              source: `json:${listKey}[${idx}].reason`,
               value: r,
               allowed: Array.from(PUBLIC_NO_FILL_ALLOWLIST),
             });
@@ -1354,12 +1360,60 @@ export async function runSelfTest() {
             requestId: b.requestId || 'req_ok',
             decision: {
               requestId: b.requestId || 'req_ok',
+              iconUrl: 'https://cdn.example/icon.png',
+              image2xUrl: 'https://cdn.example/banner@2x.png',
+              sponsor: 'Aurora Audio',
+              adomain: ['aurora.example'],
+              durationSec: 15,
+              skipOffsetSec: 5,
+              promoCode: 'SAVE20',
+              hideAfterClickSec: 300,
+              rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500, verifyMode: 'client_timer' },
+              zoneControls: {
+                themeMode: 'auto_host',
+                borderRadiusPx: 12,
+                maxAdsPerPage: 3,
+                closeDelaySec: 2,
+                videoStartMuted: true,
+                responsiveScale: true,
+              },
+              products: [
+                {
+                  skuId: 'SKU-1',
+                  title: 'Aurora ANC Pro',
+                  imageUrl: 'https://cdn.example/sku1.png',
+                  landingUrl:
+                    b.zoneId === 'z_macro'
+                      ? 'https://adv.example/p/1?cid={CLICK_ID}'
+                      : 'https://adv.example/p/1?cid=clk_1',
+                },
+              ],
               resolvedLandingUrl:
                 b.zoneId === 'z_macro'
                   ? 'https://adv.example/?req_id=%7BREQUEST_ID%7D'
                   : 'https://adv.example/?req_id=req_ok',
               html: '<div style="margin:0"><a href="https://adv.example/?cid=clk_1">Buy</a></div>',
             },
+          }),
+        );
+        return;
+      }
+      if (u.pathname === '/v1/spc') {
+        const spcBody = raw ? JSON.parse(raw) : {};
+        const slots = Array.isArray(spcBody.slots) ? spcBody.slots : [];
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            results: slots.map((s) => ({
+              slotId: s.slotId || 's1',
+              decision: {
+                requestId: `req_spc_${s.zoneId || 'z1'}`,
+                resolvedLandingUrl: 'https://adv.example/?req_id=req_spc_1',
+                iconUrl: 'https://cdn.example/icon.png',
+                image2xUrl: 'https://cdn.example/banner@2x.png',
+              },
+            })),
           }),
         );
         return;
@@ -1427,6 +1481,12 @@ export async function runSelfTest() {
       body: JSON.stringify({ siteId: 's1', bids: [{ bidId: 'pb_1', zoneId: 'z_ok', sizes: [[300, 250]] }] }),
     });
     assert.equal(rPrebidOk.status, 200);
+    const rSpcOk = await fetch(`${proxy.proxyOrigin}/v1/spc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ siteId: 's1', slots: [{ slotId: 'slot_1', zoneId: 'z_ok' }, { slotId: 'slot_2', zoneId: 'z_ok' }] }),
+    });
+    assert.equal(rSpcOk.status, 200);
 
     const cleanRep = proxy.getReport();
     assert.equal(cleanRep.ok, true, `clean phase must pass: ${JSON.stringify(cleanRep.violations)}`);
@@ -1457,7 +1517,7 @@ export async function runSelfTest() {
     const faultRep = proxy.getReport();
     assert.equal(faultRep.ok, false, 'fault phase must fail proxy report');
     assert.equal(faultRep.unknown_client_fields, 1, 'must catch 1 misplaced device.app_bundle');
-    assert.equal(faultRep.unexpanded_macros, 2, 'must catch JSON %7BREQUEST_ID%7D + VAST {CACHEBUSTER}');
+    assert.equal(faultRep.unexpanded_macros, 3, 'must catch JSON %7BREQUEST_ID%7D + products {CLICK_ID} + VAST {CACHEBUSTER}');
     assert.equal(faultRep.leaked_internal_reasons, 1, 'must catch leaked MISSING_SEALED_EVIDENCE');
     assert.equal(faultRep.pipl_consent_violations, 1, 'must catch denied+piplConsent=true');
     console.log(

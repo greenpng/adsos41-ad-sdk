@@ -1452,6 +1452,41 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
             title: 'NOVA ODYSSEY RPG',
             body: 'Awaken The Realm · 500 Free Gems',
             cta: 'Download Now',
+            rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500, verifyMode: 'client_timer' },
+            sandbox: true,
+          };
+        } else if (z === 'zone_wave2_custom_green') {
+          fmtDecision = {
+            presentation: 'native_widget',
+            format: 'native',
+            width: 300,
+            height: 220,
+            kind: 'native_assets',
+            imageUrl: commercialOrAsset(adOrigin, 'aurora_hero_1200x628.png', '/assets/creative-600x338.png'),
+            iconUrl: commercialOrAsset(adOrigin, 'nimbus_icon_128.png', '/assets/creative-64x64.png'),
+            sponsor: 'EcoCloud',
+            title: 'Publisher Custom Green Theme Native',
+            body: 'Honors publisher zoneControls themeMode=custom colors, borderRadiusPx=16, and promoCode badge.',
+            cta: 'Try Green',
+            promoCode: 'GREEN50',
+            zoneControls: {
+              themeMode: 'custom',
+              bgColor: '#ecfdf5',
+              textColor: '#064e3b',
+              accentColor: '#059669',
+              borderRadiusPx: 16,
+            },
+            sandbox: true,
+          };
+        } else if (z === 'zone_wave2_max_cap') {
+          fmtDecision = {
+            presentation: 'banner',
+            format: '300x250',
+            width: 300,
+            height: 250,
+            kind: 'image',
+            imageUrl: commercialOrAsset(adOrigin, 'aurora_300x250.png', '/assets/baseline-300x250.png'),
+            zoneControls: { maxAdsPerPage: 2 },
             sandbox: true,
           };
         }
@@ -2169,9 +2204,9 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
             res.ok = false;
             res.failures.push('missing_svg_countdown_ring');
           }
-          if (spec.checkRewardPill && !/Reward/i.test(ovInfo.rewardPillText)) {
+          if (spec.checkRewardPill && !/\+500 Gems/i.test(ovInfo.rewardPillText)) {
             res.ok = false;
-            res.failures.push(`missing_reward_status_pill:${JSON.stringify(ovInfo.rewardPillText)}`);
+            res.failures.push(`missing_exact_reward_policy_pill:${JSON.stringify(ovInfo.rewardPillText)}`);
           }
           if (spec.checkOverlayClose44 && (ovInfo.closeW < 43.5 || ovInfo.closeH < 43.5)) {
             res.ok = false;
@@ -2306,6 +2341,81 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
         assert.ok(analyzePngPixels(insPng).stddev > 5, `${insSel} blank SPC pixels`);
       }
       console.log(`[PASS] [${args.browser}] Revive <ins class="adsos-slot"> + data-revive-zoneid batched Auto-SPC (2 slots -> 1 POST /v1/spc, 0px inflation, Retina srcset)`);
+    } finally {
+      await ctx.close();
+    }
+  }
+
+  // 14. Wave 2 Publisher zoneControls (custom green #059669 + promoCode + maxAdsPerPage=2 release)
+  {
+    const prevRelCount = recorded.releases.length;
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+    const p = await ctx.newPage();
+    const errs = [];
+    p.on('pageerror', (e) => errs.push(String(e)));
+    try {
+      await p.goto(`${pubOrigin}/formats.html`, { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => Boolean(window.AdsOS && window.AdsOSSdk), { timeout: 10000 });
+      await p.evaluate(async (ep) => {
+        const host = document.getElementById('fmt-host');
+        host.setAttribute('style', 'width:640px;min-height:180px');
+        await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_wave2_custom_green', slot: host });
+      }, adOrigin);
+      await p.waitForTimeout(300);
+      const greenInfo = await p.frameLocator('#fmt-host iframe').locator('[data-adsos-native="1"]').evaluate((el) => {
+        const cta = el.querySelector('[data-adsos-native-cta="1"]');
+        const promo = el.querySelector('[data-adsos-promo-code]');
+        const cs = getComputedStyle(el);
+        return {
+          bg: cs.backgroundColor,
+          radius: cs.borderRadius,
+          ctaBg: cta ? getComputedStyle(cta).backgroundColor : '',
+          promoCodeAttr: promo ? (promo.getAttribute('data-adsos-promo-code') || '') : '',
+          promoText: promo ? (promo.textContent || '').trim() : '',
+        };
+      });
+      assert.ok(greenInfo.ctaBg.includes('5, 150, 105'), `custom green #059669 CTA missing: ${JSON.stringify(greenInfo)}`);
+      assert.ok(greenInfo.bg.includes('236, 253, 245'), `custom green #ecfdf5 bg missing: ${JSON.stringify(greenInfo)}`);
+      assert.equal(greenInfo.radius, '16px', `custom borderRadiusPx=16 missing: ${JSON.stringify(greenInfo)}`);
+      assert.equal(greenInfo.promoCodeAttr, 'GREEN50', `promoCode GREEN50 attr missing: ${JSON.stringify(greenInfo)}`);
+      assert.ok(greenInfo.promoText.includes('GREEN50'), `promoCode GREEN50 text missing: ${JSON.stringify(greenInfo)}`);
+      const clicksBeforePromo = recorded.events.filter((e) => e.event_type === 'click').length;
+      await p.frameLocator('#fmt-host iframe').locator('[data-adsos-promo-code="GREEN50"]').click();
+      await p.waitForTimeout(80);
+      const copiedText = await p.frameLocator('#fmt-host iframe').locator('[data-adsos-promo-code="GREEN50"]').textContent();
+      assert.ok(String(copiedText || '').includes('Copied: GREEN50'), `promoCode click did not copy: ${copiedText}`);
+      assert.equal(recorded.events.filter((e) => e.event_type === 'click').length, clicksBeforePromo, 'promoCode click must not trigger billable click');
+
+      // Separate clean page for maxAdsPerPage=2 across 3 slots
+      await p.goto(`${pubOrigin}/formats.html`, { waitUntil: 'domcontentloaded' });
+      await p.waitForFunction(() => Boolean(window.AdsOS), { timeout: 10000 });
+      const capRes = await p.evaluate(async (ep) => {
+        const mk = (id) => {
+          const d = document.createElement('div');
+          d.id = id;
+          d.style.cssText = 'width:300px;height:250px;position:relative';
+          document.body.appendChild(d);
+          return d;
+        };
+        const r1 = await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_wave2_max_cap', slot: mk('cap-1') });
+        const r2 = await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_wave2_max_cap', slot: mk('cap-2') });
+        const r3 = await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_wave2_max_cap', slot: mk('cap-3') });
+        return {
+          s1: Boolean(r1 && r1.ok && !r1.skipped),
+          s2: Boolean(r2 && r2.ok && !r2.skipped),
+          s3Skipped: r3 && r3.skipped,
+          attr: document.getElementById('cap-3')?.getAttribute('data-adsos-skipped'),
+        };
+      }, adOrigin);
+      await p.waitForTimeout(200);
+      assert.equal(errs.length, 0, `[wave2-controls] page errors: ${errs.join('; ')}`);
+      assert.equal(capRes.s1, true);
+      assert.equal(capRes.s2, true);
+      assert.equal(capRes.s3Skipped, 'max_ads_per_page', `3rd slot not skipped: ${JSON.stringify(capRes)}`);
+      assert.equal(capRes.attr, 'max_ads_per_page');
+      const newReleases = recorded.releases.slice(prevRelCount);
+      assert.ok(newReleases.some((r) => r.reason === 'max_ads_per_page'), `missing max_ads_per_page release: ${JSON.stringify(newReleases)}`);
+      console.log(`[PASS] [${args.browser}] Wave 2 zoneControls (custom green #059669 + promoCode GREEN50 + maxAdsPerPage=2 release)`);
     } finally {
       await ctx.close();
     }

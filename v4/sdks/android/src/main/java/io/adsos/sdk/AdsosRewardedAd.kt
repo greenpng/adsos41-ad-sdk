@@ -61,6 +61,7 @@ class AdsosRewardedAd(
 
     var allowRichMediaMraid: Boolean = true
     var rewardItem: RewardItem = RewardItem(type = "coins", amount = 100)
+    private var hasDecisionRewardPolicy: Boolean = false
     var countdownSecondsOverride: Int? = null
 
     var onAdLoaded: ((AdsosClient.Decision) -> Unit)? = null
@@ -115,12 +116,24 @@ class AdsosRewardedAd(
 
     fun bindDecision(decision: AdsosClient.Decision, styleOverride: AdsosStyleTokens? = null) {
         loadedDecision = decision
-        activeStyle = styleOverride ?: decision.style ?: AdsosStyleTokens.defaults(darkMode = true)
+        activeStyle = styleOverride ?: AdsosStyleTokens.resolve(decision, systemDark = true)
         impressionTracked = false
         rewardUnlocked = false
         rewardDispatched = false
-        remainingSeconds = max(1, countdownSecondsOverride ?: activeStyle.countdownSeconds)
+        decision.zoneControls?.videoStartMuted?.let { muted = it }
+        val rp = decision.rewardPolicy
+        if (rp != null) {
+            hasDecisionRewardPolicy = true
+            rewardItem = RewardItem(type = rp.rewardItem, amount = rp.rewardAmount)
+        } else {
+            hasDecisionRewardPolicy = false
+        }
+        val zoneDelay = decision.zoneControls?.closeDelaySec?.coerceIn(0, 5)
+        remainingSeconds = max(1, countdownSecondsOverride ?: zoneDelay ?: activeStyle.countdownSeconds)
     }
+
+    private fun rewardTargetLabel(): String =
+        if (hasDecisionRewardPolicy) "+${rewardItem.amount} ${rewardItem.type}" else "Reward"
 
     fun buildOverlayView(decision: AdsosClient.Decision = loadedDecision ?: throw IllegalStateException("No rewarded ad loaded")): FrameLayout {
         if (loadedDecision !== decision) {
@@ -255,7 +268,7 @@ class AdsosRewardedAd(
             setBackgroundColor(style.bgColorInt())
             setPadding(dp(24f), dp(24f), dp(24f), dp(24f))
             addView(TextView(context).apply {
-                text = "Reward Unlocked ✓"
+                text = "${rewardTargetLabel()} Unlocked ✓"
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(0xFF0F172A.toInt())
@@ -289,6 +302,27 @@ class AdsosRewardedAd(
                     },
                     LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                         bottomMargin = dp(18f)
+                    },
+                )
+            }
+            if (!decision.promoCode.isNullOrBlank()) {
+                addView(
+                    TextView(context).apply {
+                        tag = "adsos-rewarded-promo"
+                        text = "Code: ${decision.promoCode}"
+                        textSize = 12f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(style.accentColorInt())
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.RECTANGLE
+                            cornerRadius = dpFloat(999f)
+                            setColor(0x1A2563EB)
+                            setStroke(dp(1f), style.accentColorInt())
+                        }
+                        setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
+                    },
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = dp(12f)
                     },
                 )
             }
@@ -413,8 +447,9 @@ class AdsosRewardedAd(
 
     private fun updateRewardPillVisual() {
         val pill = rewardPillView ?: return
+        val label = rewardTargetLabel()
         if (rewardUnlocked) {
-            pill.text = "Reward Unlocked ✓"
+            pill.text = "$label Unlocked ✓"
             pill.setTextColor(0xFF0F172A.toInt())
             pill.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -422,7 +457,7 @@ class AdsosRewardedAd(
                 setColor(0xFFFACC15.toInt())
             }
         } else {
-            pill.text = "Watch ${remainingSeconds}s for Reward"
+            pill.text = "Watch ${remainingSeconds}s for $label"
             pill.setTextColor(activeStyle.badgeTextColorInt())
             pill.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -446,11 +481,15 @@ class AdsosRewardedAd(
             rewardUnlocked: Boolean = false,
             remainingSeconds: Int = 5,
         ): String {
-            val style = styleOverride ?: decision.style ?: AdsosStyleTokens.defaults(darkMode = true)
+            val style = styleOverride ?: AdsosStyleTokens.resolve(decision, systemDark = true)
             val title = decision.title?.takeIf { it.isNotBlank() } ?: "Rewarded Offer"
             val body = decision.body?.takeIf { it.isNotBlank() } ?: ""
             val cta = decision.cta?.takeIf { it.isNotBlank() } ?: style.ctaLabel
-            val pillText = if (rewardUnlocked) "Reward Unlocked ✓" else "Watch ${max(0, remainingSeconds)}s for Reward"
+            val rewardLabel = decision.rewardPolicy?.let { "+${it.rewardAmount} ${it.rewardItem}" } ?: "Reward"
+            val pillText = if (rewardUnlocked) "$rewardLabel Unlocked ✓" else "Watch ${max(0, remainingSeconds)}s for $rewardLabel"
+            val promoHtml = decision.promoCode?.takeIf { it.isNotBlank() }?.let {
+                "<div class=\"promo\" data-adsos-promo=\"1\">Code: ${AdsosStyleTokens.escapeHtml(it)}</div>"
+            } ?: ""
             val pillBg = if (rewardUnlocked) "#FACC15" else AdsosStyleTokens.toCssColor(style.badgeBgColor, AdsosStyleTokens.DEFAULT_BADGE_BG)
             val pillFg = if (rewardUnlocked) "#0F172A" else AdsosStyleTokens.toCssColor(style.badgeTextColor, AdsosStyleTokens.DEFAULT_BADGE_TEXT)
             return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
@@ -469,6 +508,7 @@ class AdsosRewardedAd(
                 "<div class=\"close\" data-adsos-close=\"1\">✕</div>" +
                 "<h2 class=\"title\">${AdsosStyleTokens.escapeHtml(title)}</h2>" +
                 "<p class=\"desc\">${AdsosStyleTokens.escapeHtml(body)}</p>" +
+                promoHtml +
                 "<span class=\"cta\">${AdsosStyleTokens.escapeHtml(cta)}</span></section></body></html>"
         }
     }

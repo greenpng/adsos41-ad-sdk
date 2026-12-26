@@ -3,7 +3,6 @@ import 'dart:io';
 import 'dart:math';
 
 export 'adsos_style.dart';
-export 'adsos_widgets_stub.dart' if (dart.library.ui) 'adsos_widgets.dart';
 
 /// AdsOS 4.0 Flutter host SDK client.
 /// Targets 4.0 endpoints: /v1/ad/request, /v1/events/batch, /v1/vast, /v1/vast/event,

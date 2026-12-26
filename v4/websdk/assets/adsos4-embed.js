@@ -101,6 +101,8 @@
       cmpWaitTimeoutMs: cmpWaitTimeoutMs,
       consent: cfg.consent,
       probeScriptUrl: String(cfg.probeScriptUrl || cfg.probe_script_url || (sc && sc.getAttribute && (sc.getAttribute('data-adsos-probe-script') || sc.getAttribute('data-probe-script'))) || '').trim(),
+      lazyLoadMarginPx: Number(cfg.lazyLoadMarginPx || cfg.lazy_load_margin_px || (sc && sc.getAttribute && sc.getAttribute('data-adsos-lazy-margin')) || 0) || 0,
+      maxAdsPerPage: Number(cfg.maxAdsPerPage || cfg.max_ads_per_page || (sc && sc.getAttribute && sc.getAttribute('data-adsos-max-ads-per-page')) || 0) || 0,
       ctx: extractShopifyContext()
     };
   }
@@ -158,6 +160,10 @@
       if (b) cfg.brandId = b;
       var evOrig = node.getAttribute('data-adsos-events-origin') || node.getAttribute('data-events-origin') || norm.eventsOrigin;
       if (evOrig) cfg.eventsOrigin = evOrig;
+      var lazyM = Number((node.getAttribute && node.getAttribute('data-adsos-lazy-margin')) || norm.lazyLoadMarginPx || 0) || 0;
+      if (lazyM > 0) cfg.lazyLoadMarginPx = lazyM;
+      var maxAds = Number((node.getAttribute && node.getAttribute('data-adsos-max-ads-per-page')) || norm.maxAdsPerPage || 0) || 0;
+      if (maxAds > 0) cfg.maxAdsPerPage = maxAds;
       void root.AdsOS.init(cfg);
     }
     if (!initialized && norm.zoneId) {
@@ -176,6 +182,8 @@
       if (norm.presentation) singleCfg.presentation = norm.presentation;
       if (norm.brandId) singleCfg.brandId = norm.brandId;
       if (norm.eventsOrigin) singleCfg.eventsOrigin = norm.eventsOrigin;
+      if (norm.lazyLoadMarginPx > 0) singleCfg.lazyLoadMarginPx = norm.lazyLoadMarginPx;
+      if (norm.maxAdsPerPage > 0) singleCfg.maxAdsPerPage = norm.maxAdsPerPage;
       void root.AdsOS.init(singleCfg);
     }
   }

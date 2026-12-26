@@ -6,6 +6,8 @@ import {
   COMPLIANCE_I18N_LABELS,
   computeRectVisibilityBps,
   Decision,
+  isCreativeHidden,
+  recordCreativeClickHide,
   releaseOnNoRender,
   reportAdFeedback,
   requestAd,
@@ -13,6 +15,7 @@ import {
   resolveSafeLanding,
   resolveStyleLayout,
   resolveStyleTokens,
+  resolveZoneControls,
   trackClick,
   trackImpression,
   trackViewability,
@@ -86,7 +89,9 @@ export function AdsosBanner(props: AdsosBannerProps) {
   };
 
   const requiresPixelGate = (current: Decision) =>
-    requireViewportPixelForImpression || String(current.format || '').toLowerCase() === 'native_feed';
+    requireViewportPixelForImpression ||
+    Boolean(resolveZoneControls(current).appNativeRequireViewport1px) ||
+    String(current.format || '').toLowerCase() === 'native_feed';
 
   const emitGatedImpression = (current: Decision) => {
     if (renderedRef.current || renderFailedRef.current || passbackRef.current) return;
@@ -213,7 +218,7 @@ export function AdsosBanner(props: AdsosBannerProps) {
           onPassback?.(res.passbackHtml || '');
           return;
         }
-        if (!res.filled || !res.decision) {
+        if (!res.filled || !res.decision || isCreativeHidden(res.decision)) {
           decisionRef.current = null;
           setDecision(null);
           onNoFill?.();
@@ -249,6 +254,10 @@ export function AdsosBanner(props: AdsosBannerProps) {
       });
     }
     const target = clickPlan ? clickPlan.url : resolveSafeLanding(current);
+    if (recordCreativeClickHide(current)) {
+      stopPoller();
+      setClosed(true);
+    }
     if (!target) return;
     if (onOpenLanding) {
       onOpenLanding(target);
@@ -321,18 +330,19 @@ export function AdsosBanner(props: AdsosBannerProps) {
     );
   }
 
-  if (!decision) {
+  if (!decision || isCreativeHidden(decision)) {
     return <View style={{ width, height }} />;
   }
 
-  const tokens = resolveStyleTokens(decision.style);
+  const zc = resolveZoneControls(decision);
+  const tokens = resolveStyleTokens(decision.style, { zoneControls: zc });
   const hasImage = Boolean(decision.imageUrl);
   const comp = decision.compliance;
   const i18n = COMPLIANCE_I18N_LABELS[locale] || COMPLIANCE_I18N_LABELS.en;
   const adBadgeText = comp?.ad_label_text || i18n.adLabel;
   const showWhy = Boolean(comp && comp.why_this_ad_required && comp.why_this_ad_url);
   const showDns = Boolean(comp && comp.do_not_sell_link);
-  const showClose = Boolean(comp && comp.one_click_close_required);
+  const showClose = Boolean((comp && comp.one_click_close_required) || zc.closeable === true);
 
   return (
     <View

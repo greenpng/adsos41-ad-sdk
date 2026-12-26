@@ -167,3 +167,51 @@ test('Offerwall mountOfferwall wires requestOffer, startOffer, submitTaskCallbac
     srv.close();
   }
 });
+
+
+test('Offerwall Wave 2 Lane J: zoneControls theme/colors/radius, rewardPolicy (+500 Gems), promoCode pill, and hideAfterClickSec', () => {
+  const { resolveZoneControls, isOfferHidden, clearHiddenOffers } = require('../index.js');
+  clearHiddenOffers();
+
+  const zc = resolveZoneControls({
+    themeMode: 'custom',
+    bgColor: '#ecfdf5',
+    textColor: '#064e3b',
+    accentColor: '#059669',
+    borderRadiusPx: 18,
+    closeDelaySec: 3,
+    videoStartMuted: true,
+    appNativeRequireViewport1px: true
+  });
+  assert.equal(zc.accentColor, '#059669');
+  assert.equal(zc.borderRadiusPx, 18);
+  assert.equal(zc.closeDelaySec, 3);
+  assert.equal(zc.videoStartMuted, true);
+  assert.equal(zc.appNativeRequireViewport1px, true);
+
+  const offer = {
+    id: 'ow_lane_j',
+    campaignId: 'cmp_gems',
+    brandName: 'GemRealm',
+    title: 'Unlock Starter Pack',
+    rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500 },
+    promoCode: 'GEMS500',
+    hideAfterClickSec: 60,
+    zoneControls: { themeMode: 'custom', accentColor: '#059669', borderRadiusPx: 18 }
+  };
+
+  const html = renderOfferwallHtml([offer], { balance: 100, currency: 'Gems' });
+  assert.match(html, /\+500 Gems/);
+  assert.match(html, /data-adsos-promo-code="GEMS500"/);
+  assert.match(html, /Code: GEMS500/);
+  assert.match(html, /#059669/);
+  assert.match(html, /18px/);
+
+  const container = { innerHTML: '' };
+  const ctrl = mountOfferwall(container, null, { offers: [offer], autoLoad: false });
+  assert.match(container.innerHTML, /Unlock Starter Pack/);
+  ctrl.startOffer('ow_lane_j');
+  assert.equal(isOfferHidden(offer), true);
+  assert.ok(!container.innerHTML.includes('Unlock Starter Pack'), 'clicked offer with hideAfterClickSec must hide');
+  clearHiddenOffers();
+});

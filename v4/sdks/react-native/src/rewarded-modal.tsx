@@ -4,10 +4,13 @@ import {
   AdsosRnConfig,
   COMPLIANCE_I18N_LABELS,
   Decision,
+  recordCreativeClickHide,
   reportAdFeedback,
   resolveDualTrackClick,
+  resolveRewardDisplay,
   resolveSafeLanding,
   resolveStyleTokens,
+  resolveZoneControls,
   trackClick,
   trackImpression,
   trackVastComplete,
@@ -70,9 +73,10 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
     if (config) {
       void trackVastComplete(config, current, 10000);
     }
+    const rp = resolveRewardDisplay(current, locale);
     onUserEarnedReward?.(current, {
-      amount: current.rewardAmount ?? rewardAmount,
-      label: current.rewardLabel ?? rewardLabel,
+      amount: rp.hasPolicy && rp.rewardAmount > 0 ? rp.rewardAmount : (current.rewardAmount ?? rewardAmount),
+      label: rp.hasPolicy && rp.rewardItem ? rp.rewardItem : (current.rewardLabel ?? rewardLabel),
     });
   };
 
@@ -105,16 +109,17 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
 
   if (!visible || !decision) return null;
 
-  const tokens = resolveStyleTokens(decision.style);
+  const zc = resolveZoneControls(decision);
+  const tokens = resolveStyleTokens(decision.style, { zoneControls: zc });
   const i18n = COMPLIANCE_I18N_LABELS[locale] || COMPLIANCE_I18N_LABELS.en;
   const isZh = locale.startsWith('zh');
   const adBadgeText = decision.compliance?.ad_label_text || i18n.adLabel;
-  const sponsorName = decision.sponsorName || decision.brandName || i18n.adLabel;
+  const sponsorName = decision.sponsor || decision.sponsorName || decision.brandName || i18n.adLabel;
   const initials = sponsorName.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
   const ctaText = decision.cta || (isZh ? '立即领取' : 'Install & Claim');
-  const capsuleText = unlocked
-    ? (isZh ? '已解锁奖励 ✓' : 'Reward Unlocked ✓')
-    : (isZh ? `观看 ${remaining}s 解锁奖励` : `Reward in ${remaining}s`);
+  const promoCode = String(decision.promoCode || decision.promo_code || '').trim().slice(0, 40);
+  const rp = resolveRewardDisplay(decision, locale);
+  const capsuleText = unlocked ? rp.formatUnlocked() : rp.formatWatching(remaining);
 
   const handleCtaPress = () => {
     const clickPlan = resolveDualTrackClick(decision);
@@ -122,6 +127,9 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
       void trackClick(config, decision, { visibleRatioBps: 10000, pageVisible: true });
     }
     const target = clickPlan ? clickPlan.url : resolveSafeLanding(decision);
+    if (recordCreativeClickHide(decision)) {
+      onClose?.(unlocked);
+    }
     if (!target) return;
     if (onOpenLanding) onOpenLanding(target);
     else void Linking.openURL(target);
@@ -279,6 +287,21 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
             <Text style={{ color: tokens.mutedColor, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>
               {decision.body || sponsorName}
             </Text>
+            {Boolean(promoCode) && (
+              <View
+                testID="adsos-promo-code-pill"
+                style={{
+                  backgroundColor: '#fef3c7',
+                  borderColor: '#d97706',
+                  borderWidth: 1,
+                  paddingHorizontal: 10,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                }}
+              >
+                <Text style={{ color: '#0f172a', fontSize: 11, fontWeight: '800' }}>{`Code: ${promoCode}`}</Text>
+              </View>
+            )}
             <Pressable
               onPress={handleCtaPress}
               testID="adsos-rewarded-cta"

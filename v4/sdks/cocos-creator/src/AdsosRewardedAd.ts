@@ -4,9 +4,13 @@ import {
   buildCircularProgressRingSvg,
   COMPLIANCE_I18N_LABELS,
   escapeHtml,
+  isCreativeHidden,
+  recordCreativeClickHide,
   resolveDualTrackClick,
+  resolveRewardDisplay,
   resolveSafeLanding,
   resolveStyleTokens,
+  resolveZoneControls,
 } from './AdsosClient.ts';
 
 export interface RewardedAdCallbacks {
@@ -59,11 +63,11 @@ export class AdsosRewardedAd {
       geo: { country },
       consent: { region: 'NONE' },
     });
-    if (res.passback) {
+    if (res.passback || !res.filled || !res.decision || isCreativeHidden(res.decision)) {
       this.decision = null;
       return null;
     }
-    this.decision = res.filled && res.decision ? res.decision : null;
+    this.decision = res.decision;
     if (this.decision) {
       const sec = this.decision.durationSec || this.callbacks.durationSec || 15;
       this.durationMs = Math.max(1000, sec * 1000);
@@ -141,6 +145,9 @@ export class AdsosRewardedAd {
       });
     }
     const safeUrl = clickPlan ? clickPlan.url : resolveSafeLanding(this.decision);
+    if (recordCreativeClickHide(this.decision)) {
+      await this.close();
+    }
     if (safeUrl) {
       const ccObj = (globalThis as any).cc;
       if (ccObj?.sys?.openURL) ccObj.sys.openURL(safeUrl);
@@ -177,19 +184,28 @@ export class AdsosRewardedAd {
     const loc = this.callbacks.locale || 'en';
     const isZh = loc.startsWith('zh');
     const labels = COMPLIANCE_I18N_LABELS[loc] || COMPLIANCE_I18N_LABELS.en;
-    const tokens = resolveStyleTokens(d.style, { theme: d.style?.tokens?.theme === 'light' ? 'light' : 'dark' });
+    const zc = resolveZoneControls(d);
+    const tokens = resolveStyleTokens(d.style, {
+      theme: d.style?.tokens?.theme === 'light' ? 'light' : 'dark',
+      zoneControls: zc,
+    });
     const adLabel = escapeHtml(d.compliance?.ad_label_text || labels.adLabel);
-    const sponsor = escapeHtml(d.sponsorName || d.brandName || labels.adLabel);
-    const initials = escapeHtml((d.sponsorName || d.brandName || 'AD').replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD');
+    const sponsorRaw = d.sponsor || d.sponsorName || d.brandName || labels.adLabel;
+    const sponsor = escapeHtml(sponsorRaw);
+    const initials = escapeHtml(sponsorRaw.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD');
     const title = escapeHtml(d.title || sponsor);
     const body = escapeHtml(d.body || (isZh ? '奖励已到账，立即体验精选内容' : 'Your reward has been credited to your account'));
     const cta = escapeHtml(d.cta || (isZh ? '立即安装领取' : 'Install & Claim'));
+    const promoCode = String(d.promoCode || d.promo_code || '').trim().slice(0, 40);
+    const promoHtml = promoCode
+      ? `<div data-adsos-promo-code="${escapeHtml(promoCode)}" style="display:inline-flex;padding:4px 10px;border-radius:999px;background:#fef3c7;color:#0f172a;border:1px dashed #d97706;font-size:11px;font-weight:800">Code: ${escapeHtml(promoCode)}</div>`
+      : '';
     const remSec = this.getRemainingSec();
     const totalSec = Math.max(1, Math.round(this.durationMs / 1000));
     const unlocked = this.completed || this.rewardGranted;
-    const capsuleText = unlocked
-      ? (isZh ? '已解锁奖励 ✓' : 'Reward Unlocked ✓')
-      : (isZh ? `观看 ${remSec}s 解锁奖励` : `Reward in ${remSec}s`);
+    const rp = resolveRewardDisplay(d, loc);
+    const capsuleText = unlocked ? rp.formatUnlocked() : rp.formatWatching(remSec);
+    const videoMutedAttr = zc.videoStartMuted === false ? '' : ' muted';
     const ringSvg = buildCircularProgressRingSvg(unlocked ? 0 : remSec, totalSec, { ringColor: tokens.rewardBg, size: 44 });
 
     const endCardIconHtml = d.iconUrl || d.imageUrl
@@ -203,13 +219,14 @@ export class AdsosRewardedAd {
           `<div data-adsos-reward-badge="1" style="display:inline-flex;align-items:center;padding:5px 14px;border-radius:999px;background:${escapeHtml(tokens.rewardBg)};color:${escapeHtml(tokens.rewardText)};font-size:12px;font-weight:800">${escapeHtml(capsuleText)}</div>` +
           `<h3 style="margin:0;font-size:20px;font-weight:800;color:${escapeHtml(tokens.textColor)}">${title}</h3>` +
           `<p style="margin:0;font-size:13px;line-height:1.45;color:${escapeHtml(tokens.mutedColor)}">${body}</p>` +
+          promoHtml +
           `<button type="button" data-adsos-rewarded-cta="1" style="width:100%;border:0;border-radius:999px;padding:13px 20px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};font-size:15px;font-weight:800;cursor:pointer;margin-top:6px">${cta}</button>` +
         '</div>'
       )
       : (
         '<div data-adsos-rewarded-stage="1">' +
           (d.videoUrl
-            ? `<video src="${escapeHtml(d.videoUrl)}" autoplay playsinline controls style="display:block;width:100%;height:260px;object-fit:cover;background:#020617"></video>`
+            ? `<video src="${escapeHtml(d.videoUrl)}" autoplay playsinline controls${videoMutedAttr} style="display:block;width:100%;height:260px;object-fit:cover;background:#020617"></video>`
             : (d.imageUrl
                 ? `<img src="${escapeHtml(d.imageUrl)}" alt="${title}" style="display:block;width:100%;height:260px;object-fit:cover;border:0" />`
                 : `<div style="width:100%;height:260px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;color:#f8fafc;font-size:19px;font-weight:800;text-align:center">${title}</div>`)) +
@@ -244,7 +261,11 @@ export class AdsosRewardedAd {
       const node = new ccObj.Node('AdsosRewardedOverlay');
       if (decision.videoUrl && ccObj.VideoPlayer) {
         const vp = node.addComponent(ccObj.VideoPlayer);
-        if (vp) vp.remoteURL = decision.videoUrl;
+        if (vp) {
+          vp.remoteURL = decision.videoUrl;
+          const zc = resolveZoneControls(decision);
+          vp.mute = zc.videoStartMuted !== false;
+        }
         if (typeof node.on === 'function') {
           node.on('completed', () => { void this.onVideoEnded(); });
         }

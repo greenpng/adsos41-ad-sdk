@@ -46,10 +46,15 @@ class AdsosNativeAdView @JvmOverloads constructor(
     private var titleView: TextView? = null
     private var bodyView: TextView? = null
     private var sponsorView: TextView? = null
+    private var promoView: TextView? = null
+    private var productsContainer: LinearLayout? = null
     private var ctaView: TextView? = null
     private var mediaView: View? = null
     private var compliancePillView: View? = null
     private var feedbackOverlayView: View? = null
+    private var hiddenAfterClickUntilMs: Long = 0L
+
+    fun isHiddenAfterClick(): Boolean = hiddenAfterClickUntilMs > System.currentTimeMillis() && visibility == View.GONE
 
     var onFilled: ((AdsosClient.Decision) -> Unit)? = null
     var onNoFill: (() -> Unit)? = null
@@ -100,11 +105,18 @@ class AdsosNativeAdView @JvmOverloads constructor(
     fun bindDecision(decision: AdsosClient.Decision, styleOverride: AdsosStyleTokens? = null) {
         activeDecision = decision
         val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        val style = styleOverride ?: decision.style ?: AdsosStyleTokens.defaults(systemDark)
+        val style = styleOverride ?: AdsosStyleTokens.resolve(decision, systemDark)
         activeStyle = style
 
         removeAllViews()
         feedbackOverlayView = null
+        promoView = null
+        productsContainer = null
+        sponsorView = null
+        titleView = null
+        bodyView = null
+        ctaView = null
+        mediaView = null
 
         val radiusPx = dpFloat(style.cornerRadiusDp)
         val padPx = dp(style.paddingDp)
@@ -250,6 +262,68 @@ class AdsosNativeAdView @JvmOverloads constructor(
             }
         }
 
+        if (!decision.promoCode.isNullOrBlank()) {
+            val pv = TextView(context).apply {
+                tag = "adsos-native-promo"
+                text = "Code: ${decision.promoCode}"
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(style.accentColorInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpFloat(999f)
+                    setColor(0x1A2563EB)
+                    setStroke(dp(1f), style.accentColorInt())
+                }
+                setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
+            }
+            promoView = pv
+            card.addView(
+                pv,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(6f)
+                },
+            )
+        }
+
+        if (decision.products.isNotEmpty()) {
+            val prodRow = LinearLayout(context).apply {
+                tag = "adsos-native-products"
+                orientation = LinearLayout.HORIZONTAL
+            }
+            for (item in decision.products.take(3)) {
+                val chip = TextView(context).apply {
+                    val pricePart = item.price?.let { " · $it" }.orEmpty()
+                    val discPart = item.discountText?.let { " ($it)" }.orEmpty()
+                    text = "${item.title.ifEmpty { item.skuId }}$pricePart$discPart"
+                    textSize = 11f
+                    setTextColor(style.textColorInt())
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dpFloat(8f)
+                        setColor(style.bgColorInt())
+                        setStroke(dp(1f), style.borderColorInt())
+                    }
+                    setPadding(dp(8f), dp(5f), dp(8f), dp(5f))
+                }
+                prodRow.addView(
+                    chip,
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(4f)
+                    },
+                )
+            }
+            productsContainer = prodRow
+            card.addView(
+                prodRow,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = dp(8f)
+                },
+            )
+        }
+
         card.setOnClickListener { handleClick() }
         addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
@@ -288,7 +362,8 @@ class AdsosNativeAdView @JvmOverloads constructor(
             },
         )
 
-        if (!rendered && !decision.passback) {
+        val needsPixelGate = decision.zoneControls?.appNativeRequireViewport1px == true
+        if (!rendered && !decision.passback && (!needsPixelGate || isAttachedToWindow)) {
             rendered = true
             renderedAtMs = System.currentTimeMillis()
             if (c != null) {
@@ -296,6 +371,8 @@ class AdsosNativeAdView @JvmOverloads constructor(
             }
         }
     }
+
+    fun isImpressionTracked(): Boolean = rendered
 
     private fun buildSponsorTextView(text: String, style: AdsosStyleTokens): TextView =
         TextView(context).apply {
@@ -316,6 +393,10 @@ class AdsosNativeAdView @JvmOverloads constructor(
         val target = plan?.url ?: c?.resolveSafeLanding(d) ?: d.resolvedLandingUrl ?: d.landingUrl
         if (c != null && (plan == null || plan.shouldPostAsyncClick)) {
             ioExecutor.execute { runCatching { c.trackClick(d, elapsed, 10000, true) } }
+        }
+        if (d.hideAfterClickSec > 0) {
+            hiddenAfterClickUntilMs = System.currentTimeMillis() + d.hideAfterClickSec * 1000L
+            visibility = View.GONE
         }
         if (!target.isNullOrBlank()) {
             if (onOpenLanding != null) {
@@ -393,14 +474,15 @@ class AdsosNativeAdView @JvmOverloads constructor(
         feedbackOverlayView = null
     }
 
-    fun submitFeedback(decision: AdsosClient.Decision = activeDecision ?: return, reasonCode: String = "misleading", action: String = "report") {
+    fun submitFeedback(decision: AdsosClient.Decision? = activeDecision, reasonCode: String = "misleading", action: String = "report") {
+        val targetDecision = decision ?: return
         val c = client
         val inp = activeInput
         if (c != null) {
             ioExecutor.execute {
                 runCatching {
                     c.reportAdFeedback(
-                        decision = decision,
+                        decision = targetDecision,
                         reasonCode = reasonCode,
                         action = action,
                         siteId = inp?.siteId ?: "",
@@ -412,7 +494,7 @@ class AdsosNativeAdView @JvmOverloads constructor(
             }
         }
         visibility = View.GONE
-        onReportFeedback?.invoke(decision, reasonCode, action)
+        onReportFeedback?.invoke(targetDecision, reasonCode, action)
         onClose?.invoke()
     }
 
@@ -428,6 +510,8 @@ class AdsosNativeAdView @JvmOverloads constructor(
     internal fun getTitleView(): TextView? = titleView
     internal fun getBodyView(): TextView? = bodyView
     internal fun getSponsorView(): TextView? = sponsorView
+    internal fun getPromoView(): TextView? = promoView
+    internal fun getProductsContainer(): LinearLayout? = productsContainer
     internal fun getCtaView(): TextView? = ctaView
     internal fun getCompliancePillView(): View? = compliancePillView
     internal fun getFeedbackOverlayView(): View? = feedbackOverlayView
@@ -446,13 +530,27 @@ class AdsosNativeAdView @JvmOverloads constructor(
             styleOverride: AdsosStyleTokens? = null,
             locale: String = "en",
         ): String {
-            val style = styleOverride ?: decision.style ?: AdsosStyleTokens.defaults()
+            val style = styleOverride ?: AdsosStyleTokens.resolve(decision)
             val pack = AdsosClient.COMPLIANCE_I18N_LABELS[locale] ?: AdsosClient.COMPLIANCE_I18N_LABELS["en"]!!
             val adLabel = decision.compliance?.adLabelText?.takeIf { it.isNotBlank() } ?: (pack["adLabel"] ?: "Sponsored")
             val sponsor = decision.sponsor?.takeIf { it.isNotBlank() }?.let { "$adLabel · $it" } ?: adLabel
             val title = decision.title?.takeIf { it.isNotBlank() } ?: "Featured Offer"
             val body = decision.body?.takeIf { it.isNotBlank() } ?: ""
             val cta = decision.cta?.takeIf { it.isNotBlank() } ?: style.ctaLabel
+            val promoHtml = decision.promoCode?.takeIf { it.isNotBlank() }?.let {
+                "<div class=\"promo\" data-adsos-promo=\"1\">Code: ${AdsosStyleTokens.escapeHtml(it)}</div>"
+            } ?: ""
+            val productsHtml = if (decision.products.isNotEmpty()) {
+                val cards = decision.products.take(4).joinToString("") { p ->
+                    val pTitle = AdsosStyleTokens.escapeHtml(p.title.ifEmpty { p.skuId })
+                    val pPrice = p.price?.let { "<span class=\"p-price\">${AdsosStyleTokens.escapeHtml(it)}</span>" } ?: ""
+                    val pDisc = p.discountText?.let { "<span class=\"p-disc\">${AdsosStyleTokens.escapeHtml(it)}</span>" } ?: ""
+                    "<div class=\"p-item\" data-sku=\"${AdsosStyleTokens.escapeHtml(p.skuId)}\"><span>$pTitle</span>$pPrice$pDisc</div>"
+                }
+                "<div class=\"products\" data-adsos-products=\"1\">$cards</div>"
+            } else {
+                ""
+            }
             val safeImg = decision.imageUrl?.takeIf { AdsosMraidBridge.isValidHttpsUrl(it) }
             val safeHref = (decision.clickRedirectUrl ?: decision.resolvedLandingUrl ?: decision.landingUrl)
                 .takeIf { AdsosMraidBridge.isValidHttpsUrl(it) }
@@ -492,12 +590,14 @@ class AdsosNativeAdView @JvmOverloads constructor(
                 ".body{margin:0;font-size:13px;line-height:1.4;color:var(--adsos-muted)}" +
                 ".cta{display:inline-flex;align-items:center;justify-content:center;align-self:flex-start;padding:8px 16px;" +
                 "border-radius:999px;background:var(--adsos-cta-bg);color:var(--adsos-cta-text);font:700 13px/1.2 system-ui,sans-serif;text-decoration:none}" +
+                ".promo{display:inline-flex;align-self:flex-start;padding:3px 10px;border-radius:999px;border:1px solid var(--adsos-accent);color:var(--adsos-accent);font:700 11px/1.3 system-ui,sans-serif}" +
+                ".products{display:flex;gap:6px;flex-wrap:wrap}.p-item{padding:4px 8px;border-radius:8px;border:1px solid var(--adsos-border);font-size:11px;display:flex;gap:4px;align-items:center}.p-price{font-weight:700}.p-disc{color:var(--adsos-accent);font-weight:700}" +
                 "</style></head><body><article class=\"card\" data-adsos-native=\"1\">" +
                 "<div class=\"badge\" data-adsos-compliance=\"1\">Ad · ⓘ</div>" +
                 mediaHtml +
                 "<div class=\"content\"><div class=\"sponsor\">${AdsosStyleTokens.escapeHtml(sponsor)}</div>" +
                 "<h3 class=\"title\">${AdsosStyleTokens.escapeHtml(title)}</h3>" +
-                bodyHtml + ctaHtml + "</div></article></body></html>"
+                bodyHtml + promoHtml + productsHtml + ctaHtml + "</div></article></body></html>"
         }
     }
 }

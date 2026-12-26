@@ -965,8 +965,13 @@ class AdsosBannerView @JvmOverloads constructor(
         }
     }
 
-    private fun requiresPixelGate(decision: AdsosClient.Decision): Boolean =
-        requireViewportPixelForImpression || decision.format.equals("native_feed", ignoreCase = true)
+    internal fun requiresPixelGate(decision: AdsosClient.Decision): Boolean =
+        requireViewportPixelForImpression ||
+            decision.format.equals("native_feed", ignoreCase = true) ||
+            decision.zoneControls?.appNativeRequireViewport1px == true
+
+    private var hiddenAfterClickUntilMs: Long = 0L
+    fun isHiddenAfterClick(): Boolean = hiddenAfterClickUntilMs > System.currentTimeMillis() && visibility == View.GONE
 
     fun hasAtLeastOneVisiblePixel(): Boolean = computeVisibleRatioBps() > 0
 
@@ -1125,7 +1130,7 @@ class AdsosBannerView @JvmOverloads constructor(
         wv.loadDataWithBaseURL(null, safeDoc, "text/html", "utf-8", null)
     }
 
-    private fun handleCreativeTap(decision: AdsosClient.Decision) {
+    internal fun handleCreativeTap(decision: AdsosClient.Decision) {
         val c = client ?: return
         if (passbackActive) return
         val elapsed = if (renderedAtMs > 0L) max(0L, System.currentTimeMillis() - renderedAtMs) else 0L
@@ -1136,6 +1141,11 @@ class AdsosBannerView @JvmOverloads constructor(
             ioExecutor.execute {
                 runCatching { c.trackClick(decision, elapsed, ratio, pageVis) }
             }
+        }
+        if (decision.hideAfterClickSec > 0) {
+            hiddenAfterClickUntilMs = System.currentTimeMillis() + decision.hideAfterClickSec * 1000L
+            visibility = View.GONE
+            mainHandler.removeCallbacks(viewabilityPoller)
         }
         val safeUrl = clickPlan.url
         if (onOpenLanding != null) {
@@ -1283,7 +1293,7 @@ class AdsosBannerView @JvmOverloads constructor(
         feedbackOverlayView = null
         val comp = decision.compliance ?: return
         val c = client ?: return
-        val style = decision.style ?: AdsosStyleTokens.defaults()
+        val style = AdsosStyleTokens.resolve(decision)
         val strings = c.resolveComplianceUiStrings(decision, locale)
 
         // In-frame translucent corner pill (#B30F172A, 12dp radius) with 0dp banner height inflation.
@@ -1338,20 +1348,31 @@ class AdsosBannerView @JvmOverloads constructor(
         )
         cornerRow.addView(pill, pillLp)
 
-        if (comp.oneClickCloseRequired) {
+        val showClose = comp.oneClickCloseRequired || (decision.zoneControls?.closeable == true)
+        if (showClose) {
             val touchPx = dp(44f)
+            val delaySec = if (comp.oneClickCloseRequired) 0 else (decision.zoneControls?.closeDelaySec ?: 0).coerceIn(0, 5)
             val closeTarget = FrameLayout(context).apply {
                 tag = "adsos-compliance-close"
                 contentDescription = strings["closeAd"] ?: "Close ad"
                 minimumWidth = touchPx
                 minimumHeight = touchPx
+                isEnabled = delaySec == 0
+                alpha = if (delaySec == 0) 1f else 0.45f
                 setOnClickListener {
+                    if (!isEnabled) return@setOnClickListener
                     visibility = View.GONE
                     if (!rendered && !renderFailed && !passbackActive) {
                         ioExecutor.execute { runCatching { c.releaseOnNoRender(decision, "user_closed") } }
                     }
                     onClose?.invoke()
                 }
+            }
+            if (delaySec > 0) {
+                mainHandler.postDelayed({
+                    closeTarget.isEnabled = true
+                    closeTarget.alpha = 1f
+                }, delaySec * 1000L)
             }
             val badgePx = dp(24f)
             closeTarget.addView(

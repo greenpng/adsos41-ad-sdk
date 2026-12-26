@@ -324,3 +324,45 @@ test('uni-app commercial UI: zero-clipping banner, 5 presentations (banner/nativ
   assert.match(vueSrc, /presentationMode === 'rewarded'/);
   assert.match(vueSrc, /width:\s*44px;\s*\n\s*height:\s*44px;/);
 });
+
+
+test('uni-app Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promoCode, appNativeRequireViewport1px, and hideAfterClickSec', () => {
+  adsos.clearHiddenCreatives();
+  const zc = adsos.resolveZoneControls({
+    zoneControls: {
+      themeMode: 'custom',
+      bgColor: '#ecfdf5',
+      textColor: '#064e3b',
+      accentColor: '#059669',
+      borderRadiusPx: 18,
+      closeDelaySec: 3,
+      videoStartMuted: false,
+      appNativeRequireViewport1px: true,
+    },
+  });
+  assert.equal(zc.accentColor, '#059669');
+  assert.equal(zc.borderRadiusPx, 18);
+  assert.equal(zc.closeDelaySec, 3);
+  assert.equal(zc.videoStartMuted, false);
+  assert.equal(zc.appNativeRequireViewport1px, true);
+
+  const vars = adsos.buildStyleCssVars(null, { zoneControls: zc });
+  assert.equal(vars['--adsos-cta-bg'], '#059669');
+  assert.equal(vars['--adsos-radius'], '18px');
+
+  const rp = adsos.resolveRewardDisplay({ rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500 } }, 'en');
+  assert.equal(rp.formatWatching(5), 'Watch 5s for +500 Gems');
+  assert.equal(rp.formatUnlocked(), '+500 Gems Unlocked ✓');
+
+  const dec = { campaignId: 'cmp_uni_j', hideAfterClickSec: 30 };
+  assert.equal(adsos.recordCreativeClickHide(dec, 1000), true);
+  assert.equal(adsos.isCreativeHidden(dec, 15000), true);
+  assert.equal(adsos.isCreativeHidden(dec, 35000), false);
+  adsos.clearHiddenCreatives();
+
+  const vueSrc = fs.readFileSync(path.resolve(__dirname, '../src/adsos-banner.vue'), 'utf8');
+  assert.match(vueSrc, /adsos-promo-pill/);
+  assert.match(vueSrc, /appNativeRequireViewport1px/);
+  assert.match(vueSrc, /recordCreativeClickHide/);
+  assert.match(vueSrc, /:muted="videoMuted"/);
+});

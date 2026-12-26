@@ -51,6 +51,7 @@ data class AdsosStyleTokens(
     val cornerRadiusDp: Float = 12f,
     val paddingDp: Float = 12f,
     val countdownSeconds: Int = 5,
+    val fontFamily: String = "",
     val layout: AdsosStyleLayout = AdsosStyleLayout(),
     val rawTokens: Map<String, String> = emptyMap(),
 ) {
@@ -77,7 +78,56 @@ data class AdsosStyleTokens(
         sb.append("--adsos-badge-text:").append(toCssColor(badgeTextColor, DEFAULT_BADGE_TEXT)).append(';')
         sb.append("--adsos-radius:").append(cornerRadiusDp.toInt()).append("px;")
         sb.append("--adsos-pad:").append(paddingDp.toInt()).append("px;")
+        if (fontFamily.isNotEmpty()) {
+            sb.append("--adsos-font:").append(fontFamily).append(';')
+        }
         return sb.toString()
+    }
+
+    fun applyZoneControls(controls: AdsosClient.ZoneControls?): AdsosStyleTokens {
+        if (controls == null) return this
+        val mode = controls.themeMode.trim().lowercase(Locale.US)
+        var out = when (mode) {
+            "dark" -> if (!darkMode) {
+                copy(
+                    darkMode = true,
+                    bgColor = DEFAULT_DARK_BG,
+                    textColor = DEFAULT_DARK_TEXT,
+                    mutedTextColor = DEFAULT_DARK_MUTED,
+                    borderColor = DEFAULT_DARK_BORDER,
+                )
+            } else {
+                this
+            }
+            "light" -> if (darkMode) {
+                copy(
+                    darkMode = false,
+                    bgColor = DEFAULT_LIGHT_BG,
+                    textColor = DEFAULT_LIGHT_TEXT,
+                    mutedTextColor = DEFAULT_LIGHT_MUTED,
+                    borderColor = DEFAULT_LIGHT_BORDER,
+                )
+            } else {
+                this
+            }
+            else -> this
+        }
+        val customBg = controls.bgColor?.let { normalizeHexColor(it, "") }?.takeIf { it.isNotEmpty() }
+        val customText = controls.textColor?.let { normalizeHexColor(it, "") }?.takeIf { it.isNotEmpty() }
+        val customAccent = controls.accentColor?.let { normalizeHexColor(it, "") }?.takeIf { it.isNotEmpty() }
+        val customRadius = controls.borderRadiusPx?.takeIf { it >= 0 }?.coerceIn(0, 32)?.toFloat()
+        val customFont = sanitizeTokenValue(controls.fontFamily)
+        val customDelay = controls.closeDelaySec?.coerceIn(0, 5)
+        out = out.copy(
+            bgColor = customBg ?: out.bgColor,
+            textColor = customText ?: out.textColor,
+            accentColor = customAccent ?: out.accentColor,
+            ctaBgColor = customAccent ?: out.ctaBgColor,
+            cornerRadiusDp = customRadius ?: out.cornerRadiusDp,
+            fontFamily = customFont ?: out.fontFamily,
+            countdownSeconds = customDelay ?: out.countdownSeconds,
+        )
+        return out
     }
 
     companion object {
@@ -167,6 +217,11 @@ data class AdsosStyleTokens(
             mutedTextColor = if (darkMode) DEFAULT_DARK_MUTED else DEFAULT_LIGHT_MUTED,
             borderColor = if (darkMode) DEFAULT_DARK_BORDER else DEFAULT_LIGHT_BORDER,
         )
+
+        fun resolve(decision: AdsosClient.Decision?, systemDark: Boolean = false): AdsosStyleTokens {
+            val base = decision?.style ?: defaults(systemDark)
+            return base.applyZoneControls(decision?.zoneControls)
+        }
 
         fun parse(obj: JSONObject?, systemDark: Boolean = false): AdsosStyleTokens {
             if (obj == null) return defaults(systemDark)

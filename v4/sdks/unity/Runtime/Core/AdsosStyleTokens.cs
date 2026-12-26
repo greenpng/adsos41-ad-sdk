@@ -131,6 +131,117 @@ namespace Adsos.Sdk.Core
     }
 
     /// <summary>
+    /// Publisher-configured zone UI harmony &amp; runtime controls synced from Publisher Console.
+    /// </summary>
+    [Serializable]
+    public sealed class AdsosZoneControls
+    {
+        public string themeMode = "";
+        public string bgColor = "";
+        public string textColor = "";
+        public string accentColor = "";
+        public int borderRadiusPx = -1;
+        public string fontFamily = "";
+        public int autoRefreshSec = 0;
+        public int lazyLoadMarginPx = 0;
+        public int maxAdsPerPage = 0;
+        public bool hasCloseable = false;
+        public bool closeable = false;
+        public int closeDelaySec = -1;
+        public bool hasVideoStartMuted = false;
+        public bool videoStartMuted = false;
+        public bool hasResponsiveScale = false;
+        public bool responsiveScale = true;
+        public bool appNativeRequireViewport1px = false;
+        public string vastExternalCpmTrigger = "";
+        public string gamAdUnit = "";
+
+        public static AdsosZoneControls ParseJson(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            var zc = new AdsosZoneControls
+            {
+                themeMode = AdsosStyleTokens.ExtractStringField(json, "themeMode", "theme_mode") ?? "",
+                bgColor = AdsosStyleTokens.ExtractStringField(json, "bgColor", "bg_color") ?? "",
+                textColor = AdsosStyleTokens.ExtractStringField(json, "textColor", "text_color") ?? "",
+                accentColor = AdsosStyleTokens.ExtractStringField(json, "accentColor", "accent_color") ?? "",
+                fontFamily = AdsosStyleTokens.ExtractStringField(json, "fontFamily", "font_family") ?? "",
+                vastExternalCpmTrigger = AdsosStyleTokens.ExtractStringField(json, "vastExternalCpmTrigger", "vast_external_cpm_trigger") ?? "",
+                gamAdUnit = AdsosStyleTokens.ExtractStringField(json, "gamAdUnit", "gam_ad_unit") ?? ""
+            };
+            if (AdsosStyleTokens.TryExtractIntField(json, out int rad, "borderRadiusPx", "border_radius_px"))
+                zc.borderRadiusPx = rad;
+            if (AdsosStyleTokens.TryExtractIntField(json, out int ar, "autoRefreshSec", "auto_refresh_sec"))
+                zc.autoRefreshSec = ar;
+            if (AdsosStyleTokens.TryExtractIntField(json, out int lm, "lazyLoadMarginPx", "lazy_load_margin_px"))
+                zc.lazyLoadMarginPx = lm;
+            if (AdsosStyleTokens.TryExtractIntField(json, out int mp, "maxAdsPerPage", "max_ads_per_page"))
+                zc.maxAdsPerPage = mp;
+            if (AdsosStyleTokens.TryExtractBoolField(json, out bool cl, "closeable"))
+            {
+                zc.hasCloseable = true;
+                zc.closeable = cl;
+            }
+            if (AdsosStyleTokens.TryExtractIntField(json, out int cd, "closeDelaySec", "close_delay_sec"))
+                zc.closeDelaySec = Math.Max(0, Math.Min(5, cd));
+            if (AdsosStyleTokens.TryExtractBoolField(json, out bool vm, "videoStartMuted", "video_start_muted"))
+            {
+                zc.hasVideoStartMuted = true;
+                zc.videoStartMuted = vm;
+            }
+            if (AdsosStyleTokens.TryExtractBoolField(json, out bool rs, "responsiveScale", "responsive_scale"))
+            {
+                zc.hasResponsiveScale = true;
+                zc.responsiveScale = rs;
+            }
+            if (AdsosStyleTokens.TryExtractBoolField(json, out bool req1px, "appNativeRequireViewport1px", "app_native_require_viewport_1px_before_imp", "app_native_require_viewport_1px"))
+                zc.appNativeRequireViewport1px = req1px;
+            return zc;
+        }
+    }
+
+    /// <summary>
+    /// Advertiser rewarded policy metadata emitted on rewarded decisions.
+    /// </summary>
+    [Serializable]
+    public sealed class AdsosRewardPolicy
+    {
+        public string rewardItem = "Reward";
+        public int rewardAmount = 1;
+        public string verifyMode = "";
+
+        public static AdsosRewardPolicy ParseJson(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            var item = (AdsosStyleTokens.ExtractStringField(json, "rewardItem", "reward_item") ?? "").Trim();
+            int amt = 0;
+            AdsosStyleTokens.TryExtractIntField(json, out amt, "rewardAmount", "reward_amount");
+            if (string.IsNullOrEmpty(item) && amt <= 0) return null;
+            return new AdsosRewardPolicy
+            {
+                rewardItem = string.IsNullOrEmpty(item) ? "Reward" : item,
+                rewardAmount = amt > 0 ? amt : 1,
+                verifyMode = AdsosStyleTokens.ExtractStringField(json, "verifyMode", "verify_mode") ?? ""
+            };
+        }
+    }
+
+    /// <summary>
+    /// Advertiser DPA SKU product item.
+    /// </summary>
+    [Serializable]
+    public sealed class AdsosProductItem
+    {
+        public string skuId = "";
+        public string title = "";
+        public string imageUrl = "";
+        public string price = "";
+        public string originalPrice = "";
+        public string discountText = "";
+        public string landingUrl = "";
+    }
+
+    /// <summary>
     /// L1/L2 commercial style token parser conforming to `adsos.ad-style/v1`.
     /// Pure engine-free C# (zero UnityEngine or System.Text.Json dependencies) so both
     /// Unity IL2CPP/Mono and .NET 8 xUnit CoreTests share identical token sanitization.
@@ -174,6 +285,7 @@ namespace Adsos.Sdk.Core
         public float CornerRadiusPx { get; private set; } = 12f;
         public float PaddingPx { get; private set; } = 12f;
         public int CountdownSeconds { get; private set; } = 5;
+        public string FontFamily { get; private set; } = "";
         public AdsosStyleLayout Layout { get; private set; } = new AdsosStyleLayout();
         public IReadOnlyDictionary<string, string> RawTokens { get; private set; } = new Dictionary<string, string>();
 
@@ -459,6 +571,86 @@ namespace Adsos.Sdk.Core
             return ExtractNestedObject(responseJson, "style") ?? "";
         }
 
+        public static string ExtractZoneControlsJsonFromPayload(string responseJson)
+        {
+            if (string.IsNullOrWhiteSpace(responseJson)) return "";
+            return ExtractNestedObject(responseJson, "zoneControls")
+                ?? ExtractNestedObject(responseJson, "zone_controls")
+                ?? "";
+        }
+
+        public static string ExtractRewardPolicyJsonFromPayload(string responseJson)
+        {
+            if (string.IsNullOrWhiteSpace(responseJson)) return "";
+            return ExtractNestedObject(responseJson, "rewardPolicy")
+                ?? ExtractNestedObject(responseJson, "reward_policy")
+                ?? "";
+        }
+
+        public AdsosStyleTokens ApplyZoneControls(AdsosZoneControls controls)
+        {
+            if (controls == null) return this;
+            var mode = (controls.themeMode ?? "").Trim().ToLowerInvariant();
+            bool nextDark = DarkMode;
+            string nextBg = BgColor;
+            string nextText = TextColor;
+            string nextMuted = MutedTextColor;
+            string nextBorder = BorderColor;
+
+            if (mode == "dark" && !DarkMode)
+            {
+                nextDark = true;
+                nextBg = DefaultDarkBg;
+                nextText = DefaultDarkText;
+                nextMuted = DefaultDarkMuted;
+                nextBorder = DefaultDarkBorder;
+            }
+            else if (mode == "light" && DarkMode)
+            {
+                nextDark = false;
+                nextBg = DefaultLightBg;
+                nextText = DefaultLightText;
+                nextMuted = DefaultLightMuted;
+                nextBorder = DefaultLightBorder;
+            }
+
+            string customBg = NormalizeHexColor(controls.bgColor, "");
+            string customText = NormalizeHexColor(controls.textColor, "");
+            string customAccent = NormalizeHexColor(controls.accentColor, "");
+            float nextRadius = controls.borderRadiusPx >= 0
+                ? Math.Max(0f, Math.Min(32f, (float)controls.borderRadiusPx))
+                : CornerRadiusPx;
+            string nextFont = SanitizeTokenValue(controls.fontFamily) ?? FontFamily;
+            int nextCountdown = controls.closeDelaySec >= 0
+                ? Math.Max(0, Math.Min(5, controls.closeDelaySec))
+                : CountdownSeconds;
+
+            return new AdsosStyleTokens
+            {
+                SchemaVersion = SchemaVersion,
+                StyleId = StyleId,
+                Version = Version,
+                Level = Level,
+                DarkMode = nextDark,
+                BgColor = string.IsNullOrEmpty(customBg) ? nextBg : customBg,
+                TextColor = string.IsNullOrEmpty(customText) ? nextText : customText,
+                MutedTextColor = nextMuted,
+                BorderColor = nextBorder,
+                CtaBgColor = string.IsNullOrEmpty(customAccent) ? CtaBgColor : customAccent,
+                CtaTextColor = CtaTextColor,
+                CtaLabel = CtaLabel,
+                AccentColor = string.IsNullOrEmpty(customAccent) ? AccentColor : customAccent,
+                BadgeBgColor = BadgeBgColor,
+                BadgeTextColor = BadgeTextColor,
+                CornerRadiusPx = nextRadius,
+                PaddingPx = PaddingPx,
+                CountdownSeconds = nextCountdown,
+                FontFamily = nextFont ?? "",
+                Layout = Layout,
+                RawTokens = RawTokens
+            };
+        }
+
         public string ToCssVariables()
         {
             var sb = new StringBuilder(256);
@@ -473,7 +665,52 @@ namespace Adsos.Sdk.Core
             sb.Append("--adsos-badge-text:").Append(BadgeTextRgba.ToCssString()).Append(';');
             sb.Append("--adsos-radius:").Append(((int)Math.Round(CornerRadiusPx)).ToString(CultureInfo.InvariantCulture)).Append("px;");
             sb.Append("--adsos-pad:").Append(((int)Math.Round(PaddingPx)).ToString(CultureInfo.InvariantCulture)).Append("px;");
+            if (!string.IsNullOrEmpty(FontFamily))
+            {
+                sb.Append("--adsos-font:").Append(FontFamily).Append(';');
+            }
             return sb.ToString();
+        }
+
+        internal static string ExtractStringField(string json, params string[] keys)
+        {
+            for (int i = 0; i < keys.Length; i++)
+            {
+                var val = ExtractTopString(json, keys[i]);
+                if (val != null) return val;
+            }
+            return null;
+        }
+
+        internal static bool TryExtractIntField(string json, out int value, params string[] keys)
+        {
+            value = 0;
+            for (int i = 0; i < keys.Length; i++)
+            {
+                var pat = "\"" + Regex.Escape(keys[i]) + "\"\\s*:\\s*(-?[0-9]+)";
+                var m = Regex.Match(json, pat);
+                if (m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal static bool TryExtractBoolField(string json, out bool value, params string[] keys)
+        {
+            value = false;
+            for (int i = 0; i < keys.Length; i++)
+            {
+                var pat = "\"" + Regex.Escape(keys[i]) + "\"\\s*:\\s*(true|false)";
+                var m = Regex.Match(json, pat, RegexOptions.IgnoreCase);
+                if (m.Success)
+                {
+                    value = string.Equals(m.Groups[1].Value, "true", StringComparison.OrdinalIgnoreCase);
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static string ExtractTopString(string json, string key)
@@ -605,7 +842,7 @@ namespace Adsos.Sdk.Core
     }
 
     /// <summary>
-    /// Pure C# rewarded playback & single-fire reward state machine shared by Unity UGUI and CoreTests.
+    /// Pure C# rewarded playback &amp; single-fire reward state machine shared by Unity UGUI and CoreTests.
     /// </summary>
     public sealed class AdsosRewardState
     {
@@ -615,13 +852,28 @@ namespace Adsos.Sdk.Core
         public bool HasEarnedReward { get; private set; }
         public bool IsUnlocked => HasEarnedReward || RemainingSeconds <= 0;
         public AdsosRewardItem RewardItem { get; private set; }
+        public bool UseExactRewardLabel { get; private set; }
 
-        public AdsosRewardState(int durationSeconds, AdsosRewardItem rewardItem = null, bool initiallyMuted = false)
+        public AdsosRewardState(int durationSeconds, AdsosRewardItem rewardItem = null, bool initiallyMuted = false, bool useExactRewardLabel = false)
         {
             TotalSeconds = durationSeconds < 1 ? 1 : durationSeconds;
             RemainingSeconds = TotalSeconds;
             RewardItem = rewardItem ?? new AdsosRewardItem();
             IsMuted = initiallyMuted;
+            UseExactRewardLabel = useExactRewardLabel;
+        }
+
+        public static AdsosRewardState FromPolicy(int durationSeconds, AdsosRewardPolicy policy, bool initiallyMuted = false)
+        {
+            if (policy != null)
+            {
+                return new AdsosRewardState(
+                    durationSeconds,
+                    new AdsosRewardItem(policy.rewardItem, policy.rewardAmount),
+                    initiallyMuted,
+                    useExactRewardLabel: true);
+            }
+            return new AdsosRewardState(durationSeconds, new AdsosRewardItem(), initiallyMuted, useExactRewardLabel: false);
         }
 
         public void ToggleMute()
@@ -657,8 +909,12 @@ namespace Adsos.Sdk.Core
             }
         }
 
+        private string RewardTargetLabel => UseExactRewardLabel
+            ? ("+" + RewardItem.amount.ToString(CultureInfo.InvariantCulture) + " " + RewardItem.type)
+            : "Reward";
+
         public string CapsuleText => IsUnlocked
-            ? "Reward Unlocked ✓"
-            : ("Watch " + RemainingSeconds.ToString(CultureInfo.InvariantCulture) + "s for Reward");
+            ? (RewardTargetLabel + " Unlocked ✓")
+            : ("Watch " + RemainingSeconds.ToString(CultureInfo.InvariantCulture) + "s for " + RewardTargetLabel);
     }
 }
