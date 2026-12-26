@@ -1060,7 +1060,39 @@
     return globalThis.GRSeal || globalThis.GR || globalThis.__gvDetect || globalThis.gvDetect || globalThis.AdsOSProbe || null;
   }
 
-  function loadProbeScript(scriptUrl, timeoutMs) {
+  function primeProbeBootGlobals(safeUrl, ctx) {
+    if (!safeUrl || typeof globalThis === 'undefined') return null;
+    try {
+      var baseHref = (typeof location !== 'undefined' && location.href) ? location.href : 'https://localhost';
+      var u = new URL(safeUrl, baseHref);
+      var p = u.pathname || '';
+      var basePath = p.replace(/\/gr(?:\.[a-z0-9._-]+)?\.js$/i, '').replace(/\/+$/, '');
+      var base = (u.origin && u.origin !== 'null' ? u.origin : '') + basePath;
+      var locOrigin = (typeof location !== 'undefined' && location.origin && location.origin !== 'null') ? location.origin : '';
+      var isFirstPartyG5 = Boolean(locOrigin && u.origin === locOrigin && (basePath === '/g5' || basePath.indexOf('/g5/') === 0));
+      var c = ctx || {};
+      var siteId = String(c.siteId || c.site_id || u.searchParams.get('site_id') || u.searchParams.get('siteId') || '').trim();
+      var grt = String(u.searchParams.get('grt') || u.searchParams.get('embed_token') || '').trim();
+      var boot = (globalThis.__GR_BOOT__ && typeof globalThis.__GR_BOOT__ === 'object') ? globalThis.__GR_BOOT__ : {};
+      if (!boot.apiBase && base) boot.apiBase = base;
+      if (!boot.assetBase && base) boot.assetBase = base;
+      if (!boot.gwBase && base) boot.gwBase = base;
+      if (!boot.fe_load && !isFirstPartyG5) boot.fe_load = 'pv';
+      if (!boot.pin_url) boot.pin_url = safeUrl;
+      if (grt && !boot.embed_token) boot.embed_token = grt;
+      if (siteId) {
+        if (!boot.siteId) boot.siteId = siteId;
+        if (!boot.site_id) boot.site_id = siteId;
+        if (!globalThis.__GR_SITE_ID__) globalThis.__GR_SITE_ID__ = siteId;
+      }
+      globalThis.__GR_BOOT__ = boot;
+      return { base: base, siteId: siteId, embedToken: grt };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function loadProbeScript(scriptUrl, timeoutMs, ctx) {
     if (!scriptUrl || typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') {
       return Promise.resolve(null);
     }
@@ -1071,7 +1103,8 @@
       return Promise.resolve(existing);
     }
     if (probeScriptPromises[safeUrl]) return probeScriptPromises[safeUrl];
-    var ms = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 1500;
+    var ms = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 2500;
+    var primed = primeProbeBootGlobals(safeUrl, ctx);
     probeScriptPromises[safeUrl] = new Promise(function (resolve) {
       var settled = false;
       function done(val) {
@@ -1084,6 +1117,22 @@
       try {
         var sc = document.createElement('script');
         sc.async = true;
+        if (primed) {
+          if (primed.siteId) {
+            if (sc.dataset) sc.dataset.siteId = primed.siteId;
+            if (typeof sc.setAttribute === 'function') sc.setAttribute('data-site-id', primed.siteId);
+          }
+          if (primed.base) {
+            if (sc.dataset) {
+              sc.dataset.endpoint = primed.base;
+              sc.dataset.gwBase = primed.base;
+            }
+            if (typeof sc.setAttribute === 'function') {
+              sc.setAttribute('data-endpoint', primed.base);
+              sc.setAttribute('data-gw-base', primed.base);
+            }
+          }
+        }
         sc.src = safeUrl;
         sc.onload = function () {
           done(detectProbeGlobal());
@@ -1111,14 +1160,20 @@
       if (typeof cfg.probeProvider === 'function') {
         supplied = await cfg.probeProvider(c);
       } else if (typeof globalThis !== 'undefined') {
-        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : 1500, 2000);
+        var defaultBudgetMs = cfg.probeScriptUrl ? 2500 : 1500;
+        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : defaultBudgetMs, 4000);
         var deadline = Date.now() + waitBudgetMs;
         var bootExpected = Boolean(cfg.probeScriptUrl || globalThis.__GR_BOOT__);
         var grSeal = globalThis.GRSeal || null;
         var gr = globalThis.GR || null;
         var bridge = grSeal || gr || globalThis.__gvDetect || globalThis.gvDetect || globalThis.AdsOSProbe || null;
         if (!bridge && cfg.probeScriptUrl) {
-          bridge = await loadProbeScript(cfg.probeScriptUrl, Math.max(1, deadline - Date.now()));
+          var probeInitCtx = {
+            siteId: c.siteId || c.site_id || cfg.siteId || cfg.site_id || '',
+            zoneId: c.zoneId || c.zone_id || cfg.zoneId || cfg.zone_id || '',
+            brandId: c.brandId || c.brand_id || cfg.brandId || cfg.brand_id || '',
+          };
+          bridge = await loadProbeScript(cfg.probeScriptUrl, Math.max(1, deadline - Date.now()), probeInitCtx);
           grSeal = globalThis.GRSeal || null;
           gr = globalThis.GR || null;
         }
