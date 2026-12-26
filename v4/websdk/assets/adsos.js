@@ -183,7 +183,7 @@
       dismissible: true,
       fixedHeight: true,
       defaultAspect: '320/100',
-      css: 'position:fixed;top:16px;right:16px;z-index:2147483200;width:340px;max-width:calc(100vw - 32px);padding:0;border-radius:14px;background:rgba(15,23,42,0.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.38);overflow:hidden;box-sizing:border-box;transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .28s ease;',
+      css: 'position:fixed;top:16px;right:16px;z-index:2147483200;width:340px;max-width:calc(100vw - 32px);padding:0;border-radius:14px;background:rgba(15,23,42,0.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.38);overflow:hidden;box-sizing:border-box;pointer-events:none;transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .28s ease;',
     },
     parallax: {
       role: 'region',
@@ -367,6 +367,8 @@
     if (typeof raw1px === 'boolean') out.appNativeRequireViewport1px = raw1px;
     var trig = String(src.vastExternalCpmTrigger || src.vast_external_cpm_trigger || '').toLowerCase().trim();
     if (trig === 'start' || trig === 'impression') out.vastExternalCpmTrigger = trig;
+    var rawSkin = src.allowPageSkin !== undefined ? src.allowPageSkin : src.allow_page_skin;
+    if (typeof rawSkin === 'boolean') out.allowPageSkin = rawSkin;
     var gam = String(src.gamAdUnit || src.gam_ad_unit || '').trim();
     if (gam && /^\/[A-Za-z0-9_.,/\-]{1,256}$/.test(gam)) out.gamAdUnit = gam;
     return out;
@@ -652,9 +654,211 @@
   function getMountedSlotCount() {
     return pruneMountedAdSlots().length;
   }
+  // Polite per-zone session dismiss cooldown (UX-2): prevents visitor-dismissed overlays/sticky/push/muted slots from resurrecting.
+  var dismissCooldownStore = {};
+  function dismissStorageKey(zoneId) {
+    return 'adsos_dismiss_' + String(zoneId || '');
+  }
+  function recordZoneDismissCooldown(zoneId, sec) {
+    var zid = String(zoneId || '').trim();
+    if (!zid) return;
+    var s = (typeof sec === 'number' && Number.isFinite(sec) && sec > 0) ? Math.floor(sec) : 1800;
+    var exp = Date.now() + s * 1000;
+    var key = dismissStorageKey(zid);
+    dismissCooldownStore[key] = exp;
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.setItem === 'function') {
+        sessionStorage.setItem(key, String(exp));
+      }
+    } catch (_) {}
+  }
+  function isZoneDismissedInSession(zoneId) {
+    var zid = String(zoneId || '').trim();
+    if (!zid) return false;
+    var now = Date.now();
+    var key = dismissStorageKey(zid);
+    var exp = dismissCooldownStore[key] || 0;
+    if (!exp) {
+      try {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.getItem === 'function') {
+          var raw = sessionStorage.getItem(key);
+          if (raw) exp = parseInt(raw, 10) || 0;
+        }
+      } catch (_) {}
+    }
+    if (exp > now) return true;
+    if (exp > 0) {
+      delete dismissCooldownStore[key];
+      try {
+        if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.removeItem === 'function') {
+          sessionStorage.removeItem(key);
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+  function clearDismissCooldowns() {
+    dismissCooldownStore = {};
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.length === 'number') {
+        var toDel = [];
+        for (var i = 0; i < sessionStorage.length; i++) {
+          var k = sessionStorage.key(i);
+          if (k && k.indexOf('adsos_dismiss_') === 0) toDel.push(k);
+        }
+        for (var j = 0; j < toDel.length; j++) sessionStorage.removeItem(toDel[j]);
+      }
+    } catch (_) {}
+  }
+
+  // Strict public allowlist payload sanitizers (Zero Internal Leakage Boundary):
+  // explicitly pick ONLY public rendering/style/control fields for publisher callbacks & L3 style sandboxes.
+  function sanitizePublicStyleDescriptor(style) {
+    if (!style || typeof style !== 'object') return null;
+    var info = validateStylePackage(style);
+    if (!info.active) return null;
+    var out = {
+      style_id: info.styleId,
+      version: info.version,
+      schema_version: STYLE_SCHEMA_VERSION,
+      level: info.level,
+      tokens: Object.assign({}, info.tokens),
+    };
+    if (info.hash) out.hash = info.hash;
+    if (info.layout && typeof info.layout === 'object') {
+      out.layout = {
+        direction: String(info.layout.direction || 'column'),
+        gap: sanitizeStyleTokenValue(info.layout.gap) || '10px',
+        blocks: Array.isArray(info.layout.blocks) ? info.layout.blocks.slice(0, 12).map(function (b) { return String(b || ''); }) : [],
+      };
+    }
+    if (info.l3Url) out.l3_url = info.l3Url;
+    return out;
+  }
+
+  function sanitizePublicDecisionPayload(decision) {
+    var d = decision && typeof decision === 'object' ? decision : {};
+    var out = {};
+    var strKeys = [
+      'requestId', 'campaignId', 'creativeId', 'requestedZoneId', 'servedZoneId',
+      'format', 'kind', 'presentation', 'currency', 'adomain',
+      'title', 'body', 'cta', 'sponsor', 'passbackType'
+    ];
+    for (var i = 0; i < strKeys.length; i++) {
+      var k = strKeys[i];
+      if (typeof d[k] === 'string' && d[k] !== '') out[k] = d[k];
+    }
+    var urlKeys = ['iconUrl', 'imageUrl', 'image2xUrl', 'videoUrl'];
+    for (var ui = 0; ui < urlKeys.length; ui++) {
+      var uk = urlKeys[ui];
+      var safeU = sanitizeSafeHref(d[uk] || '');
+      if (safeU) out[uk] = safeU;
+    }
+    var numKeys = ['width', 'height', 'durationSec', 'skipOffsetSec', 'hideAfterClickSec'];
+    for (var ni = 0; ni < numKeys.length; ni++) {
+      var nk = numKeys[ni];
+      if (typeof d[nk] === 'number' && Number.isFinite(d[nk]) && d[nk] > 0) out[nk] = d[nk];
+    }
+    if (typeof d.responsive === 'boolean') out.responsive = d.responsive;
+    if (typeof d.passback === 'boolean') out.passback = d.passback;
+    var promo = sanitizePromoCode(d.promoCode || d.promo_code);
+    if (promo) out.promoCode = promo;
+    if (d.rewardPolicy && typeof d.rewardPolicy === 'object') {
+      var rp = {};
+      if (typeof d.rewardPolicy.rewardItem === 'string' && d.rewardPolicy.rewardItem) rp.rewardItem = d.rewardPolicy.rewardItem;
+      if (typeof d.rewardPolicy.rewardAmount === 'number' && Number.isFinite(d.rewardPolicy.rewardAmount)) rp.rewardAmount = d.rewardPolicy.rewardAmount;
+      if (typeof d.rewardPolicy.verifyMode === 'string' && d.rewardPolicy.verifyMode) rp.verifyMode = d.rewardPolicy.verifyMode;
+      if (Object.keys(rp).length > 0) out.rewardPolicy = rp;
+    }
+    if (Array.isArray(d.products) && d.products.length > 0) {
+      out.products = d.products.slice(0, 12).map(function (p) {
+        var item = p && typeof p === 'object' ? p : {};
+        var cleanItem = {};
+        if (item.sku || item.skuId || item.id) cleanItem.sku = String(item.sku || item.skuId || item.id);
+        if (item.title || item.name) cleanItem.title = String(item.title || item.name);
+        if (item.price) cleanItem.price = String(item.price);
+        if (typeof item.priceMicros === 'number' && Number.isFinite(item.priceMicros)) cleanItem.priceMicros = item.priceMicros;
+        if (typeof item.originalPriceMicros === 'number' && Number.isFinite(item.originalPriceMicros)) cleanItem.originalPriceMicros = item.originalPriceMicros;
+        if (item.currency) cleanItem.currency = String(item.currency);
+        if (item.discountText) cleanItem.discountText = String(item.discountText);
+        if (item.cta) cleanItem.cta = String(item.cta);
+        var pImg = sanitizeSafeHref(item.imageUrl || item.image_url || '');
+        if (pImg) cleanItem.imageUrl = pImg;
+        return cleanItem;
+      });
+    }
+    var pubStyle = sanitizePublicStyleDescriptor(d.style);
+    if (pubStyle) out.style = pubStyle;
+    var pubZc = normalizeZoneControls(d.zoneControls || d.zone_controls);
+    if (Object.keys(pubZc).length > 0) out.zoneControls = pubZc;
+    if (d.compliance && typeof d.compliance === 'object') {
+      var c = d.compliance;
+      var pubComp = {};
+      var cBoolKeys = ['ad_label_required', 'one_click_close_required', 'why_this_ad_required', 'ai_generated', 'feedback_enabled', 'report_enabled'];
+      for (var ci = 0; ci < cBoolKeys.length; ci++) {
+        if (typeof c[cBoolKeys[ci]] === 'boolean') pubComp[cBoolKeys[ci]] = c[cBoolKeys[ci]];
+      }
+      var cStrKeys = ['ad_label_text', 'ai_disclosure_text', 'algorithm_filing_id'];
+      for (var cs = 0; cs < cStrKeys.length; cs++) {
+        if (typeof c[cStrKeys[cs]] === 'string' && c[cStrKeys[cs]]) pubComp[cStrKeys[cs]] = c[cStrKeys[cs]];
+      }
+      var safeWhy = sanitizeSafeHref(c.why_this_ad_url || '');
+      if (safeWhy) pubComp.why_this_ad_url = safeWhy;
+      if (c.do_not_sell_link === true) {
+        pubComp.do_not_sell_link = true;
+      } else if (typeof c.do_not_sell_link === 'string') {
+        var safeDns = sanitizeSafeHref(c.do_not_sell_link);
+        if (safeDns) pubComp.do_not_sell_link = safeDns;
+      }
+      if (Object.keys(pubComp).length > 0) out.compliance = pubComp;
+    }
+    return out;
+  }
+
+  function buildPublicL3StyleInitMessage(decision, styleInfo, width, height, themeCtx) {
+    var d = decision && typeof decision === 'object' ? decision : {};
+    var si = styleInfo && typeof styleInfo === 'object' ? styleInfo : {};
+    var tc = themeCtx && typeof themeCtx === 'object' ? themeCtx : {};
+    var cleanTokens = {};
+    if (si.tokens && typeof si.tokens === 'object') {
+      Object.keys(si.tokens).forEach(function (k) {
+        var nk = String(k || '').toLowerCase().trim();
+        var nv = sanitizeStyleTokenValue(si.tokens[k]);
+        if (nk && nv) cleanTokens[nk] = nv;
+      });
+    }
+    return {
+      schema: 'adsos.style.v1',
+      type: 'adsos-style-init',
+      requestId: String(d.requestId || ''),
+      style: {
+        style_id: String(si.styleId || ''),
+        version: String(si.version || '1.0.0'),
+        tokens: cleanTokens,
+      },
+      theme: {
+        mode: String(tc.theme || (tc.darkMode ? 'dark' : 'light')),
+        darkMode: Boolean(tc.darkMode),
+      },
+      creative: {
+        title: String(d.title || ''),
+        body: String(d.body || ''),
+        cta: String(d.cta || 'Learn more'),
+        sponsor: String(d.sponsor || ''),
+        promoCode: sanitizePromoCode(d.promoCode || d.promo_code),
+        iconUrl: sanitizeSafeHref(d.iconUrl || d.icon_url || ''),
+        imageUrl: sanitizeSafeHref(d.imageUrl || ''),
+        videoUrl: sanitizeSafeHref(d.videoUrl || ''),
+        width: width > 0 ? width : 300,
+        height: height > 0 ? height : 250,
+      },
+    };
+  }
+
   function resetPageState() {
     mountedAdSlots = [];
     clearHideAfterClick();
+    clearDismissCooldowns();
   }
 
   function buildProductClickHref(baseClickHref, prod) {
@@ -951,8 +1155,16 @@
       ? '<button type="button" data-adsos-close="1" aria-label="Close ad" style="position:absolute;top:6px;right:8px;min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;border:0;background:rgba(15,23,42,.72);color:#fff;border-radius:999px;padding:2px 8px;font-size:12px">&times;</button>'
       : '';
     var isFullViewportOverlay = (tpl.position === 'overlay' || tpl.position === 'fullscreen');
+    var fixedMaxH = h + 44;
+    // UX-4 (Coalition for Better Ads): cap mobile sticky_bar height to <= min(90px, 15% viewport height).
+    if (key === 'sticky_bar' && typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 768) {
+      var mobVh = (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight : 667;
+      var mobCapH = Math.max(44, Math.min(90, Math.floor(mobVh * 0.15)));
+      if (h > mobCapH) h = mobCapH;
+      fixedMaxH = mobCapH;
+    }
     var styleStr = tpl.fixedHeight
-      ? (tpl.css + 'width:100%;max-width:' + w + 'px;min-height:' + h + 'px;max-height:' + (h + 44) + 'px;')
+      ? (tpl.css + 'width:100%;max-width:' + w + 'px;min-height:' + h + 'px;max-height:' + fixedMaxH + 'px;')
       : tpl.fluidHeight
         ? tpl.css
         : isFullViewportOverlay
@@ -966,6 +1178,7 @@
       fluidHeight: Boolean(tpl.fluidHeight),
       responsiveFrame: Boolean(tpl.responsiveFrame),
       isFullViewportOverlay: isFullViewportOverlay,
+      cappedHeight: key === 'sticky_bar' ? fixedMaxH : 0,
       aspectRatio: aspect,
       countdownSec: Math.min(5, tpl.countdownSec || 0),
       innerHtml: body,
@@ -1178,7 +1391,7 @@
 
   function isElementHiddenOrClosed(el) {
     if (!el) return true;
-    if (typeof el.getAttribute === 'function' && el.getAttribute('data-adsos-closed') === '1') return true;
+    if (typeof el.getAttribute === 'function' && (el.getAttribute('data-adsos-closed') === '1' || el.getAttribute('data-adsos-muted') === '1')) return true;
     if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden' || String(el.style.opacity) === '0')) return true;
     try {
       if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
@@ -1825,11 +2038,14 @@
       'else if(pending===0){reportRender(true,"");}}' +
       'if(typeof window!=="undefined"&&typeof window.addEventListener==="function"){checkImages();}' +
       '})();<\/script>';
+    var docDark = Boolean(docOpts && docOpts.darkMode);
+    var docBg = sanitizeSafeCssColor((docOpts && docOpts.bgColor) || '') || (docDark ? '#0f172a' : 'transparent');
+    var docScheme = docDark ? 'dark' : 'light';
     var docStyle = fluidHeight
-      ? 'html,body{margin:0;padding:0;width:100%;height:auto;overflow:visible;box-sizing:border-box}img{max-width:100%;height:auto}'
+      ? ('html,body{margin:0;padding:0;width:100%;height:auto;overflow:visible;box-sizing:border-box;background:' + docBg + ';color-scheme:' + docScheme + '}img{max-width:100%;height:auto}')
       : responsiveFrame
-        ? 'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;box-sizing:border-box;background:#0f172a}'
-        : ('html,body{margin:0;padding:0;width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';overflow:hidden}');
+        ? ('html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;box-sizing:border-box;background:#0f172a;color-scheme:dark}')
+        : ('html,body{margin:0;padding:0;width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';overflow:hidden;background:' + docBg + ';color-scheme:' + docScheme + '}');
     return (
       '<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
       csp +
@@ -2051,7 +2267,7 @@
           grSeal = globalThis.GRSeal || null;
           gr = globalThis.GR || null;
         }
-        // [P0-SDK-01] Native gv-detect GRSeal / GR probe bridge
+        // [P0-SDK-01] Optional runtime telemetry envelope bridge
         if (grSeal || gr) {
           var linkZone = c.zoneId || c.zone_id || cfg.zoneId || cfg.zone_id || '';
           var linkSite = c.siteId || c.site_id || cfg.siteId || cfg.site_id || '';
@@ -2878,8 +3094,7 @@
     var existingEvidence = o.sealedEvidence || o.sealed_evidence || sess.sealedEvidence || cfg.sealedEvidence || cfg.sealed_evidence || '';
     var existingProbeSid = o.probeSessionId || o.probe_session_id || sess.probeSessionId || cfg.probeSessionId || cfg.probe_session_id || '';
     var liveSeal = hasLiveGRSeal();
-    // When GRSeal.sealIngestBody is live, always mint a fresh single-use envelope for every click
-    // so gr-service never rejects a reused seal_nonce as sealed_evidence_replayed.
+    // Mint a fresh single-use transport envelope per outbound click when active.
     if (!liveSeal && (existingEvidence || !hasProbeSource(cfg))) {
       return dispatchTrackedClick(targetHref, session, config, opts);
     }
@@ -2951,10 +3166,26 @@
     }
     var dismissTarget = opts.dismissTarget || container;
     var closeDelayTimer = null;
+    var escapeKeyListener = null;
     function clearChromeTimers() {
       if (closeDelayTimer) {
         clearInterval(closeDelayTimer);
         closeDelayTimer = null;
+      }
+      if (escapeKeyListener && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', escapeKeyListener);
+        escapeKeyListener = null;
+      }
+    }
+    function cancelTargetRefresh(target) {
+      if (!target) return;
+      if (target.__adsosRefreshHandle__ && typeof target.__adsosRefreshHandle__.cancel === 'function') {
+        target.__adsosRefreshHandle__.cancel();
+        target.__adsosRefreshHandle__ = null;
+      }
+      if (target.__adsosRefreshTimer__) {
+        clearTimeout(target.__adsosRefreshTimer__);
+        target.__adsosRefreshTimer__ = null;
       }
     }
     function cleanupSandboxListener() {
@@ -2989,10 +3220,10 @@
     var panelChipFg = (!isOverlayBar && !themeDark) ? '#0f172a' : '#f8fafc';
     if (isOverlayBar) {
       var ovWidth = (typeof opts.cardWidth === 'number' && opts.cardWidth > 0) ? opts.cardWidth : 320;
-      bar.style.cssText = 'position:relative;z-index:' + barZ + ';display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font:600 11px/1.3 ' + panelFont + ';color:#f8fafc;background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.12);width:' + ovWidth + 'px;max-width:calc(100vw - 24px);border-radius:16px 16px 0 0;box-sizing:border-box;';
+      bar.style.cssText = 'position:relative;z-index:' + barZ + ';pointer-events:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font:600 11px/1.3 ' + panelFont + ';color:#f8fafc;background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);padding:8px 12px;border-bottom:1px solid rgba(255,255,255,0.12);width:' + ovWidth + 'px;max-width:calc(100vw - 24px);border-radius:16px 16px 0 0;box-sizing:border-box;';
     } else {
       // Sleek in-frame translucent frosted top-right AdChoices pill (0px height/width inflation on IAB slots!).
-      bar.style.cssText = 'position:absolute;top:4px;right:4px;z-index:' + barZ + ';display:inline-flex;align-items:center;gap:4px;font:600 10px/1.3 ' + panelFont + ';color:#f8fafc;background:rgba(15,23,42,0.70);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border-radius:999px;padding:2px 8px;box-shadow:0 1px 4px rgba(0,0,0,0.2);max-width:calc(100% - 8px);box-sizing:border-box;';
+      bar.style.cssText = 'position:absolute;top:4px;right:4px;z-index:' + barZ + ';pointer-events:auto;display:inline-flex;align-items:center;gap:4px;font:600 10px/1.3 ' + panelFont + ';color:#f8fafc;background:rgba(15,23,42,0.70);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border-radius:999px;padding:2px 8px;box-shadow:0 1px 4px rgba(0,0,0,0.2);max-width:calc(100% - 8px);box-sizing:border-box;';
     }
     if (typeof bar.addEventListener === 'function') {
       bar.addEventListener('click', function (ev) {
@@ -3106,13 +3337,27 @@
           }
           if (ackRes.ok && ackRes.acked) {
             cleanupSandboxListener();
+            cancelTargetRefresh(dismissTarget);
+            cancelTargetRefresh(container);
+            var dismissZid = payload.zone_id || decision.servedZoneId || decision.requestedZoneId || '';
+            if (dismissZid) {
+              recordZoneDismissCooldown(dismissZid, opts.dismissCooldownSec || (opts.config && opts.config.dismissCooldownSec));
+            }
             if (dismissTarget) {
+              if (typeof dismissTarget.setAttribute === 'function') {
+                dismissTarget.setAttribute('data-adsos-muted', '1');
+                dismissTarget.setAttribute('data-adsos-closed', '1');
+              }
+              unregisterMountedSlot(dismissTarget);
               dismissTarget.innerHTML = '';
               var badge = document.createElement('div');
               badge.setAttribute('data-adsos-feedback-confirmed', '1');
               badge.style.cssText = 'display:flex;align-items:center;justify-content:center;text-align:center;width:100%;height:100%;min-height:' + Math.min(250, Math.max(48, slotH)) + 'px;box-sizing:border-box;font:500 12px/1.4 system-ui,-apple-system,sans-serif;color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;border-radius:8px;';
               badge.textContent = (opts.i18n && opts.i18n.feedback_submitted) || 'Ad closed · Feedback received ✓';
               dismissTarget.appendChild(badge);
+            }
+            if (typeof opts.onMuteOrDismiss === 'function') {
+              opts.onMuteOrDismiss(payload.action, payload.reason_code);
             }
           } else if (panel) {
             var existingErr = typeof panel.querySelector === 'function' ? panel.querySelector('[data-adsos-feedback-failed="1"]') : null;
@@ -3204,6 +3449,12 @@
         if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
         if (closeBtn.disabled) return;
         cleanupSandboxListener();
+        cancelTargetRefresh(dismissTarget);
+        cancelTargetRefresh(container);
+        var closeZid = opts.zoneId || (opts.config && opts.config.zoneId) || decision.servedZoneId || decision.requestedZoneId || decision.zoneId || '';
+        if (closeZid && (isOverlayBar || isFixedPill || opts.isDismissible)) {
+          recordZoneDismissCooldown(closeZid, opts.dismissCooldownSec || (opts.config && opts.config.dismissCooldownSec));
+        }
         if (dismissTarget) {
           if (typeof dismissTarget.setAttribute === 'function') dismissTarget.setAttribute('data-adsos-closed', '1');
           dismissTarget.innerHTML = '';
@@ -3212,6 +3463,16 @@
         }
         if (typeof opts.onClose === 'function') opts.onClose();
       };
+      // UX-2: Support Escape key dismissal on overlay/interstitial/rewarded/modal formats (honoring active closeDelaySec).
+      if (isOverlayBar && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        escapeKeyListener = function (ev) {
+          if (!ev || (ev.key !== 'Escape' && ev.keyCode !== 27)) return;
+          if (closeBtn.disabled) return;
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          closeBtn.onclick(ev);
+        };
+        document.addEventListener('keydown', escapeKeyListener);
+      }
       right.appendChild(closeBtn);
     }
     bar.appendChild(right);
@@ -3309,6 +3570,7 @@
     // without forcefully unhiding publisher-hidden (display:none) slots.
     if (typeof container.removeAttribute === 'function') {
       container.removeAttribute('data-adsos-closed');
+      container.removeAttribute('data-adsos-muted');
       container.removeAttribute('data-adsos-style-fallback');
     }
     if (wasClosedByAdsos && container.style) {
@@ -3346,20 +3608,31 @@
       effectivePres = 'native_widget';
     }
     var fmtTpl = buildFormatTemplate(effectivePres, d, '', themeOpts);
+    // UX-4: Cap sticky_bar height on mobile viewports (<= 768px) to <= min(90px, 15% innerHeight).
+    if (fmtTpl && fmtTpl.format === 'sticky_bar' && fmtTpl.cappedHeight > 0 && height > fmtTpl.cappedHeight) {
+      height = fmtTpl.cappedHeight;
+    }
     var rawKindPre = String(d.kind || '').toLowerCase();
     var isFluidPre = Boolean(fmtTpl && fmtTpl.fluidHeight) || rawKindPre === 'native_assets' || rawKindPre === 'dpa' || String(d.format || '').toLowerCase() === 'dpa' || String(d.format || '').toLowerCase() === 'native';
     var isRespPre = Boolean(fmtTpl && fmtTpl.responsiveFrame);
     var isFixedChromePre = Boolean(fmtTpl && (fmtTpl.isFullViewportOverlay || fmtTpl.format === 'sticky_bar' || fmtTpl.format === 'slider' || fmtTpl.format === 'in_page_push'));
+    var isInPagePush = Boolean(fmtTpl && fmtTpl.format === 'in_page_push');
+    var frameInitBg = themeCtx.tokens.bg_color || (themeCtx.darkMode ? '#0f172a' : 'transparent');
+    var frameColorScheme = themeCtx.darkMode ? 'dark' : 'light';
     var wantResponsiveScale = Boolean(zc.responsiveScale === true || d.responsive === true);
     // Exact width x height (0px inflation) with position:relative;overflow:hidden on standard IAB slots;
-    // fluid height on native/DPA/carousel; clean unset on full-viewport overlays.
+    // fluid height on native/DPA/carousel; clean unset on full-viewport overlays & non-blocking in_page_push.
     if (container.style) {
       container.style.aspectRatio = '';
       if (fmtTpl && fmtTpl.isFullViewportOverlay) {
         container.style.minHeight = '';
+      } else if (isInPagePush) {
+        // UX-4: Fixed push placeholder takes 0px flow and never intercepts clicks on host links.
+        container.style.minHeight = '0px';
+        container.style.pointerEvents = 'none';
       } else if (isFluidPre) {
         container.style.position = container.style.position || 'relative';
-        container.style.minHeight = '';
+        container.style.minHeight = height > 0 ? (height + 'px') : '';
       } else if (isRespPre) {
         container.style.position = container.style.position || 'relative';
         container.style.minHeight = '';
@@ -3587,9 +3860,11 @@
       var l3Frame = document.createElement('iframe');
       l3Frame.width = String(width);
       l3Frame.height = String(height);
-      l3Frame.style.cssText = 'border:0;display:block;width:' + width + 'px;height:' + height + 'px;position:relative;z-index:1;';
+      l3Frame.style.cssText = 'border:0;display:block;width:' + width + 'px;height:' + height + 'px;position:relative;z-index:1;pointer-events:auto;background:' + frameInitBg + ';color-scheme:' + frameColorScheme + ';';
       l3Frame.setAttribute('sandbox', 'allow-scripts');
+      l3Frame.setAttribute('csp', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:; media-src https: data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'");
       l3Frame.setAttribute('referrerpolicy', 'no-referrer');
+      l3Frame.setAttribute('allowtransparency', 'true');
       l3Frame.setAttribute('data-testid', 'adsos-sandbox-frame');
       l3Frame.setAttribute('data-isolation', 'style-l3');
       l3Frame.setAttribute('data-adsos-style-id', styleInfo.styleId || '');
@@ -3602,21 +3877,7 @@
         l3Frame.addEventListener('load', function () {
           try {
             if (l3Frame.contentWindow && typeof l3Frame.contentWindow.postMessage === 'function') {
-              l3Frame.contentWindow.postMessage({
-                schema: 'adsos.style.v1',
-                type: 'adsos-style-init',
-                requestId: String(d.requestId || ''),
-                style: { style_id: styleInfo.styleId, version: styleInfo.version, tokens: styleInfo.tokens },
-                creative: {
-                  title: String(d.title || ''),
-                  body: String(d.body || ''),
-                  cta: String(d.cta || 'Learn more'),
-                  imageUrl: sanitizeSafeHref(d.imageUrl || ''),
-                  videoUrl: sanitizeSafeHref(d.videoUrl || ''),
-                  width: width,
-                  height: height,
-                },
-              }, '*');
+              l3Frame.contentWindow.postMessage(buildPublicL3StyleInitMessage(d, styleInfo, width, height, themeCtx), '*');
             }
           } catch (_) {}
         });
@@ -3705,11 +3966,12 @@
       var isFluidBox = Boolean(fmtTpl && fmtTpl.fluidHeight);
       var isRespBox = Boolean(fmtTpl && fmtTpl.responsiveFrame);
       var boxOverlayCss = isOverlay ? 'max-width:calc(100vw - 24px);border-radius:0 0 10px 10px;box-shadow:0 18px 48px rgba(0,0,0,.45);' : '';
+      var boxPointerCss = isInPagePush ? 'pointer-events:auto;' : '';
       box.style.cssText = isFluidBox
-        ? 'width:100%;max-width:100%;min-height:' + height + 'px;box-sizing:border-box;overflow:visible;'
+        ? ('width:100%;max-width:100%;min-height:' + height + 'px;box-sizing:border-box;overflow:visible;' + boxPointerCss)
         : isRespBox
-          ? 'width:100%;height:100%;overflow:hidden;'
-          : ('width:' + width + 'px;height:' + height + 'px;max-width:100%;aspect-ratio:' + width + '/' + height + ';overflow:hidden;' + boxOverlayCss);
+          ? ('width:100%;height:100%;overflow:hidden;' + boxPointerCss)
+          : ('width:' + width + 'px;height:' + height + 'px;max-width:100%;aspect-ratio:' + width + '/' + height + ';overflow:hidden;' + boxPointerCss + boxOverlayCss);
       var parsedDoc = new DOMParser().parseFromString(String(effectiveHtml || ''), 'text/html');
       var blockedTags = { SCRIPT: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, BASE: 1, META: 1, LINK: 1, SVG: 1, MATH: 1, TEMPLATE: 1 };
       var sanitizeNode = function (node) {
@@ -3777,7 +4039,12 @@
           dispatchTrackedClickWithFreshProbe(targetCheck.url, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint, container: container, decision: d }));
         });
       }
-      wireRichMediaControls(box, d, endpoint);
+      var allowInlineSkin = Boolean(
+        (opts && opts.allowPageSkin === true) ||
+        (opts && opts.config && opts.config.allowPageSkin === true) ||
+        (zc && zc.allowPageSkin === true)
+      );
+      wireRichMediaControls(box, d, endpoint, container, allowInlineSkin);
       var inlineVids = typeof box.querySelectorAll === 'function' ? box.querySelectorAll('video') : [];
       if (inlineVids && inlineVids.length > 0) {
         var inlineOutFooterAccent = themeOpts.tokens.cta_bg || themeOpts.tokens.accent_color || '#2563eb';
@@ -3812,13 +4079,15 @@
     iframe.width = isFluidFrame || isRespFrame ? '100%' : String(width);
     iframe.height = isRespFrame ? '100%' : String(height);
     var overlayFrameCss = (isOverlay && !needsEndCardFrame) ? 'max-width:calc(100vw - 24px);border-radius:0 0 16px 16px;box-shadow:0 24px 64px rgba(0,0,0,.52);' : (needsEndCardFrame ? 'border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.38);' : '');
+    var frameFoucCss = 'pointer-events:auto;background:' + frameInitBg + ';color-scheme:' + frameColorScheme + ';';
     iframe.style.cssText = isFluidFrame
-      ? 'border:0;display:block;width:100%;max-width:100%;min-height:' + height + 'px;height:' + height + 'px;position:relative;z-index:1;'
+      ? ('border:0;display:block;width:100%;max-width:100%;min-height:' + height + 'px;height:' + height + 'px;position:relative;z-index:1;' + frameFoucCss)
       : isRespFrame
-        ? 'border:0;display:block;width:100%;height:100%;position:relative;z-index:1;background:#0f172a;'
-        : ('border:0;display:block;width:' + width + 'px;height:' + height + 'px;max-width:100%;position:relative;z-index:1;' + overlayFrameCss);
+        ? ('border:0;display:block;width:100%;height:100%;position:relative;z-index:1;pointer-events:auto;background:#0f172a;color-scheme:dark;')
+        : ('border:0;display:block;width:' + width + 'px;height:' + height + 'px;max-width:100%;position:relative;z-index:1;' + frameFoucCss + overlayFrameCss);
     iframe.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
+    iframe.setAttribute('allowtransparency', 'true');
     iframe.setAttribute('loading', 'eager');
     iframe.setAttribute('data-testid', 'adsos-sandbox-frame');
     if (d && d.requestId) {
@@ -3943,6 +4212,8 @@
         videoStartMuted: zc.videoStartMuted !== false,
         footerTheme: outFooterTheme,
         posterUrl: d.imageUrl || '',
+        darkMode: themeCtx.darkMode,
+        bgColor: frameInitBg,
       });
       expectedMsgOrigin = 'null';
     }
@@ -4079,6 +4350,29 @@
         if (check.data.type === 'adsos-sandbox-resize') {
           if (typeof check.data.height === 'number' && check.data.height > 0) {
             var rh = Math.min(2000, Math.max(height, Math.ceil(check.data.height)));
+            var prevH = parseInt(iframe.height || '0', 10) || height;
+            var deltaH = rh - prevH;
+            // UX-3 CLS guard: avoid pushing active reading content downward when slot sits above the reading line.
+            if (deltaH > 0 && typeof window !== 'undefined' && typeof container.getBoundingClientRect === 'function') {
+              try {
+                var cRect = container.getBoundingClientRect();
+                var winH = window.innerHeight || 0;
+                var scrollY = window.scrollY || window.pageYOffset || 0;
+                if (winH > 0 && cRect.bottom < winH * 0.45 && (scrollY > 0 || deltaH > 48)) {
+                  if (scrollY > 0 && typeof window.scrollBy === 'function') {
+                    iframe.height = String(rh);
+                    if (iframe.style) iframe.style.height = rh + 'px';
+                    window.scrollBy(0, deltaH);
+                  } else {
+                    var clampedH = Math.min(rh, prevH + 24);
+                    iframe.height = String(clampedH);
+                    if (iframe.style) iframe.style.height = clampedH + 'px';
+                    if (typeof container.setAttribute === 'function') container.setAttribute('data-adsos-cls-clamped', '1');
+                  }
+                  return;
+                }
+              } catch (_) {}
+            }
             iframe.height = String(rh);
             if (iframe.style) iframe.style.height = rh + 'px';
           }
@@ -4091,14 +4385,23 @@
             if (iframe.style) iframe.style.height = nh + 'px';
             if (container.style) container.style.minHeight = nh + 'px';
           }
-          if (check.data.interaction === 'skin_wallpaper_apply' && typeof document !== 'undefined' && document.body) {
-            var safeWpColor = sanitizeSafeCssColor(check.data.wallpaperColor);
-            if (safeWpColor) document.body.style.backgroundColor = safeWpColor;
-            var safeWp = sanitizeSafeHref(check.data.wallpaperImage);
-            if (safeWp) {
-              document.body.style.backgroundImage = 'url("' + safeWp + '")';
-              document.body.style.backgroundRepeat = 'no-repeat';
-              document.body.style.backgroundPosition = 'top center';
+          // UX-1: Never mutate host document.body unless publisher explicitly opts in via allowPageSkin=true.
+          if (check.data.interaction === 'skin_wallpaper_apply') {
+            var allowSandboxSkin = Boolean(
+              (opts && opts.allowPageSkin === true) ||
+              (opts && opts.config && opts.config.allowPageSkin === true) ||
+              (zc && zc.allowPageSkin === true)
+            );
+            var skinTarget = allowSandboxSkin && typeof document !== 'undefined' && document.body ? document.body : container;
+            if (skinTarget && skinTarget.style) {
+              var safeWpColor = sanitizeSafeCssColor(check.data.wallpaperColor);
+              if (safeWpColor) skinTarget.style.backgroundColor = safeWpColor;
+              var safeWp = sanitizeSafeHref(check.data.wallpaperImage);
+              if (safeWp) {
+                skinTarget.style.backgroundImage = 'url("' + safeWp + '")';
+                skinTarget.style.backgroundRepeat = 'no-repeat';
+                skinTarget.style.backgroundPosition = 'top center';
+              }
             }
           }
           emitInteractionBeacon(endpoint, '', rmProof, String(check.data.interaction || 'interaction'));
@@ -4389,7 +4692,7 @@
     return null;
   }
 
-  function wireRichMediaControls(rootNode, decision, endpoint) {
+  function wireRichMediaControls(rootNode, decision, endpoint, slotContainer, allowPageSkin) {
     if (!rootNode || typeof rootNode.querySelector !== 'function') return;
     var proof = decision && decision.trackers && decision.trackers.impression
       ? parseProofFromUrl(decision.trackers.impression)
@@ -4486,14 +4789,18 @@
           emitInteractionBeacon(endpoint, beaconUrl, proof, tpl + '_scroll');
         }, { passive: true });
       }
-    } else if (tpl === 'skin_wallpaper' && typeof document !== 'undefined' && document.body) {
-      var wpImg = tplEl.getAttribute('data-wallpaper-image');
-      var wpColor = tplEl.getAttribute('data-wallpaper-color');
-      if (wpColor) document.body.style.backgroundColor = wpColor;
-      if (wpImg) {
-        document.body.style.backgroundImage = 'url("' + wpImg + '")';
-        document.body.style.backgroundRepeat = 'no-repeat';
-        document.body.style.backgroundPosition = 'top center';
+    } else if (tpl === 'skin_wallpaper') {
+      // UX-1: Scope wallpaper styling inside the ad container unless publisher explicitly sets allowPageSkin=true.
+      var wpTarget = (allowPageSkin === true && typeof document !== 'undefined' && document.body) ? document.body : (slotContainer || rootNode);
+      if (wpTarget && wpTarget.style) {
+        var wpImg = sanitizeSafeHref(tplEl.getAttribute('data-wallpaper-image') || '');
+        var wpColor = sanitizeSafeCssColor(tplEl.getAttribute('data-wallpaper-color') || '');
+        if (wpColor) wpTarget.style.backgroundColor = wpColor;
+        if (wpImg) {
+          wpTarget.style.backgroundImage = 'url("' + wpImg + '")';
+          wpTarget.style.backgroundRepeat = 'no-repeat';
+          wpTarget.style.backgroundPosition = 'top center';
+        }
       }
       emitInteractionBeacon(endpoint, beaconUrl, proof, 'skin_wallpaper_apply');
     }
@@ -5008,8 +5315,7 @@
       for (var ei = 0; ei < list.length; ei++) {
         var ev = list[ei] || {};
         var evProbe = baseProbe;
-        // Mint a fresh single-use seal envelope per outbound event whenever GRSeal is live
-        // so consecutive impression/viewability/click events never trigger sealed_evidence_replayed.
+        // Mint a fresh single-use transport envelope per outbound event when active.
         if (liveSeal && !ev.sealed_evidence) {
           evProbe = await collectProbeEvidence(config, {
             siteId: config.siteId,
@@ -5451,8 +5757,10 @@
       timer = null;
       if (cancelled) return;
       var st = getStateFn ? getStateFn() : {};
-      if (st.closed || slot.isConnected === false || isElementHiddenOrClosed(slot)) {
+      if (st.closed || slot.isConnected === false || isElementHiddenOrClosed(slot) || (st.zoneId && isZoneDismissedInSession(st.zoneId))) {
         clearTimer();
+        slot.__adsosRefreshTimer__ = null;
+        slot.__adsosRefreshHandle__ = null;
         return;
       }
       var tabVis = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
@@ -5497,6 +5805,10 @@
     isHiddenAfterClick: isHiddenAfterClick,
     recordHideAfterClick: recordHideAfterClick,
     clearHideAfterClick: clearHideAfterClick,
+    isZoneDismissedInSession: isZoneDismissedInSession,
+    recordZoneDismissCooldown: recordZoneDismissCooldown,
+    clearDismissCooldowns: clearDismissCooldowns,
+    sanitizePublicDecisionPayload: sanitizePublicDecisionPayload,
     init: function (config) {
       var slot = null;
       if (config && config.slot && typeof config.slot === 'object') {
@@ -5515,6 +5827,13 @@
       if (slot.__adsosRefreshHandle__ && typeof slot.__adsosRefreshHandle__.cancel === 'function') {
         slot.__adsosRefreshHandle__.cancel();
         slot.__adsosRefreshHandle__ = null;
+      }
+      // UX-2: Never resurrect a visitor-muted/dismissed slot via autoRefresh.
+      if (effectiveConfig && effectiveConfig.__isRefresh === true) {
+        var refZone = effectiveConfig.zoneId || '';
+        if (isElementHiddenOrClosed(slot) || (refZone && isZoneDismissedInSession(refZone))) {
+          return Promise.resolve({ ok: true, skipped: 'dismissed_by_user' });
+        }
       }
       var attrLazy = typeof slot.getAttribute === 'function' ? parseInt(slot.getAttribute('data-adsos-lazy-margin') || '0', 10) || 0 : 0;
       var cfgLazy = Number(
@@ -5559,6 +5878,20 @@
           return res;
         }
         var dZc = normalizeZoneControls(d.zoneControls || d.zone_controls);
+        // UX-2: Respect polite session dismiss cooldown on floating/sticky/push/overlay formats unless explicitly overridden.
+        var cooldownZid = effectiveConfig.zoneId || d.servedZoneId || d.requestedZoneId || '';
+        var presKeyInit = String(d.presentation || '').toLowerCase();
+        var isFloatingCooldownFmt = Boolean(
+          presKeyInit === 'interstitial' || presKeyInit === 'interstitial_countdown' || presKeyInit === 'rewarded_card' ||
+          presKeyInit === 'takeover' || presKeyInit === 'sticky_bar' || presKeyInit === 'slider' || presKeyInit === 'in_page_push'
+        );
+        if (cooldownZid && isFloatingCooldownFmt && effectiveConfig.ignoreDismissCooldown !== true && isZoneDismissedInSession(cooldownZid)) {
+          slot.setAttribute('data-filled', '0');
+          slot.setAttribute('data-adsos-skipped', 'dismiss_cooldown');
+          unregisterMountedSlot(slot);
+          void sdk.releaseOnNoRender('dismiss_cooldown');
+          return Object.assign({}, res, { skipped: 'dismiss_cooldown' });
+        }
         // Advertiser hideAfterClickSec suppression on re-fetch
         if (d.campaignId && isHiddenAfterClick(effectiveConfig.zoneId || d.servedZoneId || '', d.campaignId)) {
           slot.setAttribute('data-filled', '0');
@@ -5585,6 +5918,17 @@
         var userOnClose = effectiveConfig.renderOptions && typeof effectiveConfig.renderOptions.onClose === 'function'
           ? effectiveConfig.renderOptions.onClose
           : null;
+        var cancelSlotLifecycle = function () {
+          closedByUser = true;
+          unregisterMountedSlot(slot);
+          if (renderObserver && typeof renderObserver.cancel === 'function') renderObserver.cancel();
+          if (viewObserver && typeof viewObserver.disconnect === 'function') viewObserver.disconnect();
+          if (impGateObserver && typeof impGateObserver.disconnect === 'function') impGateObserver.disconnect();
+          if (refreshHandle && typeof refreshHandle.cancel === 'function') refreshHandle.cancel();
+          refreshHandle = null;
+          slot.__adsosRefreshHandle__ = null;
+          slot.__adsosRefreshTimer__ = null;
+        };
         var renderOpts = Object.assign({
           brandId: config.brandId || config.brand_id || '',
           siteId: config.siteId || '',
@@ -5592,22 +5936,28 @@
           publisherId: config.publisherId || '',
           fetchImpl: config.fetchImpl,
           enableFeedback: true,
+          allowPageSkin: effectiveConfig.allowPageSkin === true,
+          dismissCooldownSec: effectiveConfig.dismissCooldownSec,
           session: sdk.getSession(),
           config: effectiveConfig,
           container: slot,
           decision: d,
         }, effectiveConfig.renderOptions || {}, {
           deferVerification: true,
+          onMuteOrDismiss: function () {
+            cancelSlotLifecycle();
+          },
           onClose: function () {
-            closedByUser = true;
-            unregisterMountedSlot(slot);
-            if (renderObserver && typeof renderObserver.cancel === 'function') renderObserver.cancel();
-            if (viewObserver && typeof viewObserver.disconnect === 'function') viewObserver.disconnect();
-            if (impGateObserver && typeof impGateObserver.disconnect === 'function') impGateObserver.disconnect();
-            if (refreshHandle && typeof refreshHandle.cancel === 'function') refreshHandle.cancel();
+            cancelSlotLifecycle();
             if (userOnClose) userOnClose();
           },
         });
+        var onFilledCb = typeof effectiveConfig.onFilled === 'function'
+          ? effectiveConfig.onFilled
+          : (effectiveConfig.renderOptions && typeof effectiveConfig.renderOptions.onFilled === 'function' ? effectiveConfig.renderOptions.onFilled : null);
+        if (onFilledCb) {
+          try { onFilledCb(sanitizePublicDecisionPayload(d), { slot: slot, zoneId: effectiveConfig.zoneId || '' }); } catch (_) {}
+        }
         var node = sdk.renderAd(slot, d, renderOpts);
         var viewTarget = slot.__adsosViewTarget__ || slot;
         var initSess = sdk.getSession();
@@ -5677,6 +6027,7 @@
                 function () {
                   return {
                     closed: closedByUser,
+                    zoneId: effectiveConfig.zoneId || d.servedZoneId || '',
                     lastVisibleRatioBps: activeSess ? activeSess.lastVisibleRatioBps : null,
                   };
                 },
@@ -5765,6 +6116,20 @@
               slotSess.containerEl = el;
             }
             var dZc = normalizeZoneControls(d.zoneControls || d.zone_controls);
+            var spcPresKey = String(d.presentation || '').toLowerCase();
+            var spcIsFloating = Boolean(
+              spcPresKey === 'interstitial' || spcPresKey === 'interstitial_countdown' || spcPresKey === 'rewarded_card' ||
+              spcPresKey === 'takeover' || spcPresKey === 'sticky_bar' || spcPresKey === 'slider' || spcPresKey === 'in_page_push'
+            );
+            if (slotZoneId && spcIsFloating && cfg.ignoreDismissCooldown !== true && isZoneDismissedInSession(slotZoneId)) {
+              if (typeof el.setAttribute === 'function') {
+                el.setAttribute('data-filled', '0');
+                el.setAttribute('data-adsos-skipped', 'dismiss_cooldown');
+              }
+              unregisterMountedSlot(el);
+              void slotSdk.releaseOnNoRender('dismiss_cooldown');
+              return;
+            }
             if (d.campaignId && isHiddenAfterClick(slotZoneId, d.campaignId)) {
               if (typeof el.setAttribute === 'function') {
                 el.setAttribute('data-filled', '0');
@@ -5791,26 +6156,39 @@
             var vObs = null;
             var spcImpGate = null;
             var spcRefreshHandle = null;
+            var cancelSpcLifecycle = function () {
+              closedByUser = true;
+              unregisterMountedSlot(el);
+              if (rObs && typeof rObs.cancel === 'function') rObs.cancel();
+              if (vObs && typeof vObs.disconnect === 'function') vObs.disconnect();
+              if (spcImpGate && typeof spcImpGate.disconnect === 'function') spcImpGate.disconnect();
+              if (spcRefreshHandle && typeof spcRefreshHandle.cancel === 'function') spcRefreshHandle.cancel();
+              spcRefreshHandle = null;
+              el.__adsosRefreshHandle__ = null;
+              el.__adsosRefreshTimer__ = null;
+            };
+            var spcOnFilled = typeof cfg.onFilled === 'function'
+              ? cfg.onFilled
+              : (cfg.renderOptions && typeof cfg.renderOptions.onFilled === 'function' ? cfg.renderOptions.onFilled : null);
+            if (spcOnFilled) {
+              try { spcOnFilled(sanitizePublicDecisionPayload(d), { slot: el, slotId: sid, zoneId: slotZoneId }); } catch (_) {}
+            }
             var renderNode = slotSdk.renderAd(el, d, Object.assign({
               brandId: cfg.brandId || cfg.brand_id || '',
               siteId: cfg.siteId || '',
               zoneId: slotZoneId,
               fetchImpl: cfg.fetchImpl,
               enableFeedback: true,
+              allowPageSkin: cfg.allowPageSkin === true,
+              dismissCooldownSec: cfg.dismissCooldownSec,
               session: slotSess,
               config: cfg,
               container: el,
               decision: d,
             }, cfg.renderOptions || {}, {
               deferVerification: true,
-              onClose: function () {
-                closedByUser = true;
-                unregisterMountedSlot(el);
-                if (rObs && typeof rObs.cancel === 'function') rObs.cancel();
-                if (vObs && typeof vObs.disconnect === 'function') vObs.disconnect();
-                if (spcImpGate && typeof spcImpGate.disconnect === 'function') spcImpGate.disconnect();
-                if (spcRefreshHandle && typeof spcRefreshHandle.cancel === 'function') spcRefreshHandle.cancel();
-              },
+              onMuteOrDismiss: cancelSpcLifecycle,
+              onClose: cancelSpcLifecycle,
             }));
             var viewTarget = el.__adsosViewTarget__ || el;
             if (slotSess) slotSess.slotEl = viewTarget;
@@ -5881,6 +6259,7 @@
                     function () {
                       return {
                         closed: closedByUser,
+                        zoneId: slotZoneId,
                         lastVisibleRatioBps: slotSess ? slotSess.lastVisibleRatioBps : null,
                       };
                     },
@@ -6108,6 +6487,11 @@
     isHiddenAfterClick: isHiddenAfterClick,
     recordHideAfterClick: recordHideAfterClick,
     clearHideAfterClick: clearHideAfterClick,
+    isZoneDismissedInSession: isZoneDismissedInSession,
+    recordZoneDismissCooldown: recordZoneDismissCooldown,
+    clearDismissCooldowns: clearDismissCooldowns,
+    sanitizePublicDecisionPayload: sanitizePublicDecisionPayload,
+    buildPublicL3StyleInitMessage: buildPublicL3StyleInitMessage,
     getMountedSlotCount: getMountedSlotCount,
     resetPageState: resetPageState,
     buildProductClickHref: buildProductClickHref,

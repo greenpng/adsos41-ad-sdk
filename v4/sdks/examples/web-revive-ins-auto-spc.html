@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AdsOS 4.1 — Declarative &lt;ins&gt; Auto-SPC &amp; Auto-Host Theme Example</title>
+  <style>
+    :root {
+      --adsos-bg: #ffffff;
+      --adsos-text: #0f172a;
+      --adsos-accent: #2563eb;
+      --adsos-radius: 12px;
+      --adsos-font: Georgia, "Times New Roman", serif;
+    }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: #f8fafc;
+      color: #0f172a;
+      font-family: var(--adsos-font);
+    }
+    .layout {
+      max-width: 1100px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: 1fr 320px;
+      gap: 24px;
+    }
+    .dark-section {
+      background: #0b1120;
+      color: #e2e8f0;
+      padding: 20px;
+      border-radius: 16px;
+      font-family: Inter, system-ui, sans-serif;
+      --adsos-bg: #0f172a;
+      --adsos-text: #f8fafc;
+      --adsos-accent: #38bdf8;
+    }
+    @media (max-width: 820px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+  </style>
+  <!-- Load AdsOS Web SDK from your configured display origin -->
+  <script async src="https://ads.example.test/sdk/adsos.js" data-endpoint="https://ads.example.test"></script>
+</head>
+<body>
+  <header style="max-width: 1100px; margin: 0 auto 24px;">
+    <!-- Slot 1: Leaderboard — auto-batched into POST /v1/spc -->
+    <ins class="adsos-slot"
+         data-adsos-site="site_demo"
+         data-adsos-zone="zone_leaderboard_728x90"
+         data-adsos-format="728x90"
+         data-adsos-endpoint="https://ads.example.test"></ins>
+  </header>
+
+  <main class="layout">
+    <article>
+      <h1>Editorial Story with Zero-FOUC Auto-Host Adaptation</h1>
+      <p>Declarative <code>&lt;ins class="adsos-slot"&gt;</code> tags on the page are automatically grouped by site and batched into a single <code>POST /v1/spc</code> request.</p>
+
+      <!-- Slot 2: In-Article Native Card inheriting Light Serif host theme -->
+      <ins class="adsos-slot"
+           data-adsos-site="site_demo"
+           data-adsos-zone="zone_native_light"
+           data-adsos-presentation="native_widget"
+           data-adsos-endpoint="https://ads.example.test"></ins>
+
+      <section class="dark-section" style="margin-top: 24px;">
+        <h2>Dark Engineering Digest Section</h2>
+        <p>Programmatic <code>AdsOS.init</code> with a public-only <code>onFilled</code> callback:</p>
+        <div id="slot-dark-native"></div>
+      </section>
+    </article>
+
+    <aside>
+      <!-- Slot 3: Sidebar 300x250 — also included in the same single POST /v1/spc batch -->
+      <ins class="adsos-slot"
+           data-adsos-site="site_demo"
+           data-adsos-zone="zone_sidebar_300x250"
+           data-adsos-format="300x250"
+           data-adsos-endpoint="https://ads.example.test"></ins>
+    </aside>
+  </main>
+
+  <script>
+    window.adsosQ = window.adsosQ || [];
+    window.adsosQ.push(function (AdsOS) {
+      AdsOS.init({
+        endpoint: 'https://ads.example.test',
+        siteId: 'site_demo',
+        zoneId: 'zone_native_dark',
+        presentation: 'native_widget',
+        slot: '#slot-dark-native',
+        lazyLoadMarginPx: 200,
+        onFilled: function (publicDecision) {
+          // Receives strictly public creative/style/zoneControls fields.
+          console.info('Filled slot:', publicDecision.requestId, publicDecision.presentation);
+        }
+      });
+    });
+  </script>
+</body>
+</html>

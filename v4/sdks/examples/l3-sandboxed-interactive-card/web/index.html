@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https: data:; media-src https: data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'" />
+  <title>AdsOS L3 Sandboxed Card Example</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --fg: #f8fafc;
+      --muted: #cbd5e1;
+      --border: #334155;
+      --cta-bg: #38bdf8;
+      --cta-fg: #0f172a;
+      --radius: 14px;
+      --font: Inter, system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font);
+    }
+    .card {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      width: 100%;
+      height: 100%;
+      padding: 32px 14px 14px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--bg);
+      gap: 10px;
+    }
+    .hero {
+      width: 100%;
+      height: 108px;
+      border-radius: 10px;
+      overflow: hidden;
+      background: rgba(148, 163, 184, 0.14);
+      display: none;
+    }
+    .hero img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .sponsor {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.3;
+      margin: 0;
+    }
+    .body {
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--muted);
+      margin: 0;
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .cta-btn {
+      appearance: none;
+      border: 0;
+      border-radius: 999px;
+      padding: 7px 14px;
+      background: var(--cta-bg);
+      color: var(--cta-fg);
+      font: 700 12px/1.2 var(--font);
+      cursor: pointer;
+    }
+    .promo {
+      display: none;
+      font: 700 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px dashed var(--cta-bg);
+      color: var(--fg);
+      background: rgba(255, 255, 255, 0.08);
+    }
+  </style>
+</head>
+<body>
+  <article class="card" id="card">
+    <div class="hero" id="hero"><img id="heroImg" alt="" /></div>
+    <div class="sponsor" id="sponsor">Sponsored</div>
+    <h2 class="title" id="title">Featured Offer</h2>
+    <p class="body" id="body"></p>
+    <div class="actions">
+      <button type="button" class="cta-btn" id="ctaBtn">Learn more →</button>
+      <span class="promo" id="promoTag"></span>
+    </div>
+  </article>
+  <script>
+    (function () {
+      'use strict';
+      var state = { requestId: '' };
+      var root = document.documentElement;
+      var heroEl = document.getElementById('hero');
+      var heroImg = document.getElementById('heroImg');
+      var sponsorEl = document.getElementById('sponsor');
+      var titleEl = document.getElementById('title');
+      var bodyEl = document.getElementById('body');
+      var ctaBtn = document.getElementById('ctaBtn');
+      var promoTag = document.getElementById('promoTag');
+
+      function applyToken(cssVar, val) {
+        if (typeof val === 'string' && val.trim() && !/[;{}<>\\]/.test(val)) {
+          root.style.setProperty(cssVar, val.trim());
+        }
+      }
+
+      window.addEventListener('message', function (ev) {
+        var msg = ev && ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.schema !== 'adsos.style.v1' || msg.type !== 'adsos-style-init') return;
+        state.requestId = String(msg.requestId || '');
+        var tokens = (msg.style && msg.style.tokens) || {};
+        applyToken('--bg', tokens.bg_color);
+        applyToken('--fg', tokens.text_color);
+        applyToken('--muted', tokens.muted_color);
+        applyToken('--border', tokens.border_color);
+        applyToken('--cta-bg', tokens.cta_bg || tokens.accent_color);
+        applyToken('--cta-fg', tokens.cta_text);
+        applyToken('--radius', tokens.border_radius);
+        applyToken('--font', tokens.font_family);
+
+        var cr = msg.creative || {};
+        sponsorEl.textContent = cr.sponsor ? ('Sponsored · ' + String(cr.sponsor)) : 'Sponsored';
+        titleEl.textContent = String(cr.title || 'Featured Offer');
+        bodyEl.textContent = String(cr.body || '');
+        ctaBtn.textContent = String(cr.cta || 'Learn more') + ' →';
+        if (cr.imageUrl && /^https:\/\//i.test(cr.imageUrl)) {
+          heroImg.src = cr.imageUrl;
+          heroImg.alt = String(cr.title || '');
+          heroEl.style.display = 'block';
+        }
+        if (cr.promoCode) {
+          promoTag.textContent = 'Code: ' + String(cr.promoCode);
+          promoTag.style.display = 'inline-flex';
+        }
+      });
+
+      ctaBtn.addEventListener('click', function () {
+        window.parent.postMessage({
+          schema: 'adsos.style.v1',
+          type: 'adsos-style-click',
+          requestId: state.requestId
+        }, '*');
+      });
+    })();
+  </script>
+</body>
+</html>

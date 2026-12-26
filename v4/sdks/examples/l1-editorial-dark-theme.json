@@ -1,0 +1,31 @@
+{
+  "schema_version": "adsos.ad-style/v1",
+  "style_id": "example-editorial-dark-l1",
+  "version": "1.0.0",
+  "level": "L1",
+  "formats": [
+    "banner",
+    "native_widget",
+    "native_feed",
+    "native_content",
+    "dpa",
+    "out_stream"
+  ],
+  "tokens": {
+    "theme": "dark",
+    "bg_color": "#0f172a",
+    "card_bg": "#1e293b",
+    "text_color": "#f8fafc",
+    "muted_color": "#94a3b8",
+    "border_color": "#334155",
+    "accent_color": "#38bdf8",
+    "cta_bg": "#38bdf8",
+    "cta_text": "#0f172a",
+    "badge_bg": "rgba(15,23,42,0.82)",
+    "badge_text": "#f8fafc",
+    "border_radius": "12px",
+    "padding": "16px",
+    "font_family": "Inter, system-ui, -apple-system, sans-serif"
+  },
+  "notes": "WCAG AA verified: #f8fafc on #0f172a (17.06:1), #94a3b8 on #0f172a (6.96:1), #0f172a on #38bdf8 (8.33:1)."
+}

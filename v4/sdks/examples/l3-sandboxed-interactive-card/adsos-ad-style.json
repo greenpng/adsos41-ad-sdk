@@ -1,0 +1,29 @@
+{
+  "schema_version": "adsos.ad-style/v1",
+  "style_id": "example-sandboxed-card-l3",
+  "version": "1.0.0",
+  "level": "L3",
+  "formats": [
+    "native_widget",
+    "banner"
+  ],
+  "tokens": {
+    "theme": "dark",
+    "bg_color": "#0f172a",
+    "text_color": "#f8fafc",
+    "muted_color": "#cbd5e1",
+    "border_color": "#334155",
+    "accent_color": "#38bdf8",
+    "cta_bg": "#38bdf8",
+    "cta_text": "#0f172a",
+    "border_radius": "14px",
+    "font_family": "Inter, system-ui, -apple-system, sans-serif"
+  },
+  "entry": "web/index.html",
+  "stylesheet": "web/style.css",
+  "sandbox": {
+    "allow_scripts": true,
+    "allow_same_origin": false,
+    "connect_src": "none"
+  }
+}

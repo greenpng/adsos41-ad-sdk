@@ -1,0 +1,40 @@
+{
+  "schema_version": "adsos.ad-style/v1",
+  "style_id": "example-cross-platform-native-l2",
+  "version": "1.0.0",
+  "level": "L2",
+  "formats": [
+    "native_widget",
+    "native_feed",
+    "native_content"
+  ],
+  "tokens": {
+    "theme": "custom",
+    "bg_color": "#ecfdf5",
+    "text_color": "#064e3b",
+    "muted_color": "#475569",
+    "border_color": "#a7f3d0",
+    "accent_color": "#059669",
+    "cta_bg": "#059669",
+    "cta_text": "#0f172a",
+    "border_radius": "14px",
+    "padding": "14px",
+    "font_family": "Georgia, 'Times New Roman', serif"
+  },
+  "layout": {
+    "direction": "row",
+    "gap": "14px",
+    "blocks": [
+      "media",
+      "sponsor",
+      "title",
+      "body",
+      "cta"
+    ],
+    "required_blocks": [
+      "title",
+      "cta"
+    ]
+  },
+  "notes": "Cross-platform declarative L2 native card. WCAG AA verified: #064e3b on #ecfdf5 (9.23:1), #0f172a on #059669 (4.74:1)."
+}
