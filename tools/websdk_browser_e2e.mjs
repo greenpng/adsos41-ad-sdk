@@ -800,7 +800,10 @@ function browserLaunchOptions(args) {
       process.env.DISPLAY && process.env.DISPLAY !== ':0' && process.env.DISPLAY !== ':0.0',
       `Refusing --headed-xvfb on real desktop DISPLAY=${process.env.DISPLAY || '(unset)'}`,
     );
-    return { headless: false };
+    const cleanEnv = { ...process.env, XDG_SESSION_TYPE: 'x11', GDK_BACKEND: 'x11' };
+    delete cleanEnv.WAYLAND_DISPLAY;
+    const launchArgs = args.browser === 'chromium' ? ['--ozone-platform=x11'] : [];
+    return { headless: false, env: cleanEnv, args: launchArgs };
   }
   return { headless: true };
 }
