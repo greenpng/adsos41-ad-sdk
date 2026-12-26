@@ -625,6 +625,7 @@
     }
     if (
       d.type !== 'adsos-sandbox-click' &&
+      d.type !== 'adsos:sandbox-click' &&
       d.type !== 'adsos-sandbox-pong' &&
       d.type !== 'adsos-sandbox-resize' &&
       d.type !== 'adsos-sandbox-interaction' &&
@@ -674,8 +675,12 @@
       denied: Boolean(c.denied)
     };
     if (c.consentModeV2 && typeof c.consentModeV2 === 'object') out.consentModeV2 = c.consentModeV2;
-    if (c.piplConsent !== undefined) out.piplConsent = Boolean(c.piplConsent);
-    if (c.piplCrossBorderConsent !== undefined) out.piplCrossBorderConsent = Boolean(c.piplCrossBorderConsent);
+    if (c.piplConsent !== undefined) {
+      out.piplConsent = (out.denied || out.withdrawn) ? false : Boolean(c.piplConsent);
+    }
+    if (c.piplCrossBorderConsent !== undefined) {
+      out.piplCrossBorderConsent = (out.denied || out.withdrawn) ? false : Boolean(c.piplCrossBorderConsent);
+    }
     if (c.coppaChildDirected !== undefined) out.coppaChildDirected = Boolean(c.coppaChildDirected);
     if (typeof c.visitorAge === 'number' && c.visitorAge > 0) out.visitorAge = Math.floor(c.visitorAge);
     return out;
@@ -1043,6 +1048,12 @@
   var DEFAULT_DOM_SAMPLE_RATE_BPS = 500;
 
   var probeScriptPromises = {};
+  var probeSealSeq = 0;
+
+  function hasLiveGRSeal() {
+    return typeof globalThis !== 'undefined' &&
+      Boolean(globalThis.GRSeal && typeof globalThis.GRSeal.sealIngestBody === 'function');
+  }
 
   function detectProbeGlobal() {
     if (typeof globalThis === 'undefined') return null;
@@ -1089,9 +1100,10 @@
   async function collectProbeEvidence(config, ctx) {
     var c = ctx || {};
     var cfg = config || {};
-    var probeSessionId = c.probeSessionId || c.probe_session_id || cfg.probeSessionId || '';
-    var sealedEvidence = c.sealedEvidence || c.sealed_evidence || cfg.sealedEvidence || '';
-    if (probeSessionId && sealedEvidence) {
+    var fresh = Boolean(c.fresh || c.forceFresh);
+    var probeSessionId = c.probeSessionId || c.probe_session_id || cfg.probeSessionId || cfg.probe_session_id || '';
+    var sealedEvidence = c.sealedEvidence || c.sealed_evidence || cfg.sealedEvidence || cfg.sealed_evidence || '';
+    if (!fresh && probeSessionId && sealedEvidence) {
       return { probe_session_id: String(probeSessionId), sealed_evidence: String(sealedEvidence) };
     }
     try {
@@ -1099,11 +1111,20 @@
       if (typeof cfg.probeProvider === 'function') {
         supplied = await cfg.probeProvider(c);
       } else if (typeof globalThis !== 'undefined') {
+        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : 1500, 2000);
+        var deadline = Date.now() + waitBudgetMs;
+        var bootExpected = Boolean(cfg.probeScriptUrl || globalThis.__GR_BOOT__);
         var grSeal = globalThis.GRSeal || null;
         var gr = globalThis.GR || null;
         var bridge = grSeal || gr || globalThis.__gvDetect || globalThis.gvDetect || globalThis.AdsOSProbe || null;
         if (!bridge && cfg.probeScriptUrl) {
-          bridge = await loadProbeScript(cfg.probeScriptUrl, cfg.probeTimeoutMs || 1500);
+          bridge = await loadProbeScript(cfg.probeScriptUrl, Math.max(1, deadline - Date.now()));
+          grSeal = globalThis.GRSeal || null;
+          gr = globalThis.GR || null;
+        }
+        // Wait briefly within probeTimeoutMs while gr.loader / __GR_BOOT__ finishes defining GRSeal.
+        while (!grSeal && bootExpected && Date.now() < deadline) {
+          await new Promise(function (resolve) { setTimeout(resolve, Math.min(25, Math.max(1, deadline - Date.now()))); });
           grSeal = globalThis.GRSeal || null;
           gr = globalThis.GR || null;
         }
@@ -1120,34 +1141,76 @@
           if (grSeal && typeof grSeal.adoptFromGlobals === 'function') {
             try { grSeal.adoptFromGlobals(); } catch (_) {}
           }
+          var resolveCurrentSid = function (hint) {
+            return (grSeal && typeof grSeal.resolveSealSessionId === 'function' && grSeal.resolveSealSessionId(hint || '')) ||
+              hint ||
+              globalThis.__GR_SESSION_ID__ ||
+              (globalThis.GRUploadQueue && globalThis.GRUploadQueue.cfg && globalThis.GRUploadQueue.cfg.session_id) ||
+              '';
+          };
+          var sid = resolveCurrentSid('');
           if (grSeal && typeof grSeal.waitForGrant === 'function') {
-            var grantWaitMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : 1500, 2000);
-            try { await grSeal.waitForGrant('', grantWaitMs); } catch (_) {}
-          }
-          var sid = (grSeal && typeof grSeal.resolveSealSessionId === 'function' && grSeal.resolveSealSessionId('')) ||
-            globalThis.__GR_SESSION_ID__ ||
-            (globalThis.GRUploadQueue && globalThis.GRUploadQueue.cfg && globalThis.GRUploadQueue.cfg.session_id) ||
-            '';
-          if (grSeal && typeof grSeal.sealIngestBody === 'function') {
-            var env = await grSeal.sealIngestBody({
-              session_id: sid,
-              batch_id: 'B_adsos_req',
-              payload: {
-                fields: {
-                  zone_id: linkZone,
-                  site_id: linkSite,
-                  brand_id: linkBrand,
-                  ts_ms: Date.now(),
-                },
-              },
-            });
-            if (env) {
-              var envSession = (env && typeof env === 'object' && (env.session_id || env.sessionId)) || sid || '';
-              return {
-                probe_session_id: String(probeSessionId || envSession || ''),
-                sealed_evidence: typeof env === 'string' ? env : JSON.stringify(env),
-              };
+            var grantWaitMs = Math.min(Math.max(1, deadline - Date.now()), 2000);
+            var granted = false;
+            try { granted = Boolean(await grSeal.waitForGrant(sid || '', grantWaitMs)); } catch (_) {}
+            // gr.js waitForGrant('', ms) returns false immediately when require_sealed is not yet set
+            // and session_id is not yet issued by /v1/open; poll briefly within probeTimeoutMs while booting.
+            while (!granted && bootExpected && Date.now() < deadline) {
+              await new Promise(function (resolve) { setTimeout(resolve, Math.min(35, Math.max(1, deadline - Date.now()))); });
+              if (typeof grSeal.adoptFromGlobals === 'function') {
+                try { grSeal.adoptFromGlobals(); } catch (_) {}
+              }
+              sid = resolveCurrentSid(sid);
+              var rawOk = typeof grSeal.grantRawValid === 'function' && grSeal.grantRawValid();
+              var sidOk = Boolean(sid) && typeof grSeal.grantValid === 'function' && grSeal.grantValid(sid);
+              if (rawOk || sidOk) {
+                granted = true;
+                break;
+              }
+              if (sid) {
+                try {
+                  granted = Boolean(await grSeal.waitForGrant(sid, Math.min(Math.max(1, deadline - Date.now()), 2000)));
+                } catch (_) {}
+                break;
+              }
             }
+          }
+          sid = resolveCurrentSid(sid);
+          if (grSeal && typeof grSeal.sealIngestBody === 'function') {
+            var rawKind = String(c.batchKind || c.batch_kind || '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 24);
+            var batchId = String(c.batchId || c.batch_id || '');
+            if (!batchId) {
+              if (rawKind && rawKind !== 'req') {
+                probeSealSeq += 1;
+                batchId = 'B_adsos_' + rawKind + '_' + probeSealSeq;
+              } else {
+                batchId = 'B_adsos_req';
+              }
+            }
+            try {
+              var env = await grSeal.sealIngestBody({
+                session_id: sid,
+                batch_id: batchId,
+                payload: {
+                  fields: {
+                    zone_id: linkZone,
+                    site_id: linkSite,
+                    brand_id: linkBrand,
+                    ts_ms: Date.now(),
+                  },
+                },
+              });
+              if (env) {
+                var envSession = (env && typeof env === 'object' && (env.session_id || env.sessionId)) || sid || '';
+                var sealedStr = typeof env === 'string' ? env : JSON.stringify(env);
+                if (sealedStr) {
+                  return {
+                    probe_session_id: String(envSession || probeSessionId || ''),
+                    sealed_evidence: sealedStr,
+                  };
+                }
+              }
+            } catch (_) {}
           }
           if (sid) {
             probeSessionId = probeSessionId || String(sid);
@@ -1454,7 +1517,6 @@
     }
 
     var normalized = normalizeConsent(merged);
-    if (merged.consentMode) normalized.consentMode = merged.consentMode;
     return { consent: normalized, rawConsent: merged, receiptId: receiptId };
   }
 
@@ -1744,6 +1806,20 @@
     }
   }
 
+  function hasProbeSource(config) {
+    var cfg = config || {};
+    if (typeof cfg.probeProvider === 'function' || cfg.probeScriptUrl) return true;
+    if (typeof globalThis === 'undefined') return false;
+    return Boolean(
+      globalThis.GRSeal ||
+      globalThis.GR ||
+      globalThis.__GR_BOOT__ ||
+      globalThis.__gvDetect ||
+      globalThis.gvDetect ||
+      globalThis.AdsOSProbe
+    );
+  }
+
   function dispatchTrackedClick(targetHref, session, config, opts) {
     var sess = session || {};
     var cfg = config || {};
@@ -1777,8 +1853,8 @@
     if (ttcMs !== null && ttcMs >= 0 && !parsed.searchParams.has('time_to_click_ms')) {
       parsed.searchParams.set('time_to_click_ms', String(Math.round(ttcMs)));
     }
-    var probeSessionId = o.probeSessionId || sess.probeSessionId || cfg.probeSessionId || '';
-    var sealedEvidence = o.sealedEvidence || sess.sealedEvidence || cfg.sealedEvidence || '';
+    var probeSessionId = o.probeSessionId || o.probe_session_id || sess.probeSessionId || cfg.probeSessionId || cfg.probe_session_id || '';
+    var sealedEvidence = o.sealedEvidence || o.sealed_evidence || sess.sealedEvidence || cfg.sealedEvidence || cfg.sealed_evidence || '';
     if (probeSessionId && !parsed.searchParams.has('probe_session_id')) {
       parsed.searchParams.set('probe_session_id', String(probeSessionId));
     }
@@ -1808,6 +1884,8 @@
         var batchSent = false;
         if (fetchFn && evObj.request_id && evObj.sig) {
           var reqHeaders = { 'content-type': 'application/json' };
+          var brandId = o.brandId || o.brand_id || cfg.brandId || cfg.brand_id || '';
+          if (brandId) reqHeaders['X-AdsOS-Brand-ID'] = String(brandId);
           if (probeSessionId) reqHeaders['X-Adsos-Probe-Session'] = String(probeSessionId);
           reqHeaders['X-Adsos-Sealed-Evidence'] = String(sealedEvidence);
           try {
@@ -1850,6 +1928,51 @@
       }
     }
     return { ok: true, url: navUrl, eid: eid };
+  }
+
+  function dispatchTrackedClickWithFreshProbe(targetHref, session, config, opts) {
+    var sess = session || {};
+    var cfg = config || {};
+    var o = opts || {};
+    var existingEvidence = o.sealedEvidence || o.sealed_evidence || sess.sealedEvidence || cfg.sealedEvidence || cfg.sealed_evidence || '';
+    var existingProbeSid = o.probeSessionId || o.probe_session_id || sess.probeSessionId || cfg.probeSessionId || cfg.probe_session_id || '';
+    var liveSeal = hasLiveGRSeal();
+    // When GRSeal.sealIngestBody is live, always mint a fresh single-use envelope for every click
+    // so gr-service never rejects a reused seal_nonce as sealed_evidence_replayed.
+    if (!liveSeal && (existingEvidence || !hasProbeSource(cfg))) {
+      return dispatchTrackedClick(targetHref, session, config, opts);
+    }
+    var probeCtx = {
+      siteId: o.siteId || o.site_id || cfg.siteId || cfg.site_id || '',
+      zoneId: o.zoneId || o.zone_id || cfg.zoneId || cfg.zone_id || '',
+      brandId: o.brandId || o.brand_id || cfg.brandId || cfg.brand_id || '',
+      probe_session_id: existingProbeSid,
+      sealed_evidence: liveSeal ? '' : existingEvidence,
+      fresh: liveSeal,
+      batchKind: 'click',
+    };
+    return collectProbeEvidence(cfg, probeCtx).then(
+      function (freshProbe) {
+        var freshSid = (freshProbe && freshProbe.probe_session_id) || existingProbeSid || '';
+        var freshEv = (freshProbe && freshProbe.sealed_evidence) || existingEvidence || '';
+        if (session && typeof session === 'object') {
+          if (freshSid) session.probeSessionId = freshSid;
+          if (freshEv) session.sealedEvidence = freshEv;
+        }
+        return dispatchTrackedClick(
+          targetHref,
+          session,
+          config,
+          Object.assign({}, o, {
+            probeSessionId: freshSid,
+            sealedEvidence: freshEv,
+          })
+        );
+      },
+      function () {
+        return dispatchTrackedClick(targetHref, session, config, opts);
+      }
+    );
   }
 
   function renderComplianceChrome(container, decision, endpoint, options) {
@@ -2008,11 +2131,12 @@
               dismissTarget.appendChild(badge);
             }
           } else if (panel) {
-            var errEl = document.createElement('span');
+            var existingErr = typeof panel.querySelector === 'function' ? panel.querySelector('[data-adsos-feedback-failed="1"]') : null;
+            var errEl = existingErr || document.createElement('span');
             errEl.setAttribute('data-adsos-feedback-failed', '1');
             errEl.style.cssText = 'font:11px/1.4 system-ui,sans-serif;color:#b91c1c;';
             errEl.textContent = (opts.i18n && opts.i18n.feedback_failed) || 'Feedback failed. Please try again.';
-            panel.appendChild(errEl);
+            if (!existingErr) panel.appendChild(errEl);
           }
           return ackRes;
         });
@@ -2023,7 +2147,11 @@
       muteBtn.setAttribute('data-adsos-feedback-action', 'mute');
       muteBtn.setAttribute('data-reason', 'repetitive');
       muteBtn.style.cssText = 'background:#e2e8f0;border:1px solid #cbd5e1;border-radius:4px;color:#0f172a;cursor:pointer;font-size:11px;padding:2px 8px;min-height:24px;';
-      muteBtn.onclick = function () { return submitFeedback('mute', 'repetitive'); };
+      muteBtn.onclick = function (ev) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        return submitFeedback('mute', 'repetitive');
+      };
       panel.appendChild(muteBtn);
       var reasons = ['misleading', 'irrelevant', 'repetitive', 'offensive', 'other'];
       for (var ri = 0; ri < reasons.length; ri++) {
@@ -2034,11 +2162,17 @@
           rBtn.setAttribute('data-adsos-feedback-action', 'report');
           rBtn.setAttribute('data-adsos-feedback-reason', reason);
           rBtn.style.cssText = 'background:#fff;border:1px solid #cbd5e1;border-radius:4px;color:#334155;cursor:pointer;font-size:11px;padding:2px 6px;min-height:24px;';
-          rBtn.onclick = function () { return submitFeedback('report', reason); };
+          rBtn.onclick = function (ev) {
+            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+            return submitFeedback('report', reason);
+          };
           panel.appendChild(rBtn);
         })(reasons[ri]);
       }
-      reportBtn.onclick = function () {
+      reportBtn.onclick = function (ev) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
         if (panel.style) {
           panel.style.display = panel.style.display === 'none' ? 'flex' : 'none';
         }
@@ -2053,7 +2187,9 @@
       closeBtn.setAttribute('data-adsos-close', '1');
       closeBtn.setAttribute('aria-label', 'Close ad');
       closeBtn.style.cssText = 'position:relative;z-index:2147483647;background:#e2e8f0;border:1px solid #94a3b8;border-radius:4px;color:#0f172a;cursor:pointer;font-size:13px;line-height:1;padding:2px 6px;min-width:' + closeMinPx + 'px;min-height:' + closeMinPx + 'px;display:inline-flex;align-items:center;justify-content:center;';
-      closeBtn.onclick = function () {
+      closeBtn.onclick = function (ev) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
         cleanupSandboxListener();
         if (dismissTarget) {
           if (typeof dismissTarget.setAttribute === 'function') dismissTarget.setAttribute('data-adsos-closed', '1');
@@ -2270,7 +2406,7 @@
             if (popunderOpened || (ev && ev.defaultPrevented)) return;
             popunderOpened = true;
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-            dispatchTrackedClick(popClickHref, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint, sameTabClick: false }));
+            dispatchTrackedClickWithFreshProbe(popClickHref, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint, sameTabClick: false }));
           });
         }
       }
@@ -2340,13 +2476,13 @@
           var isStyleClick =
             msg.type === 'adsos-style-click' ||
             msg.type === 'adsos:style-click' ||
-            (msg.schema === SANDBOX_MSG_SCHEMA && msg.type === 'adsos-sandbox-click');
+            (msg.schema === SANDBOX_MSG_SCHEMA && (msg.type === 'adsos-sandbox-click' || msg.type === 'adsos:sandbox-click'));
           if (!isStyleClick) return;
           if (d.requestId && msg.requestId && String(msg.requestId) !== String(d.requestId)) return;
           if (!l3ClickTarget) return;
           var checkTarget = isAllowedSandboxClickTarget(l3ClickTarget, d, endpoint, opts);
           if (!checkTarget.ok || !checkTarget.url) return;
-          dispatchTrackedClick(checkTarget.url, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint }));
+          dispatchTrackedClickWithFreshProbe(checkTarget.url, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint }));
         };
         window.addEventListener('message', l3Handler);
         container[l3BridgeKey] = l3Handler;
@@ -2445,7 +2581,7 @@
           var targetCheck = isAllowedSandboxClickTarget(href, d, endpoint, opts);
           if (!targetCheck.ok) return;
           ev.preventDefault();
-          dispatchTrackedClick(targetCheck.url, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint }));
+          dispatchTrackedClickWithFreshProbe(targetCheck.url, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint }));
         });
       }
       wireRichMediaControls(box, d, endpoint);
@@ -2521,6 +2657,7 @@
           var msg = ev.data;
           var isBundleClick =
             msg.type === 'adsos:sandbox-click' ||
+            msg.type === 'adsos-sandbox-click' ||
             msg.type === 'adsos:click' ||
             (msg.schema === SANDBOX_MSG_SCHEMA && (msg.type === 'adsos-sandbox-click' || msg.type === 'adsos:sandbox-click'));
           if (!isBundleClick) return;
@@ -2528,7 +2665,7 @@
           var rawHref = msg.href || msg.clickTag || bundleClickTarget;
           var checkTarget = isAllowedSandboxClickTarget(String(rawHref || ''), d, endpoint, opts);
           if (!checkTarget.ok || !checkTarget.url) return;
-          dispatchTrackedClick(
+          dispatchTrackedClickWithFreshProbe(
             checkTarget.url,
             opts.session,
             opts.config,
@@ -2610,7 +2747,7 @@
           emitInteractionBeacon(endpoint, '', rmProof, String(check.data.interaction || 'interaction'));
           return;
         }
-        if (check.data.type !== 'adsos-sandbox-click') return;
+        if (check.data.type !== 'adsos-sandbox-click' && check.data.type !== 'adsos:sandbox-click') return;
         if (externalDsp && check.data.external === true) {
           var extTargetCheck = isAllowedSandboxClickTarget(
             String(check.data.href || ''),
@@ -2627,7 +2764,7 @@
         if (!targetCheck.ok) {
           return;
         }
-        dispatchTrackedClick(targetCheck.url, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint }));
+        dispatchTrackedClickWithFreshProbe(targetCheck.url, opts.session, opts.config, Object.assign({}, opts, { endpoint: endpoint }));
       };
       window.addEventListener('message', handler);
       container[bridgeKey] = handler;
@@ -3198,11 +3335,56 @@
     }
 
     async function trackBatch(items, trackOpts) {
-      var probe = await collectProbeEvidence(config, {
-        probe_session_id: session.probeSessionId,
-        sealed_evidence: session.sealedEvidence,
-      });
-      var events = (items || []).map(function (ev) {
+      var list = Array.isArray(items) ? items : [];
+      var liveSeal = hasLiveGRSeal();
+      var baseProbe = null;
+      if (!liveSeal) {
+        var singleKind = list.length === 1 && list[0] && list[0].event_type ? String(list[0].event_type) : 'batch';
+        baseProbe = await collectProbeEvidence(config, {
+          siteId: config.siteId,
+          zoneId: config.zoneId,
+          brandId: config.brandId || config.brand_id || '',
+          probe_session_id: session.probeSessionId,
+          sealed_evidence: session.sealedEvidence,
+          batchKind: singleKind,
+        });
+        if (baseProbe.probe_session_id) {
+          session.probeSessionId = baseProbe.probe_session_id;
+        }
+        if (baseProbe.sealed_evidence) {
+          session.sealedEvidence = baseProbe.sealed_evidence;
+        }
+      }
+      var events = [];
+      var lastProbe = baseProbe || { probe_session_id: session.probeSessionId || '', sealed_evidence: session.sealedEvidence || '' };
+      for (var ei = 0; ei < list.length; ei++) {
+        var ev = list[ei] || {};
+        var evProbe = baseProbe;
+        // Mint a fresh single-use seal envelope per outbound event whenever GRSeal is live
+        // so consecutive impression/viewability/click events never trigger sealed_evidence_replayed.
+        if (liveSeal && !ev.sealed_evidence) {
+          evProbe = await collectProbeEvidence(config, {
+            siteId: config.siteId,
+            zoneId: config.zoneId,
+            brandId: config.brandId || config.brand_id || '',
+            probe_session_id: session.probeSessionId,
+            sealed_evidence: '',
+            fresh: true,
+            batchKind: ev.event_type || 'batch',
+          });
+          if (evProbe.probe_session_id) {
+            session.probeSessionId = evProbe.probe_session_id;
+          }
+          if (evProbe.sealed_evidence) {
+            session.sealedEvidence = evProbe.sealed_evidence;
+          } else if (session.sealedEvidence) {
+            evProbe = {
+              probe_session_id: evProbe.probe_session_id || session.probeSessionId || '',
+              sealed_evidence: session.sealedEvidence,
+            };
+          }
+          lastProbe = evProbe;
+        }
         var proof =
           ev.event_type === 'viewability'
             ? session.viewProof
@@ -3218,14 +3400,14 @@
           },
           ev
         );
-        if (!merged.probe_session_id && probe.probe_session_id) {
-          merged.probe_session_id = probe.probe_session_id;
+        if (!merged.probe_session_id && evProbe && evProbe.probe_session_id) {
+          merged.probe_session_id = evProbe.probe_session_id;
         }
-        if (!merged.sealed_evidence && probe.sealed_evidence) {
-          merged.sealed_evidence = probe.sealed_evidence;
+        if (!merged.sealed_evidence && evProbe && evProbe.sealed_evidence) {
+          merged.sealed_evidence = evProbe.sealed_evidence;
         }
-        return merged;
-      });
+        events.push(merged);
+      }
       var optsObj = trackOpts || {};
       var batchOverride = resolveEventsBatchOverride(
         Object.assign({}, config, optsObj),
@@ -3242,8 +3424,13 @@
       var reqHeaders = {};
       var brandId = config.brandId || config.brand_id || '';
       if (brandId) reqHeaders['X-AdsOS-Brand-ID'] = brandId;
-      if (probe.probe_session_id) reqHeaders['X-Adsos-Probe-Session'] = probe.probe_session_id;
-      if (probe.sealed_evidence) reqHeaders['X-Adsos-Sealed-Evidence'] = probe.sealed_evidence;
+      var headerProbeSid = (lastProbe && lastProbe.probe_session_id) || session.probeSessionId || '';
+      if (headerProbeSid) reqHeaders['X-Adsos-Probe-Session'] = headerProbeSid;
+      if (events.length === 1 && events[0] && events[0].sealed_evidence) {
+        reqHeaders['X-Adsos-Sealed-Evidence'] = events[0].sealed_evidence;
+      } else if (!liveSeal && lastProbe && lastProbe.sealed_evidence) {
+        reqHeaders['X-Adsos-Sealed-Evidence'] = lastProbe.sealed_evidence;
+      }
       return send(batchOverride || SDK_PATHS.eventsBatch, { events: events }, 'POST', { headers: reqHeaders });
     }
 
@@ -3318,6 +3505,8 @@
     async function requestSpc(slots, ctx) {
       var c = ctx || {};
       var probe = await collectProbeEvidence(config, Object.assign({ siteId: config.siteId, zoneId: config.zoneId }, c));
+      if (probe.probe_session_id) session.probeSessionId = probe.probe_session_id;
+      if (probe.sealed_evidence) session.sealedEvidence = probe.sealed_evidence;
       var cmpResolved = await collectCmpConsent(c.consent || config.consent, { cachedCmp: cachedCmpPayload, cmpTimeoutMs: config.cmpTimeoutMs });
       var normalizedConsent = cmpResolved.consent;
       var cmpReceiptId = c.cmpReceiptId || c.cmp_receipt_id || cmpResolved.receiptId || '';

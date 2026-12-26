@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       live_display_origin:
-        description: "Optional live ad-display origin (e.g. https://display.g41.greenpng.cc) to trigger live-cluster-e2e"
+        description: "Optional live ad-display origin (e.g. https://display.g41.greenpng.cc) to trigger live-cluster-e2e and native wire-contract jobs"
         required: false
         default: ""
         type: string
@@ -113,6 +113,14 @@ jobs:
           for B in ${{ matrix.browsers }}; do
             node tools/websdk_browser_e2e.mjs --browser "$B"
           done
+      - name: Run real multi-SDK offline fixture through wire-contract proxy (Chromium)
+        if: ${{ matrix.os == 'ubuntu-24.04' && matrix.browsers == 'chromium' }}
+        shell: bash
+        run: |
+          node tools/real_multi_sdk_live_runner.mjs \
+            --offline-fixture \
+            --browser chromium \
+            --report-out "$RUNNER_TEMP/offline-multi-sdk-browser-report.json"
 
   android:
     runs-on: ubuntu-latest
@@ -286,6 +294,13 @@ jobs:
           node-version: "22"
       - name: Run WeChat / Alipay / Douyin + Cocos + Offerwall + 10-SDK smoke tests
         run: node tools/test_miniprogram_cocos_offerwall.mjs
+      - name: Run wire-contract differential proxy self-test and multi-SDK offline fixture
+        run: |
+          node tools/sdk_wire_contract_proxy.mjs --self-test
+          node tools/real_multi_sdk_live_runner.mjs \
+            --offline-fixture \
+            --skip-browser \
+            --report-out "$RUNNER_TEMP/offline-multi-sdk-js-report.json"
 
   cms-plugins-11:
     runs-on: ubuntu-latest
@@ -359,13 +374,553 @@ jobs:
           if [ -n "$LIVE_VIDEO_PUBLISHER_URL" ]; then ARGS+=(--live-video-publisher-url "$LIVE_VIDEO_PUBLISHER_URL"); fi
           if [ -n "$LIVE_BLOCKED_PUBLISHER_URL" ]; then ARGS+=(--live-blocked-publisher-url "$LIVE_BLOCKED_PUBLISHER_URL"); fi
           node "${ARGS[@]}"
-      - name: Upload non-secret live-e2e-summary.json and screenshots artifact
+      - name: Run Real Multi-SDK Live Runner through Wire-Contract Proxy (${{ matrix.browser }})
+        shell: bash
+        env:
+          LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
+          LIVE_PROBE_URL: ${{ inputs.live_probe_url }}
+          LIVE_SITE_ID: ${{ inputs.site_id }}
+          LIVE_ZONE_ID: ${{ inputs.zone_id }}
+          LIVE_VAST_ZONE_ID: ${{ inputs.vast_zone_id }}
+          LIVE_BRAND_ID: ${{ inputs.brand_id }}
+        run: |
+          ARGS=(
+            tools/real_multi_sdk_live_runner.mjs
+            --browser "${{ matrix.browser }}"
+            --live-display-origin "$LIVE_DISPLAY_ORIGIN"
+            --site-id "$LIVE_SITE_ID"
+            --zone-id "$LIVE_ZONE_ID"
+            --report-out "$RUNNER_TEMP/real-multi-sdk-live-report.json"
+            --proxy-report-out "$RUNNER_TEMP/wire-contract-proxy-report.json"
+          )
+          if [ -n "$LIVE_PROBE_URL" ]; then ARGS+=(--live-probe-url "$LIVE_PROBE_URL"); fi
+          if [ -n "$LIVE_VAST_ZONE_ID" ]; then ARGS+=(--vast-zone-id "$LIVE_VAST_ZONE_ID"); fi
+          if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
+          node "${ARGS[@]}"
+      - name: Upload non-secret live-e2e-summary.json, proxy diff report, and screenshots artifact
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: live-e2e-summary-${{ matrix.os }}-${{ matrix.browser }}
           path: |
             ${{ runner.temp }}/live-e2e-summary.json
+            ${{ runner.temp }}/real-multi-sdk-live-report.json
+            ${{ runner.temp }}/wire-contract-proxy-report.json
             ${{ runner.temp }}/live-e2e-shots
+          if-no-files-found: warn
+          retention-days: 14
+
+  live-wire-android:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_display_origin != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 8.10.2
+      - name: Accept Android SDK licenses and ensure API 34
+        run: |
+          set +e
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          if [ "${statuses[1]}" -ne 0 ]; then exit "${statuses[1]}"; fi
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0' >/dev/null
+      - name: Run compiled Kotlin/JVM Android SDK against live ad-display via wire-contract proxy
+        env:
+          LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
+          LIVE_SITE_ID: ${{ inputs.site_id }}
+          LIVE_ZONE_ID: ${{ inputs.zone_id }}
+          LIVE_BRAND_ID: ${{ inputs.brand_id }}
+        run: |
+          node tools/sdk_wire_contract_proxy.mjs \
+            --upstream "$LIVE_DISPLAY_ORIGIN" \
+            --port 18787 \
+            --report-out "$RUNNER_TEMP/android-wire-report.json" &
+          PROXY_PID=$!
+          cleanup() {
+            rm -f v4/sdks/android/src/test/java/io/adsos/sdk/LiveWireIntegrationTest.kt
+            kill "$PROXY_PID" 2>/dev/null || true
+            wait "$PROXY_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18787/__proxy/healthz >/dev/null; then break; fi
+            sleep 0.2
+          done
+          cat <<'KOTLIN' > v4/sdks/android/src/test/java/io/adsos/sdk/LiveWireIntegrationTest.kt
+          package io.adsos.sdk
+
+          import org.junit.Assert.assertEquals
+          import org.junit.Assert.assertTrue
+          import org.junit.Test
+          import org.junit.runner.RunWith
+          import org.robolectric.RobolectricTestRunner
+          import org.robolectric.annotation.Config
+
+          @RunWith(RobolectricTestRunner::class)
+          @Config(sdk = [34])
+          class LiveWireIntegrationTest {
+              @Test
+              fun liveWireRoundTripThroughProxy() {
+                  val siteId = System.getenv("LIVE_SITE_ID").orEmpty().ifEmpty { "site_e2e" }
+                  val zoneId = System.getenv("LIVE_ZONE_ID").orEmpty().ifEmpty { "zone_e2e" }
+                  val brandId = System.getenv("LIVE_BRAND_ID").orEmpty()
+                  val client = AdsosClient("http://127.0.0.1:18787", brandId = brandId)
+
+                  var filled: AdsosClient.Decision? = null
+                  for (i in 0 until 4) {
+                      val res = client.requestAd(
+                          AdsosClient.AdInput(
+                              siteId = siteId,
+                              zoneId = zoneId,
+                              deviceType = "mobile",
+                              width = 320,
+                              height = 50,
+                              consent = AdsosClient.Consent(region = "NONE", withdrawn = false, denied = false),
+                          ),
+                      )
+                      if (res is AdsosClient.AdResult.Filled) {
+                          filled = res.decision
+                          break
+                      }
+                      Thread.sleep(1200)
+                  }
+                  assertTrue("Android SDK expected 200 fill", filled != null)
+                  val d = filled!!
+                  val imp = client.trackImpressionWithAnchor(d, rendered = true)
+                  assertEquals(200, imp.status)
+                  val v1 = client.trackViewabilityWithAnchor(d, 10000, 0L, true, imp.viewAnchorSig, imp.firstViewableAt)
+                  assertEquals(200, v1.status)
+                  val v2 = client.trackViewabilityWithAnchor(d, 10000, 1100L, true, v1.viewAnchorSig, v1.firstViewableAt)
+                  assertEquals(200, v2.status)
+                  assertEquals(200, client.trackClick(d, 350L, 10000, true))
+                  assertEquals(200, client.reportAdFeedback(d, reasonCode = "irrelevant", siteId = siteId, zoneId = zoneId))
+                  val cmp = client.submitCmpReceipt(siteId = siteId, zoneId = zoneId, consentMode = "contextual_only", region = "GDPR")
+                  assertEquals(200, cmp.status)
+                  val piplDenied = client.requestAd(
+                      AdsosClient.AdInput(
+                          siteId = siteId,
+                          zoneId = zoneId,
+                          consent = AdsosClient.Consent(region = "PIPL", denied = true, piplConsent = false),
+                      ),
+                  )
+                  if (piplDenied is AdsosClient.AdResult.Filled) {
+                      assertEquals(200, client.releaseOnNoRender(piplDenied.decision, "android_live_cleanup"))
+                  }
+              }
+          }
+          KOTLIN
+          (cd v4/sdks/android && gradle :testDebugUnitTest --tests io.adsos.sdk.LiveWireIntegrationTest --info)
+          curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/android-wire-report.json"
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/android-wire-report.json", "utf8"));
+            console.log(JSON.stringify(r.summary));
+            if (!r.ok || r.total_requests < 5) process.exit(1);
+          '
+      - name: Upload Android live wire-contract report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-wire-android-report
+          path: ${{ runner.temp }}/android-wire-report.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  live-wire-ios:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_display_origin != '' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Run compiled Swift iOS/macOS SDK against live ad-display via wire-contract proxy
+        env:
+          LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
+          LIVE_SITE_ID: ${{ inputs.site_id }}
+          LIVE_ZONE_ID: ${{ inputs.zone_id }}
+          LIVE_BRAND_ID: ${{ inputs.brand_id }}
+        run: |
+          node tools/sdk_wire_contract_proxy.mjs \
+            --upstream "$LIVE_DISPLAY_ORIGIN" \
+            --port 18787 \
+            --report-out "$RUNNER_TEMP/ios-wire-report.json" &
+          PROXY_PID=$!
+          cleanup() {
+            kill "$PROXY_PID" 2>/dev/null || true
+            wait "$PROXY_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18787/__proxy/healthz >/dev/null; then break; fi
+            sleep 0.2
+          done
+          cat <<'SWIFT' > "$RUNNER_TEMP/IosLiveWireDriver.swift"
+          import Foundation
+
+          @main
+          struct IosLiveWireDriver {
+              static func main() async throws {
+                  let env = ProcessInfo.processInfo.environment
+                  let siteId = (env["LIVE_SITE_ID"]?.isEmpty == false) ? env["LIVE_SITE_ID"]! : "site_e2e"
+                  let zoneId = (env["LIVE_ZONE_ID"]?.isEmpty == false) ? env["LIVE_ZONE_ID"]! : "zone_e2e"
+                  let brandId = env["LIVE_BRAND_ID"] ?? ""
+                  let client = try AdsosClient(endpoint: URL(string: "http://127.0.0.1:18787")!, brandId: brandId, session: URLSession.shared)
+
+                  var decision: AdsosClient.Decision?
+                  for _ in 0..<4 {
+                      let res = try await client.requestAd(AdsosClient.AdInput(
+                          siteId: siteId,
+                          zoneId: zoneId,
+                          deviceType: "mobile",
+                          width: 320,
+                          height: 50,
+                          consent: AdsosClient.Consent(region: "NONE", withdrawn: false, denied: false)
+                      ))
+                      if case .filled(let d) = res {
+                          decision = d
+                          break
+                      }
+                      try await Task.sleep(nanoseconds: 1_200_000_000)
+                  }
+                  guard let d = decision else {
+                      fputs("iOS SDK expected 200 fill\n", stderr)
+                      exit(1)
+                  }
+                  let imp = try await client.trackImpressionWithAnchor(d, rendered: true)
+                  precondition(imp.status == 200, "imp status=\(imp.status)")
+                  let v1 = try await client.trackViewabilityWithAnchor(d, visibleRatioBps: 10000, continuousVisibleMs: 0, pageVisible: true, viewAnchorSig: imp.viewAnchorSig, firstViewableAt: imp.firstViewableAt)
+                  precondition(v1.status == 200, "v1 status=\(v1.status)")
+                  let v2 = try await client.trackViewabilityWithAnchor(d, visibleRatioBps: 10000, continuousVisibleMs: 1100, pageVisible: true, viewAnchorSig: v1.viewAnchorSig, firstViewableAt: v1.firstViewableAt)
+                  precondition(v2.status == 200, "v2 status=\(v2.status)")
+                  let clk = try await client.trackClick(d, timeToClickMs: 350, visibleRatioBps: 10000, pageVisible: true)
+                  precondition(clk == 200, "click status=\(clk)")
+                  let fb = try await client.reportAdFeedback(decision: d, reasonCode: "irrelevant", siteId: siteId, zoneId: zoneId)
+                  precondition(fb == 200, "feedback status=\(fb)")
+                  let cmp = try await client.submitCmpReceipt(siteId: siteId, consentMode: "contextual_only", region: "GDPR", zoneId: zoneId)
+                  precondition(cmp.status == 200, "cmp status=\(cmp.status)")
+                  let pipl = try await client.requestAd(AdsosClient.AdInput(
+                      siteId: siteId,
+                      zoneId: zoneId,
+                      consent: AdsosClient.Consent(region: "PIPL", piplConsent: false, withdrawn: false, denied: true)
+                  ))
+                  if case .filled(let d2) = pipl {
+                      let rel = try await client.releaseOnNoRender(d2, reason: "ios_live_cleanup")
+                      precondition(rel == 200, "release status=\(rel)")
+                  }
+                  print("iOS Swift live wire round-trip PASS")
+              }
+          }
+          SWIFT
+          swiftc -parse-as-library v4/sdks/ios/Sources/AdsosSDK/AdsosClient.swift "$RUNNER_TEMP/IosLiveWireDriver.swift" -o "$RUNNER_TEMP/ios-wire-driver"
+          "$RUNNER_TEMP/ios-wire-driver"
+          curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/ios-wire-report.json"
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/ios-wire-report.json", "utf8"));
+            console.log(JSON.stringify(r.summary));
+            if (!r.ok || r.total_requests < 5) process.exit(1);
+          '
+      - name: Upload iOS live wire-contract report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-wire-ios-report
+          path: ${{ runner.temp }}/ios-wire-report.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  live-wire-flutter:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_display_origin != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: 3.38.5
+      - name: Run compiled Dart/Flutter SDK against live ad-display via wire-contract proxy
+        env:
+          LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
+          LIVE_SITE_ID: ${{ inputs.site_id }}
+          LIVE_ZONE_ID: ${{ inputs.zone_id }}
+          LIVE_BRAND_ID: ${{ inputs.brand_id }}
+        run: |
+          (cd v4/sdks/flutter && flutter pub get)
+          node tools/sdk_wire_contract_proxy.mjs \
+            --upstream "$LIVE_DISPLAY_ORIGIN" \
+            --port 18787 \
+            --report-out "$RUNNER_TEMP/flutter-wire-report.json" &
+          PROXY_PID=$!
+          cleanup() {
+            kill "$PROXY_PID" 2>/dev/null || true
+            wait "$PROXY_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18787/__proxy/healthz >/dev/null; then break; fi
+            sleep 0.2
+          done
+          cat <<'DART' > "$RUNNER_TEMP/flutter_live_wire.dart"
+          import 'dart:io';
+          import 'package:adsos_sdk/adsos.dart';
+
+          Future<void> main() async {
+            final env = Platform.environment;
+            final siteId = (env['LIVE_SITE_ID'] ?? '').isNotEmpty ? env['LIVE_SITE_ID']! : 'site_e2e';
+            final zoneId = (env['LIVE_ZONE_ID'] ?? '').isNotEmpty ? env['LIVE_ZONE_ID']! : 'zone_e2e';
+            final brandId = env['LIVE_BRAND_ID'] ?? '';
+            final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:18787'), brandId: brandId);
+
+            Map<String, dynamic>? decision;
+            for (var i = 0; i < 4; i++) {
+              decision = await client.requestAd(
+                siteId: siteId,
+                zoneId: zoneId,
+                deviceType: 'mobile',
+                width: 320,
+                height: 50,
+                consent: client.consent('NONE', withdrawn: false, denied: false),
+              );
+              if (decision != null && decision['passback'] != true) break;
+              await Future<void>.delayed(const Duration(milliseconds: 1200));
+            }
+            if (decision == null || decision['passback'] == true) {
+              stderr.writeln('Flutter SDK expected 200 fill');
+              exit(1);
+            }
+            final imp = await client.trackImpressionWithAnchor(decision, rendered: true);
+            if (imp['status'] != 200) throw StateError('imp=${imp['status']}');
+            final v1 = await client.trackViewabilityWithAnchor(
+              decision,
+              visibleRatioBps: 10000,
+              continuousVisibleMs: 0,
+              viewAnchorSig: imp['viewAnchorSig'] as String?,
+              firstViewableAt: imp['firstViewableAt'] as String?,
+            );
+            if (v1['status'] != 200) throw StateError('v1=${v1['status']}');
+            final v2 = await client.trackViewabilityWithAnchor(
+              decision,
+              visibleRatioBps: 10000,
+              continuousVisibleMs: 1100,
+              viewAnchorSig: v1['viewAnchorSig'] as String?,
+              firstViewableAt: v1['firstViewableAt'] as String?,
+            );
+            if (v2['status'] != 200) throw StateError('v2=${v2['status']}');
+            final clk = await client.trackClick(decision, timeToClickMs: 350, visibleRatioBps: 10000);
+            if (clk != 200) throw StateError('click=$clk');
+            final fb = await client.reportAdFeedback(decision: decision, siteId: siteId, zoneId: zoneId);
+            if (fb != 200) throw StateError('feedback=$fb');
+            final cmp = await client.submitCmpReceipt(siteId: siteId, zoneId: zoneId, consentMode: 'contextual_only', region: 'GDPR');
+            if (cmp != 200) throw StateError('cmp=$cmp');
+            final pipl = await client.requestAd(
+              siteId: siteId,
+              zoneId: zoneId,
+              deviceType: 'mobile',
+              consent: client.consent('PIPL', denied: true, piplConsent: false),
+            );
+            if (pipl != null && pipl['passback'] != true) {
+              final rel = await client.releaseOnNoRender(pipl, reason: 'flutter_live_cleanup');
+              if (rel != 200) throw StateError('release=$rel');
+            }
+            stdout.writeln('Flutter Dart live wire round-trip PASS');
+          }
+          DART
+          dart run --packages=v4/sdks/flutter/.dart_tool/package_config.json "$RUNNER_TEMP/flutter_live_wire.dart"
+          curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/flutter-wire-report.json"
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/flutter-wire-report.json", "utf8"));
+            console.log(JSON.stringify(r.summary));
+            if (!r.ok || r.total_requests < 5) process.exit(1);
+          '
+      - name: Upload Flutter live wire-contract report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-wire-flutter-report
+          path: ${{ runner.temp }}/flutter-wire-report.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  live-wire-unity:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_display_origin != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 8.0.x
+      - name: Run compiled C#/Unity SDK core against live ad-display via wire-contract proxy
+        env:
+          LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
+          LIVE_SITE_ID: ${{ inputs.site_id }}
+          LIVE_ZONE_ID: ${{ inputs.zone_id }}
+          LIVE_BRAND_ID: ${{ inputs.brand_id }}
+        run: |
+          node tools/sdk_wire_contract_proxy.mjs \
+            --upstream "$LIVE_DISPLAY_ORIGIN" \
+            --port 18787 \
+            --report-out "$RUNNER_TEMP/unity-wire-report.json" &
+          PROXY_PID=$!
+          cleanup() {
+            kill "$PROXY_PID" 2>/dev/null || true
+            wait "$PROXY_PID" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18787/__proxy/healthz >/dev/null; then break; fi
+            sleep 0.2
+          done
+          DRV_DIR="$RUNNER_TEMP/unity-wire-driver"
+          mkdir -p "$DRV_DIR"
+          CORE_CS="$(pwd)/v4/sdks/unity/Runtime/Core/AdsosCore.cs"
+          cat <<EOF > "$DRV_DIR/UnityWireDriver.csproj"
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net8.0</TargetFramework>
+              <ImplicitUsings>false</ImplicitUsings>
+              <Nullable>disable</Nullable>
+            </PropertyGroup>
+            <ItemGroup>
+              <Compile Include="$CORE_CS" />
+            </ItemGroup>
+          </Project>
+          EOF
+          cat <<'CSHARP' > "$DRV_DIR/Program.cs"
+          using System;
+          using System.Net.Http;
+          using System.Text;
+          using System.Text.Json;
+          using System.Threading.Tasks;
+          using Adsos.Sdk.Core;
+
+          class Program
+          {
+              static async Task<int> Main()
+              {
+                  var siteId = Environment.GetEnvironmentVariable("LIVE_SITE_ID");
+                  if (string.IsNullOrEmpty(siteId)) siteId = "site_e2e";
+                  var zoneId = Environment.GetEnvironmentVariable("LIVE_ZONE_ID");
+                  if (string.IsNullOrEmpty(zoneId)) zoneId = "zone_e2e";
+                  var brandId = Environment.GetEnvironmentVariable("LIVE_BRAND_ID") ?? "";
+
+                  using var http = new HttpClient { BaseAddress = new Uri("http://127.0.0.1:18787") };
+                  if (!string.IsNullOrEmpty(brandId)) http.DefaultRequestHeaders.Add("X-AdsOS-Brand-ID", brandId);
+
+                  async Task<(int Status, string Body)> PostJson(string path, string json)
+                  {
+                      using var content = new StringContent(json, Encoding.UTF8, "application/json");
+                      using var resp = await http.PostAsync(path, content);
+                      var text = await resp.Content.ReadAsStringAsync();
+                      return ((int)resp.StatusCode, text);
+                  }
+
+                  string decisionJson = null;
+                  for (int i = 0; i < 4; i++)
+                  {
+                      var body = AdsosCore.BuildRequestBody(
+                          AdsosCore.NewRequestId("unity"), siteId, zoneId, "",
+                          "mobile", "en", 320, 50, "US",
+                          new ConsentData { region = "NONE", withdrawn = false, denied = false },
+                          null, "unity_live_u1", brandId);
+                      var (st, txt) = await PostJson(AdsosCore.PathAdRequest, body);
+                      if (st == 200) { decisionJson = txt; break; }
+                      await Task.Delay(1200);
+                  }
+                  if (string.IsNullOrEmpty(decisionJson)) throw new Exception("Unity SDK expected 200 fill");
+
+                  using var doc = JsonDocument.Parse(decisionJson);
+                  var dec = doc.RootElement.GetProperty("decision");
+                  var trackers = dec.GetProperty("trackers");
+                  var impProof = AdsosCore.ParseProof(trackers.GetProperty("impression").GetString());
+                  var viewProof = AdsosCore.ParseProof(trackers.GetProperty("viewability").GetString());
+                  var clickProof = AdsosCore.ParseProof(trackers.GetProperty("click").GetString());
+                  var reqId = dec.GetProperty("requestId").GetString();
+                  var campId = dec.TryGetProperty("campaignId", out var cEl) ? cEl.GetString() : "";
+                  var creId = dec.TryGetProperty("creativeId", out var crEl) ? crEl.GetString() : "";
+                  var clickId = dec.TryGetProperty("clickId", out var ckEl) ? ckEl.GetString() : "";
+                  var seedAnchor = dec.TryGetProperty("viewAnchorToken", out var vaEl) ? vaEl.GetString() : "";
+
+                  var (impSt, _) = await PostJson(AdsosCore.PathEventsBatch, AdsosCore.BuildImpressionBatchBody(impProof, true));
+                  if (impSt != 200) throw new Exception("imp status=" + impSt);
+                  var (v1St, v1Txt) = await PostJson(AdsosCore.PathEventsBatch, AdsosCore.BuildViewabilityBatchBody(viewProof, 10000, 0, true, seedAnchor, ""));
+                  if (v1St != 200) throw new Exception("v1 status=" + v1St);
+                  string anchorSig = seedAnchor;
+                  string firstAt = "";
+                  using (var v1Doc = JsonDocument.Parse(v1Txt))
+                  {
+                      if (v1Doc.RootElement.TryGetProperty("results", out var arr) && arr.GetArrayLength() > 0)
+                      {
+                          var r0 = arr[0];
+                          if (r0.TryGetProperty("view_anchor_sig", out var sEl) && !string.IsNullOrEmpty(sEl.GetString())) anchorSig = sEl.GetString();
+                          if (r0.TryGetProperty("first_viewable_at", out var fEl) && !string.IsNullOrEmpty(fEl.GetString())) firstAt = fEl.GetString();
+                      }
+                  }
+                  var (v2St, _) = await PostJson(AdsosCore.PathEventsBatch, AdsosCore.BuildViewabilityBatchBody(viewProof, 10000, 1100, true, anchorSig, firstAt));
+                  if (v2St != 200) throw new Exception("v2 status=" + v2St);
+                  var (clkSt, _) = await PostJson(AdsosCore.PathEventsBatch, AdsosCore.BuildClickBatchBody(clickProof, 350, 10000, true, clickId));
+                  if (clkSt != 200) throw new Exception("click status=" + clkSt);
+                  var (fbSt, _) = await PostJson(AdsosCore.PathAdFeedback, AdsosCore.BuildAdFeedbackBody(brandId, reqId, campId, creId, "irrelevant", "report", "", siteId, zoneId));
+                  if (fbSt != 200) throw new Exception("feedback status=" + fbSt);
+                  var (cmpSt, _) = await PostJson(AdsosCore.PathCmpReceipt, AdsosCore.BuildCmpReceiptBody(brandId, siteId, "contextual_only", "GDPR", false, "", "", "", "", zoneId));
+                  if (cmpSt != 200) throw new Exception("cmp status=" + cmpSt);
+
+                  var piplBody = AdsosCore.BuildRequestBody(
+                      AdsosCore.NewRequestId("unity_pipl"), siteId, zoneId, "",
+                      "mobile", "zh-CN", 320, 50, "CN",
+                      new ConsentData { region = "PIPL", denied = true, piplConsent = false },
+                      null, "unity_pipl_u1", brandId);
+                  var (pSt, pTxt) = await PostJson(AdsosCore.PathAdRequest, piplBody);
+                  if (pSt == 200)
+                  {
+                      using var pDoc = JsonDocument.Parse(pTxt);
+                      var pProof = AdsosCore.ParseProof(pDoc.RootElement.GetProperty("decision").GetProperty("trackers").GetProperty("impression").GetString());
+                      var (relSt, _) = await PostJson(AdsosCore.PathReservationRelease, AdsosCore.BuildReleaseBody(pProof, "unity_live_cleanup"));
+                      if (relSt != 200) throw new Exception("release status=" + relSt);
+                  }
+                  Console.WriteLine("Unity C# live wire round-trip PASS");
+                  return 0;
+              }
+          }
+          CSHARP
+          dotnet run --project "$DRV_DIR/UnityWireDriver.csproj"
+          curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/unity-wire-report.json"
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/unity-wire-report.json", "utf8"));
+            console.log(JSON.stringify(r.summary));
+            if (!r.ok || r.total_requests < 5) process.exit(1);
+          '
+      - name: Upload Unity live wire-contract report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-wire-unity-report
+          path: ${{ runner.temp }}/unity-wire-report.json
           if-no-files-found: warn
           retention-days: 14

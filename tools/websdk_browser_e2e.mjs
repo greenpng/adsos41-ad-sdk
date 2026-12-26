@@ -15,10 +15,16 @@
  *       - adsos-cmp.js (TCF v2.2 / GPP / PIPL + Visitor DSAR Export & Delete modal)
  *       - adsos-rt.js (retargeting pixel + visitor ID persistence)
  *       - adsos-verify-wrapper.js (OMID/IAS IntersectionObserver beacon)
+ *       - Multi-viewport responsive layout (1440x900, 768x1024, 375x812)
+ *       - Dark-mode (prefers-color-scheme: dark) rendering & pixel luminance check
+ *       - RTL (dir="rtl") layout & control bounds check
+ *       - Deterministic PNG pixel-buffer baseline comparison (zero external network dependency)
  *
- *   (b) Live Cluster mode (--live-display-origin https://display.g41.greenpng.cc ...):
+ *   (b) Live Cluster mode (--live-display-origin https://display.example ...):
  *       Serves a local cross-origin publisher test page (http://localhost:<port>) and executes
- *       real browser + HTTP wire checks against the live cluster:
+ *       real browser + HTTP wire checks against the live cluster with strict assertions
+ *       (zero [200, 204] no-fill pass relaxations; explicit deterministic budget-lease warming
+ *       preflight, zero unexpanded macros, and LOG-01 public reason allowlist checks):
  *       OPTIONS CORS preflight, live gr.js probe load, /v1/ad/request + SafeFrame render +
  *       IntersectionObserver viewability, VAST <video> quartiles, Prebid /v1/prebid/bid,
  *       Direct URL /v1/ad/url, SmartLink /v1/go/{zone} + /v1/smartlink, CTV SSAI .m3u8,
@@ -31,18 +37,231 @@ import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  PUBLIC_NO_FILL_ALLOWLIST,
+  scanResponseForUnexpandedMacros,
+} from './sdk_wire_contract_proxy.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 const assetsRoot = path.join(repoRoot, 'v4', 'websdk', 'assets');
 
-// 1x1 transparent PNG data URI (also served as binary /assets/ad.png)
-const PNG_1X1 = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
-  'base64',
-);
+// ============================================================================
+// DETERMINISTIC ZERO-DEPENDENCY PNG ENCODER & DECODER (FOR PIXEL BASELINE)
+// ============================================================================
+
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    tbl[n] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcInput = Buffer.concat([typeBuf, data]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function encodeRgbaToPng(width, height, rgba) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const rowOut = y * (stride + 1);
+    raw[rowOut] = 0; // filter None
+    rgba.copy(raw, rowOut + 1, y * stride, (y + 1) * stride);
+  }
+  const compressed = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', compressed), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function decodePngToRgba(buf) {
+  assert.ok(buf.length >= 33, 'PNG buffer too small');
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.ok(buf.subarray(0, 8).equals(sig), 'invalid PNG signature');
+
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatParts = [];
+
+  while (offset + 8 <= buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    if (type === 'IHDR') {
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf[dataStart + 8];
+      colorType = buf[dataStart + 9];
+    } else if (type === 'IDAT') {
+      idatParts.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+
+  assert.equal(bitDepth, 8, `unsupported PNG bitDepth=${bitDepth}`);
+  assert.ok(colorType === 2 || colorType === 6, `unsupported PNG colorType=${colorType}`);
+  const bpp = colorType === 6 ? 4 : 3;
+  const stride = width * bpp;
+  const inflated = zlib.inflateSync(Buffer.concat(idatParts));
+  const recon = Buffer.alloc(height * stride);
+
+  for (let y = 0; y < height; y++) {
+    const inRow = y * (stride + 1);
+    const filter = inflated[inRow];
+    const outRow = y * stride;
+    for (let x = 0; x < stride; x++) {
+      const rawByte = inflated[inRow + 1 + x];
+      const a = x >= bpp ? recon[outRow + x - bpp] : 0;
+      const b = y > 0 ? recon[(y - 1) * stride + x] : 0;
+      const c = x >= bpp && y > 0 ? recon[(y - 1) * stride + x - bpp] : 0;
+      let val = rawByte;
+      if (filter === 1) val = (rawByte + a) & 0xff;
+      else if (filter === 2) val = (rawByte + b) & 0xff;
+      else if (filter === 3) val = (rawByte + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) val = (rawByte + paethPredictor(a, b, c)) & 0xff;
+      recon[outRow + x] = val;
+    }
+  }
+
+  if (bpp === 4) {
+    return { width, height, rgba: recon };
+  }
+  const rgba = Buffer.alloc(width * height * 4);
+  for (let i = 0, j = 0; i < recon.length; i += 3, j += 4) {
+    rgba[j] = recon[i];
+    rgba[j + 1] = recon[i + 1];
+    rgba[j + 2] = recon[i + 2];
+    rgba[j + 3] = 255;
+  }
+  return { width, height, rgba };
+}
+
+function buildDeterministicBaselineRgba(width = 300, height = 250) {
+  const rgba = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let r = 15;
+      let g = 23;
+      let b = 42; // top-left slate #0f172a
+      if (x >= 120 && x < 180 && y >= 95 && y < 155) {
+        r = 255;
+        g = 255;
+        b = 255; // center calibration square #ffffff
+      } else if (x >= width / 2 && y < height / 2) {
+        r = 37;
+        g = 99;
+        b = 235; // top-right blue #2563eb
+      } else if (x < width / 2 && y >= height / 2) {
+        r = 22;
+        g = 163;
+        b = 74; // bottom-left green #16a34a
+      } else if (x >= width / 2 && y >= height / 2) {
+        r = 245;
+        g = 158;
+        b = 11; // bottom-right amber #f59e0b
+      }
+      const idx = (y * width + x) * 4;
+      rgba[idx] = r;
+      rgba[idx + 1] = g;
+      rgba[idx + 2] = b;
+      rgba[idx + 3] = 255;
+    }
+  }
+  return rgba;
+}
+
+function compareRgbaBuffers(actual, expected, width, height, { region = null, channelTolerance = 3 } = {}) {
+  const x0 = region ? region.x0 : 0;
+  const y0 = region ? region.y0 : 0;
+  const x1 = region ? region.x1 : width;
+  const y1 = region ? region.y1 : height;
+  let totalPixels = 0;
+  let matchedPixels = 0;
+  let sumAbsDiff = 0;
+
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = (y * width + x) * 4;
+      const dr = Math.abs(actual[idx] - expected[idx]);
+      const dg = Math.abs(actual[idx + 1] - expected[idx + 1]);
+      const db = Math.abs(actual[idx + 2] - expected[idx + 2]);
+      sumAbsDiff += (dr + dg + db) / 3;
+      if (dr <= channelTolerance && dg <= channelTolerance && db <= channelTolerance) {
+        matchedPixels++;
+      }
+      totalPixels++;
+    }
+  }
+  return {
+    totalPixels,
+    matchedPixels,
+    matchRatio: totalPixels > 0 ? matchedPixels / totalPixels : 0,
+    mae: totalPixels > 0 ? sumAbsDiff / totalPixels : 255,
+  };
+}
+
+function meanRegionLuminance(rgba, width, { x0, y0, x1, y1 }) {
+  let sum = 0;
+  let count = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = (y * width + x) * 4;
+      sum += 0.2126 * rgba[idx] + 0.7152 * rgba[idx + 1] + 0.0722 * rgba[idx + 2];
+      count++;
+    }
+  }
+  return count > 0 ? sum / count : 255;
+}
+
+const BASELINE_300X250_RGBA = buildDeterministicBaselineRgba(300, 250);
+const BASELINE_300X250_PNG = encodeRgbaToPng(300, 250, BASELINE_300X250_RGBA);
 
 function parseArgs(argv) {
   const out = {
@@ -155,6 +374,89 @@ function setCorsHeaders(req, res) {
   }
 }
 
+/**
+ * Direct node:http / node:https request helper that never injects browser-only
+ * `Sec-Fetch-Mode: cors` headers on non-browser probes while honoring NODE_EXTRA_CA_CERTS
+ * and TLS 1.3 for HTTPS.
+ */
+function nodeHttpRequest(method, targetUrl, reqHeaders = {}, bodyObj = undefined) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(targetUrl);
+    const isHttps = u.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const rawBody = bodyObj !== undefined ? (typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj)) : '';
+    const hdrs = {
+      'User-Agent': 'AdsOS-SDK-Runner/4.1',
+      ...reqHeaders,
+    };
+    if (bodyObj !== undefined) {
+      if (!hdrs['Content-Type'] && !hdrs['content-type']) hdrs['Content-Type'] = 'application/json';
+      hdrs['Content-Length'] = String(Buffer.byteLength(rawBody));
+    }
+    const req = transport.request(
+      {
+        protocol: u.protocol,
+        hostname: u.hostname,
+        port: u.port || (isHttps ? 443 : 80),
+        path: u.pathname + u.search,
+        method,
+        headers: hdrs,
+        ...(isHttps ? { minVersion: 'TLSv1.3' } : {}),
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const normHdrs = new Map();
+          const rawHdrObj = {};
+          for (const [k, v] of Object.entries(res.headers || {})) {
+            const val = Array.isArray(v) ? v.join(', ') : String(v || '');
+            normHdrs.set(k.toLowerCase(), val);
+            rawHdrObj[k.toLowerCase()] = val;
+          }
+          resolve({
+            status: res.statusCode || 0,
+            rawHeaders: rawHdrObj,
+            headers: { get: (k) => normHdrs.get(String(k).toLowerCase()) || null },
+            text: async () => text,
+            json: async () => JSON.parse(text),
+            rawText: text,
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+    if (rawBody) req.write(rawBody);
+    req.end();
+  });
+}
+
+/**
+ * Deterministic budget-lease warming helper for live seeded endpoints.
+ * Retries transient 204 budget-warming responses up to `maxAttempts` times,
+ * checks LOG-01 header allowlist on every 204, and NEVER accepts 204 as a PASS.
+ */
+async function requestWithBudgetWarming(fn, expectedStatus, { maxAttempts = 4, delayMs = 1200 } = {}) {
+  let lastRes = null;
+  let attempts = 0;
+  const noFillReasonsSeen = [];
+  for (let i = 0; i < maxAttempts; i++) {
+    attempts++;
+    lastRes = await fn(i);
+    if (lastRes.status === expectedStatus) {
+      return { res: lastRes, attempts, noFillReasonsSeen };
+    }
+    const nf = (lastRes.headers.get('x-adsos-no-fill-reason') || '').trim();
+    if (nf) noFillReasonsSeen.push(nf);
+    if (lastRes.status !== 204 || i === maxAttempts - 1) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  return { res: lastRes, attempts, noFillReasonsSeen };
+}
+
 function createOfflineFixtureServers() {
   const recorded = {
     optionsCount: 0,
@@ -196,9 +498,9 @@ function createOfflineFixtureServers() {
       return;
     }
 
-    if (req.method === 'GET' && pathname === '/assets/ad.png') {
+    if (req.method === 'GET' && (pathname === '/assets/ad.png' || pathname === '/assets/baseline-300x250.png')) {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
-      res.end(PNG_1X1);
+      res.end(BASELINE_300X250_PNG);
       return;
     }
 
@@ -292,11 +594,15 @@ function createOfflineFixtureServers() {
         recorded.adRequests.push(body);
         const rid = body.requestId || `req_${recorded.adRequests.length}`;
         const isBroken = body.zoneId === 'zone_broken_img';
-        const imgUrl = isBroken ? `${adOrigin}/assets/broken.png` : `${adOrigin}/assets/ad.png`;
+        const isBaseline = body.zoneId === 'zone_pixel_baseline';
+        const isSticky = body.zoneId === 'zone_sticky_resp' || body.presentation === 'sticky_bar';
+        const imgUrl = isBroken ? `${adOrigin}/assets/broken.png` : `${adOrigin}/assets/baseline-300x250.png`;
         const clickHref = `${adOrigin}/v1/click?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigclk&redirect=1`;
         const html = isBroken
           ? `<img src="${imgUrl}" width="300" height="250" alt="Broken Test"/>`
-          : `<a id="creative-cta" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="display:block;width:300px;height:250px;background:#0f172a;color:#fff;text-decoration:none"><img src="${imgUrl}" width="300" height="250" alt="AdsOS Test" style="display:block;width:300px;height:250px"/></a>`;
+          : isBaseline
+            ? `<style>html,body{margin:0;padding:0;overflow:hidden;background:#0f172a}</style><img src="${imgUrl}" width="300" height="250" alt="Baseline" style="display:block;width:300px;height:250px;margin:0;border:0"/>`
+            : `<a id="creative-cta" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="display:block;width:300px;height:250px;background:#0f172a;color:#fff;text-decoration:none"><img src="${imgUrl}" width="300" height="250" alt="AdsOS Test" style="display:block;width:300px;height:250px"/></a>`;
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           ok: true,
@@ -307,9 +613,10 @@ function createOfflineFixtureServers() {
             campaignId: 'cmp_e2e',
             creativeId: isBroken ? 'cre_broken' : 'cre_e2e',
             billingModel: 'CPM',
-            format: '300x250',
-            width: 300,
-            height: 250,
+            presentation: isSticky ? 'sticky_bar' : 'inline',
+            format: isSticky ? 'sticky_bar' : '300x250',
+            width: isSticky ? 320 : 300,
+            height: isSticky ? 60 : 250,
             kind: isBroken ? 'image' : 'html',
             html,
             imageUrl: imgUrl,
@@ -318,14 +625,21 @@ function createOfflineFixtureServers() {
             resolvedLandingUrl: 'https://advertiser.example.test/landing',
             clickId: `clk_${rid}`,
             viewAnchorToken: `vas_seed_${rid}`,
-            compliance: {
-              matched_packs: ['EU_GDPR_DSA_AI'],
-              ad_label_required: true,
-              ad_label_text: 'Sponsored',
-              one_click_close_required: true,
-              why_this_ad_required: true,
-              why_this_ad_url: 'https://dsa.example.test/why',
-            },
+            compliance: isBaseline
+              ? {
+                  matched_packs: [],
+                  ad_label_required: false,
+                  one_click_close_required: false,
+                  why_this_ad_required: false,
+                }
+              : {
+                  matched_packs: ['EU_GDPR_DSA_AI'],
+                  ad_label_required: true,
+                  ad_label_text: 'Sponsored',
+                  one_click_close_required: true,
+                  why_this_ad_required: true,
+                  why_this_ad_url: 'https://dsa.example.test/why',
+                },
             trackers: {
               impression: `${adOrigin}/v1/imp?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigimp`,
               viewability: `${adOrigin}/v1/view?rid=${encodeURIComponent(rid)}&exp=1999999999&sig=sigview`,
@@ -437,6 +751,83 @@ function createOfflineFixtureServers() {
       return;
     }
 
+    if (u.pathname === '/responsive.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Responsive Multi-Viewport Test</title>
+        <style>
+          html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: clip; background: #f8fafc; color: #0f172a; }
+          main { max-width: 100%; padding: 12px; box-sizing: border-box; }
+          #slot-resp { width: 300px; max-width: 100%; height: 250px; position: relative; }
+          #slot-sticky { max-width: 100%; position: relative; }
+        </style>
+        <script src="${adOrigin}/sdk/adsos.js"></script>
+      </head><body>
+        <main>
+          <div id="slot-resp"></div>
+          <div id="slot-sticky"></div>
+        </main>
+      </body></html>`);
+      return;
+    }
+
+    if (u.pathname === '/dark.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Dark Mode Visual Test</title>
+        <style>
+          html, body { margin: 0; padding: 0; background: #ffffff; color: #0f172a; min-height: 100vh; }
+          @media (prefers-color-scheme: dark) {
+            html, body { background: #0b1120; color: #f8fafc; }
+          }
+          #slot-dark { width: 300px; height: 250px; margin: 40px 0 0 40px; position: relative; }
+        </style>
+        <script src="${adOrigin}/sdk/adsos.js"></script>
+        <script src="${adOrigin}/sdk/adsos-cmp.js"></script>
+      </head><body>
+        <div id="slot-dark"></div>
+      </body></html>`);
+      return;
+    }
+
+    if (u.pathname === '/rtl.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>RTL Layout Test</title>
+        <style>
+          html, body { margin: 0; padding: 0; max-width: 100%; overflow-x: clip; background: #ffffff; color: #0f172a; }
+          main { padding: 12px; box-sizing: border-box; }
+          #slot-rtl { width: 300px; max-width: 100%; height: 250px; position: relative; }
+        </style>
+        <script src="${adOrigin}/sdk/adsos.js"></script>
+        <script src="${adOrigin}/sdk/adsos-cmp.js"></script>
+      </head><body>
+        <main>
+          <div id="slot-rtl"></div>
+        </main>
+      </body></html>`);
+      return;
+    }
+
+    if (u.pathname === '/pixel-baseline.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html><html><head><meta charset="utf-8">
+        <title>Deterministic Pixel Baseline Test</title>
+        <style>
+          html, body { margin: 0; padding: 0; background: #0f172a; overflow: hidden; }
+          #slot-baseline { width: 300px; height: 250px; margin: 0; padding: 0; position: relative; line-height: 0; }
+          #slot-baseline iframe { display: block; border: 0; margin: 0; padding: 0; width: 300px; height: 250px; }
+        </style>
+        <script src="${adOrigin}/sdk/adsos.js"></script>
+      </head><body>
+        <div id="slot-baseline"></div>
+      </body></html>`);
+      return;
+    }
+
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(`<!DOCTYPE html><html><head><meta charset="utf-8">
       <title>AdsOS 4.1 Offline Browser E2E</title>
@@ -457,6 +848,207 @@ function createOfflineFixtureServers() {
   });
 
   return { adServer, pubServer, recorded };
+}
+
+async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) {
+  // 8. Multi-viewport responsive check: 1440x900, 768x1024, 375x812
+  const viewports = [
+    { name: 'desktop', width: 1440, height: 900 },
+    { name: 'tablet', width: 768, height: 1024 },
+    { name: 'mobile', width: 375, height: 812 },
+  ];
+  for (const vp of viewports) {
+    const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1 });
+    const p = await ctx.newPage();
+    const errs = [];
+    p.on('pageerror', (e) => errs.push(String(e)));
+    try {
+      await p.goto(`${pubOrigin}/responsive.html`, { waitUntil: 'networkidle' });
+      const res = await p.evaluate(async (ep) => {
+        const slotResp = document.getElementById('slot-resp');
+        const slotSticky = document.getElementById('slot-sticky');
+        await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_resp', slot: slotResp });
+        await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_sticky_resp', slot: slotSticky });
+        await new Promise((r) => setTimeout(r, 150));
+        const iframe = slotResp.querySelector('iframe');
+        const ir = iframe ? iframe.getBoundingClientRect() : null;
+        const closeBtn = slotResp.querySelector('[data-adsos-close="1"]') || document.querySelector('[data-adsos-close="1"]');
+        const cr = closeBtn ? closeBtn.getBoundingClientRect() : null;
+        const stickyFrame = slotSticky.querySelector('iframe');
+        const sr = stickyFrame ? stickyFrame.getBoundingClientRect() : null;
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          iframeRect: ir ? { left: ir.left, right: ir.right, width: ir.width, height: ir.height } : null,
+          stickyRect: sr ? { left: sr.left, right: sr.right, width: sr.width, height: sr.height } : null,
+          closeRect: cr ? { left: cr.left, right: cr.right, width: cr.width, height: cr.height } : null,
+        };
+      }, adOrigin);
+      assert.equal(errs.length, 0, `[${vp.name}] page errors: ${errs.join('; ')}`);
+      assert.ok(res.scrollWidth <= vp.width, `[${vp.name}] horizontal overflow: scrollWidth=${res.scrollWidth} > ${vp.width}`);
+      assert.ok(res.iframeRect && res.iframeRect.width >= 295 && res.iframeRect.height >= 245, `[${vp.name}] banner iframe collapsed: ${JSON.stringify(res.iframeRect)}`);
+      assert.ok(res.iframeRect.right <= vp.width + 1, `[${vp.name}] banner iframe clipped viewport right: ${JSON.stringify(res.iframeRect)}`);
+      assert.ok(res.stickyRect && res.stickyRect.height > 0 && res.stickyRect.height <= 120 && res.stickyRect.right <= vp.width + 1, `[${vp.name}] sticky bar out of bounds: ${JSON.stringify(res.stickyRect)}`);
+      assert.ok(res.closeRect && res.closeRect.width > 0 && res.closeRect.right <= vp.width + 1, `[${vp.name}] close button missing or clipped: ${JSON.stringify(res.closeRect)}`);
+    } finally {
+      await ctx.close();
+    }
+  }
+  console.log(`[PASS] [${args.browser}] Multi-viewport responsive checks (1440x900, 768x1024, 375x812)`);
+
+  // 9. Dark-mode (colorScheme: 'dark') check with pixel luminance verification
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark', deviceScaleFactor: 1 });
+    const p = await ctx.newPage();
+    const errs = [];
+    p.on('pageerror', (e) => errs.push(String(e)));
+    try {
+      await p.goto(`${pubOrigin}/dark.html`, { waitUntil: 'networkidle' });
+      const darkState = await p.evaluate(async (ep) => {
+        const slot = document.getElementById('slot-dark');
+        await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_dark', slot });
+        const iframe = slot.querySelector('iframe');
+        const ir = iframe ? iframe.getBoundingClientRect() : null;
+        return {
+          prefersDark: window.matchMedia('(prefers-color-scheme: dark)').matches,
+          bodyBg: getComputedStyle(document.body).backgroundColor,
+          iframeRect: ir ? { width: ir.width, height: ir.height } : null,
+        };
+      }, adOrigin);
+      assert.equal(errs.length, 0, `[dark-mode] page errors: ${errs.join('; ')}`);
+      assert.equal(darkState.prefersDark, true, 'prefers-color-scheme: dark must match');
+      assert.ok(darkState.iframeRect && darkState.iframeRect.width >= 295 && darkState.iframeRect.height >= 245, 'dark-mode SafeFrame must render');
+      const darkPng = await p.screenshot({ type: 'png' });
+      const decodedDark = decodePngToRgba(darkPng);
+      // Sample top-right dark canvas background (x: 900..1200, y: 20..120) -> must be dark (#0b1120 luminance ~16)
+      const bgLum = meanRegionLuminance(decodedDark.rgba, decodedDark.width, { x0: 900, y0: 20, x1: 1200, y1: 120 });
+      assert.ok(bgLum < 45, `dark-mode background luminance too bright: ${bgLum.toFixed(1)}`);
+
+      // Also verify CMP modal opens cleanly in dark mode
+      const cmpDarkOk = await p.evaluate((ep) => {
+        window.AdsosCMP.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_dark', region: 'GDPR', locale: 'en', autoOpen: false });
+        window.AdsosCMP.open({ locale: 'en' });
+        const card = document.getElementById('adsos4-cmp-card');
+        const r = card ? card.getBoundingClientRect() : null;
+        return Boolean(r && r.width > 200 && r.height > 100);
+      }, adOrigin);
+      assert.equal(cmpDarkOk, true, 'CMP dialog must render cleanly under dark mode');
+    } finally {
+      await ctx.close();
+    }
+    console.log(`[PASS] [${args.browser}] Dark-mode (prefers-color-scheme: dark) SafeFrame + CMP + luminance check`);
+  }
+
+  // 10. RTL (dir="rtl") check across desktop & mobile viewports
+  for (const vp of [{ name: 'rtl-desktop', width: 1280, height: 900 }, { name: 'rtl-mobile', width: 375, height: 812 }]) {
+    const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: 1 });
+    const p = await ctx.newPage();
+    const errs = [];
+    p.on('pageerror', (e) => errs.push(String(e)));
+    try {
+      await p.goto(`${pubOrigin}/rtl.html`, { waitUntil: 'networkidle' });
+      const rtlRes = await p.evaluate(async (ep) => {
+        const slot = document.getElementById('slot-rtl');
+        await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_rtl', slot });
+        await new Promise((r) => setTimeout(r, 120));
+        const iframe = slot.querySelector('iframe');
+        const ir = iframe ? iframe.getBoundingClientRect() : null;
+        const closeBtn = slot.querySelector('[data-adsos-close="1"]');
+        const cr = closeBtn ? closeBtn.getBoundingClientRect() : null;
+        return {
+          dir: getComputedStyle(document.documentElement).direction,
+          scrollWidth: document.documentElement.scrollWidth,
+          iframeRect: ir ? { left: ir.left, right: ir.right, width: ir.width, height: ir.height } : null,
+          closeRect: cr ? { left: cr.left, right: cr.right, width: cr.width, height: cr.height } : null,
+        };
+      }, adOrigin);
+      assert.equal(errs.length, 0, `[${vp.name}] page errors: ${errs.join('; ')}`);
+      assert.equal(rtlRes.dir, 'rtl', `[${vp.name}] computed direction must be rtl`);
+      assert.ok(rtlRes.scrollWidth <= vp.width, `[${vp.name}] RTL horizontal overflow: ${rtlRes.scrollWidth} > ${vp.width}`);
+      assert.ok(
+        rtlRes.iframeRect && rtlRes.iframeRect.left >= -1 && rtlRes.iframeRect.right <= vp.width + 1 && rtlRes.iframeRect.width >= 295,
+        `[${vp.name}] RTL SafeFrame out of bounds: ${JSON.stringify(rtlRes.iframeRect)}`,
+      );
+      assert.ok(
+        rtlRes.closeRect && rtlRes.closeRect.left >= -1 && rtlRes.closeRect.right <= vp.width + 1,
+        `[${vp.name}] RTL close button out of bounds: ${JSON.stringify(rtlRes.closeRect)}`,
+      );
+    } finally {
+      await ctx.close();
+    }
+  }
+  console.log(`[PASS] [${args.browser}] RTL (dir="rtl") layout & control bounds checks (desktop + mobile)`);
+
+  // 11. Deterministic PNG pixel-buffer baseline comparison (zero external network dependency)
+  {
+    const ctx = await browser.newContext({ viewport: { width: 640, height: 480 }, deviceScaleFactor: 1 });
+    const p = await ctx.newPage();
+    try {
+      const captureBaselineFrame = async () => {
+        await p.goto(`${pubOrigin}/pixel-baseline.html`, { waitUntil: 'networkidle' });
+        await p.evaluate(async (ep) => {
+          const slot = document.getElementById('slot-baseline');
+          await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_pixel_baseline', slot });
+          const iframe = slot.querySelector('iframe');
+          if (iframe) {
+            await new Promise((resolve) => {
+              const check = () => {
+                try {
+                  const img = iframe.contentDocument && iframe.contentDocument.querySelector('img');
+                  if (img && img.complete && img.naturalWidth === 300) return resolve();
+                } catch (_) {}
+                setTimeout(resolve, 250);
+              };
+              setTimeout(check, 200);
+            });
+          }
+        }, adOrigin);
+        await p.waitForTimeout(200);
+        return await p.locator('#slot-baseline iframe').screenshot({ type: 'png' });
+      };
+
+      const png1 = await captureBaselineFrame();
+      const png2 = await captureBaselineFrame();
+      const dec1 = decodePngToRgba(png1);
+      const dec2 = decodePngToRgba(png2);
+
+      assert.equal(dec1.width, 300, `baseline PNG width expected 300, got ${dec1.width}`);
+      assert.equal(dec1.height, 250, `baseline PNG height expected 250, got ${dec1.height}`);
+      assert.equal(dec2.width, 300);
+      assert.equal(dec2.height, 250);
+
+      // Verify all 5 geometric calibration regions match the analytical deterministic baseline RGBA buffer
+      const calibrationRegions = [
+        { name: 'top_left_slate', x0: 16, y0: 16, x1: 110, y1: 85 },
+        { name: 'top_right_blue', x0: 190, y0: 16, x1: 284, y1: 85 },
+        { name: 'bottom_left_green', x0: 16, y0: 165, x1: 110, y1: 234 },
+        { name: 'bottom_right_amber', x0: 190, y0: 165, x1: 284, y1: 234 },
+        { name: 'center_white', x0: 128, y0: 103, x1: 172, y1: 147 },
+      ];
+      for (const reg of calibrationRegions) {
+        const cmp = compareRgbaBuffers(dec1.rgba, BASELINE_300X250_RGBA, 300, 250, { region: reg, channelTolerance: 3 });
+        assert.ok(
+          cmp.matchRatio >= 0.99 && cmp.mae <= 2.0,
+          `PNG baseline mismatch in ${reg.name}: matchRatio=${cmp.matchRatio.toFixed(4)} mae=${cmp.mae.toFixed(2)}`,
+        );
+      }
+
+      // Verify reload-to-reload determinism across full 300x250 pixel buffer
+      const detCmp = compareRgbaBuffers(dec1.rgba, dec2.rgba, 300, 250, { channelTolerance: 1 });
+      assert.ok(
+        detCmp.matchRatio >= 0.999,
+        `Non-deterministic PNG render across reloads: matchRatio=${detCmp.matchRatio.toFixed(4)}`,
+      );
+
+      // Anti-Goodhart negative guard: blank white buffer MUST fail comparison against captured frame
+      const blankWhite = Buffer.alloc(300 * 250 * 4, 255);
+      const negCmp = compareRgbaBuffers(dec1.rgba, blankWhite, 300, 250, { channelTolerance: 3 });
+      assert.ok(negCmp.matchRatio < 0.25, `Blank-screen negative guard failed: matchRatio=${negCmp.matchRatio.toFixed(4)}`);
+    } finally {
+      await ctx.close();
+    }
+    console.log(`[PASS] [${args.browser}] Deterministic PNG pixel-buffer baseline comparison (300x250 5-zone + reload determinism + blank-screen guard)`);
+  }
 }
 
 async function runOfflineMode(args, pw) {
@@ -686,6 +1278,11 @@ async function runOfflineMode(args, pw) {
     console.log(`[PASS] [${args.browser}] adsos4-embed.js Shopify storefront embed`);
 
     assert.equal(pageErrors.length, 0, `Uncaught page errors: ${pageErrors.join('; ')}`);
+    await context.close();
+
+    // 8-11. Multi-viewport + Dark-Mode + RTL + Deterministic PNG Pixel-Buffer Baseline checks
+    await runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin);
+
     console.log(`ALL OFFLINE BROWSER E2E CHECKS PASSED [${args.browser}]`);
   } finally {
     await browser.close();
@@ -707,6 +1304,8 @@ async function runLiveClusterMode(args, pw) {
     brand_id: args.brandId || 'default',
     timestamp: new Date().toISOString(),
     checks: {},
+    unexpanded_macros_detected: [],
+    leaked_no_fill_reasons: [],
     ok: true,
   };
 
@@ -714,6 +1313,26 @@ async function runLiveClusterMode(args, pw) {
     summary.checks[name] = { ok: Boolean(ok), ...detail };
     if (!ok) summary.ok = false;
     console.log(`[${ok ? 'PASS' : 'FAIL'}] [live/${args.browser}] ${name}: ${JSON.stringify(detail)}`);
+  }
+
+  function auditNoFillHeaders(reasonsSeen) {
+    for (const r of reasonsSeen || []) {
+      if (r && !PUBLIC_NO_FILL_ALLOWLIST.has(r)) {
+        summary.leaked_no_fill_reasons.push(r);
+      }
+    }
+  }
+
+  function auditResponseMacros(pathname, res, parsedJson = null) {
+    const hits = scanResponseForUnexpandedMacros({
+      pathname,
+      status: res.status,
+      headers: res.rawHeaders || {},
+      rawText: res.rawText || '',
+      parsedJson,
+    });
+    if (hits.length) summary.unexpanded_macros_detected.push(...hits);
+    return hits;
   }
 
   // Distinct local cross-origin publisher host (http://localhost:<port>)
@@ -737,13 +1356,17 @@ async function runLiveClusterMode(args, pw) {
 
   try {
     // 1. OPTIONS CORS preflight
-    const optSelf = await fetch(`${origin}/v1/ad/request`, {
-      method: 'OPTIONS',
-      headers: { Origin: origin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'Content-Type', ...brandHeaders },
+    const optSelf = await nodeHttpRequest('OPTIONS', `${origin}/v1/ad/request`, {
+      Origin: origin,
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'Content-Type',
+      ...brandHeaders,
     });
-    const optLocal = await fetch(`${origin}/v1/ad/request`, {
-      method: 'OPTIONS',
-      headers: { Origin: pubOrigin, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'Content-Type', ...brandHeaders },
+    const optLocal = await nodeHttpRequest('OPTIONS', `${origin}/v1/ad/request`, {
+      Origin: pubOrigin,
+      'Access-Control-Request-Method': 'POST',
+      'Access-Control-Request-Headers': 'Content-Type',
+      ...brandHeaders,
     });
     record('cors_options_preflight', optSelf.status === 204 && [204, 403].includes(optLocal.status), {
       self_origin_status: optSelf.status,
@@ -753,8 +1376,6 @@ async function runLiveClusterMode(args, pw) {
     });
 
     // 2. Open real browser on clean context and run live overseas commercial sites FIRST
-    // (before synthetic headless wire probes so unsealed synthetic checks never trigger L1 IP cutoff
-    // on the real human-like publisher -> click -> landing -> S2S conversion journey!)
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const shotDir = args.screenshotsDir;
     if (shotDir) fs.mkdirSync(shotDir, { recursive: true });
@@ -794,7 +1415,7 @@ async function runLiveClusterMode(args, pw) {
       });
       let pubTel = await readPubTel();
       if (pubTel.gr_seal_ready) pubProbeLoaded = true;
-      // Cold regional budget grants reconcile when idle and trigger async lease on first request (no_fill_budget_warming);
+      // Cold regional budget grants reconcile when idle and trigger async lease on first request;
       // wait 2.5s and reload once so warmed leases fill all commercial slots.
       if (pubTel.filled_slots.length < 6) {
         await pubPage.waitForTimeout(2500);
@@ -808,7 +1429,6 @@ async function runLiveClusterMode(args, pw) {
         await pubPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_news_site.png`), fullPage: true }).catch(() => {});
       }
 
-      // Trigger interstitial overlay if button exists and capture screenshot
       const interBtn = pubPage.locator('#btn-trigger-interstitial');
       if (await interBtn.count()) {
         await interBtn.click().catch(() => {});
@@ -820,7 +1440,6 @@ async function runLiveClusterMode(args, pw) {
         if (await closeBtn.count()) await closeBtn.click({ force: true }).catch(() => {});
       }
 
-      // Click a live commercial ad (follow its tracked clickRedirectUrl) onto the real advertiser landing page & trigger S2S conversion
       let landingOk = false;
       let landingDetail = {};
       const clickUrl = await pubPage.evaluate(() => {
@@ -878,7 +1497,7 @@ async function runLiveClusterMode(args, pw) {
       });
     }
 
-    // 2b. Optional live overseas video / VAST / offerwall publisher site
+    // 2b. Optional live overseas video / VAST / offerwall publisher site (strict 200 VAST fill required!)
     if (args.liveVideoPublisherUrl) {
       const vidPage = await context.newPage();
       const vidErrors = [];
@@ -908,7 +1527,7 @@ async function runLiveClusterMode(args, pw) {
         await vidPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_video_site.png`), fullPage: true }).catch(() => {});
       }
       await vidPage.close();
-      record('live_overseas_video_portal', [200, 204].includes(Number(vtel.vastStatus)) && vidErrors.length === 0, {
+      record('live_overseas_video_portal', Number(vtel.vastStatus) === 200 && Number(vtel.vastXmlLen) > 0 && vidErrors.length === 0, {
         vast_status: vtel.vastStatus || 0,
         vast_xml_len: vtel.vastXmlLen || 0,
         quartiles: vtel.quartiles || [],
@@ -928,7 +1547,7 @@ async function runLiveClusterMode(args, pw) {
       }
       const btel = await blkPage.evaluate(() => window.__ADSOS_BLOCKED_TELEMETRY || {});
       await blkPage.close();
-      record('live_overseas_blocked_site_enforcement', Boolean(btel.ready), {
+      record('live_overseas_blocked_site_enforcement', Boolean(btel.ready) && !btel.results?.own_blocked_zone?.filled && !btel.results?.spoofed_news_zone?.filled, {
         host: btel.host || '',
         own_zone_filled: Boolean(btel.results?.own_blocked_zone?.filled),
         spoofed_zone_filled: Boolean(btel.results?.spoofed_news_zone?.filled),
@@ -944,8 +1563,8 @@ async function runLiveClusterMode(args, pw) {
 
     // 3. Live probe script load (if --live-probe-url provided)
     if (args.liveProbeUrl) {
-      const probeRes = await fetch(args.liveProbeUrl, { redirect: 'follow' });
-      const probeJsLen = (await probeRes.text()).length;
+      const probeRes = await nodeHttpRequest('GET', args.liveProbeUrl);
+      const probeJsLen = probeRes.rawText.length;
       const probeUrlObj = new URL(args.liveProbeUrl);
       const probeOrigin = probeUrlObj.origin;
       const probeGrt = probeUrlObj.searchParams.get('grt') || '';
@@ -993,54 +1612,7 @@ async function runLiveClusterMode(args, pw) {
       record('live_probe_script', true, { skipped: true, reason: 'no_live_probe_url_supplied' });
     }
 
-    // Helper using node:http/node:https directly so synthetic Runner requests never send
-    // Node 22 undici's automatic `Sec-Fetch-Mode: cors` header when probing non-browser flows,
-    // while still honoring NODE_EXTRA_CA_CERTS for strict TLS 1.3.
-    const nodePostJson = (targetUrl, reqHeaders, bodyObj) => new Promise((resolve, reject) => {
-      const u = new URL(targetUrl);
-      const rawBody = JSON.stringify(bodyObj);
-      const transport = u.protocol === 'https:' ? https : http;
-      const req = transport.request(
-        {
-          protocol: u.protocol,
-          hostname: u.hostname,
-          port: u.port || (u.protocol === 'https:' ? 443 : 80),
-          path: u.pathname + u.search,
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(rawBody),
-            'User-Agent': 'AdsOS-SDK-Runner/4.1',
-            ...reqHeaders,
-          },
-        },
-        (res) => {
-          const chunks = [];
-          res.on('data', (c) => chunks.push(c));
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8');
-            const normHdrs = new Map();
-            for (const [k, v] of Object.entries(res.headers || {})) {
-              normHdrs.set(k.toLowerCase(), Array.isArray(v) ? v.join(', ') : String(v || ''));
-            }
-            resolve({
-              status: res.statusCode || 0,
-              headers: { get: (k) => normHdrs.get(String(k).toLowerCase()) || null },
-              text: async () => text,
-              json: async () => JSON.parse(text),
-            });
-          });
-        },
-      );
-      req.on('error', reject);
-      req.write(rawBody);
-      req.end();
-    });
-
-    // 4. Live /v1/ad/request + SafeFrame render + IntersectionObserver viewability
-    // When --live-probe-url loaded real gr.js in Playwright, mint a genuine browser WASM seal
-    // so strict web_h5 sites (missing_sealed_evidence_policy=hard_deny_and_l1_cutoff) fill
-    // without needing any trusted-site allowlist bypass.
+    // 4. Live /v1/ad/request + SafeFrame render + IntersectionObserver viewability (strict 200 fill!)
     let probeSealInfo = null;
     if (args.liveProbeUrl) {
       probeSealInfo = await page.evaluate(async ({ siteId, zoneId }) => {
@@ -1083,8 +1655,8 @@ async function runLiveClusterMode(args, pw) {
           }
         : {}),
     };
-    const liveReqPayload = {
-      requestId: `live_${Date.now().toString(36)}`,
+    const buildLiveAdPayload = (suffix) => ({
+      requestId: `live_${suffix}_${Date.now().toString(36)}`,
       siteId: args.siteId,
       zoneId: args.zoneId,
       ...(args.brandId ? { brand_id: args.brandId } : {}),
@@ -1097,19 +1669,20 @@ async function runLiveClusterMode(args, pw) {
         : {}),
       device: { type: 'desktop', os: 'web', width: 300, height: 250 },
       consent: { region: 'NONE', withdrawn: false, denied: false },
-    };
-    let adRes = await nodePostJson(`${origin}/v1/ad/request`, adReqHeaders, liveReqPayload);
-    if (adRes.status === 204 && /budget_warming/i.test(adRes.headers.get('x-adsos-no-fill-reason') || '')) {
-      await new Promise((r) => setTimeout(r, 1500));
-      adRes = await nodePostJson(`${origin}/v1/ad/request`, adReqHeaders, {
-        ...liveReqPayload,
-        requestId: `live_warm_${Date.now().toString(36)}`,
-      });
-    }
+    });
+
+    const adWarm = await requestWithBudgetWarming(
+      (idx) => nodeHttpRequest('POST', `${origin}/v1/ad/request`, adReqHeaders, buildLiveAdPayload(`req${idx}`)),
+      200,
+    );
+    auditNoFillHeaders(adWarm.noFillReasonsSeen);
+    const adRes = adWarm.res;
     let adDecision = null;
+    let adMacroHits = [];
     if (adRes.status === 200) {
       const parsed = await adRes.json().catch(() => null);
       adDecision = parsed?.decision || null;
+      adMacroHits = auditResponseMacros('/v1/ad/request', adRes, parsed);
     }
     let safeframeRendered = false;
     let ioViewableFired = false;
@@ -1131,24 +1704,29 @@ async function runLiveClusterMode(args, pw) {
       safeframeRendered = renderRes.hasEl;
       ioViewableFired = renderRes.p1 && renderRes.p2;
     }
-    record('ad_request_safeframe_viewability', [200, 204].includes(adRes.status) && (!adDecision || (safeframeRendered && ioViewableFired)), {
-      http_status: adRes.status,
-      filled: Boolean(adDecision),
-      probe_sealed: Boolean(probeSealInfo && probeSealInfo.sealed),
-      safeframe_rendered: safeframeRendered,
-      intersection_observer_2phase: ioViewableFired,
-    });
+    record(
+      'ad_request_safeframe_viewability',
+      adRes.status === 200 && Boolean(adDecision) && safeframeRendered && ioViewableFired && adMacroHits.length === 0,
+      {
+        http_status: adRes.status,
+        warming_attempts: adWarm.attempts,
+        filled: Boolean(adDecision),
+        probe_sealed: Boolean(probeSealInfo && probeSealInfo.sealed),
+        safeframe_rendered: safeframeRendered,
+        intersection_observer_2phase: ioViewableFired,
+        unexpanded_macros: adMacroHits.length,
+      },
+    );
 
-    // 5. Live VAST <video> quartiles
+    // 5. Live VAST <video> quartiles (strict 200 VAST fill required!)
     const vastSiteId = discoveredVideoSiteId || (args.vastZoneId && args.vastZoneId.includes('video') && args.siteId.includes('news') ? args.siteId.replace('news', 'video') : args.siteId);
     const vastUrl = `${origin}/v1/vast?site=${encodeURIComponent(vastSiteId)}&zone=${encodeURIComponent(args.vastZoneId)}&placement=in_stream${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`;
-    let vastResp = await fetch(vastUrl, { headers: brandHeaders });
-    if (vastResp.status === 204 && /budget_warming/i.test(vastResp.headers.get('x-adsos-no-fill-reason') || '')) {
-      await new Promise((r) => setTimeout(r, 1500));
-      vastResp = await fetch(vastUrl, { headers: brandHeaders });
-    }
-    const vastText = vastResp.status === 200 ? await vastResp.text() : '';
-    let vastQuartilesOk = vastResp.status === 204;
+    const vastWarm = await requestWithBudgetWarming(() => nodeHttpRequest('GET', vastUrl, brandHeaders), 200);
+    auditNoFillHeaders(vastWarm.noFillReasonsSeen);
+    const vastResp = vastWarm.res;
+    const vastText = vastResp.status === 200 ? vastResp.rawText : '';
+    const vastMacroHits = vastResp.status === 200 ? auditResponseMacros('/v1/vast', vastResp, null) : [];
+    let vastQuartilesOk = false;
     if (vastResp.status === 200 && vastText.includes('<VAST')) {
       const vRes = await page.evaluate(async (xml) => {
         const parsed = window.AdsOSVast.parseVastXml(xml);
@@ -1171,82 +1749,111 @@ async function runLiveClusterMode(args, pw) {
         (q) => vRes.quartiles.includes(q) || vRes.om.includes(q),
       );
     }
-    record('vast_video_quartiles', [200, 204].includes(vastResp.status) && vastQuartilesOk, {
-      http_status: vastResp.status,
-      has_vast_xml: vastText.includes('<VAST'),
-      quartiles_ok: vastQuartilesOk,
-    });
-
-    // 6. Live Prebid /v1/prebid/bid
-    const pbRes = await fetch(`${origin}/v1/prebid/bid`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...brandHeaders },
-      body: JSON.stringify({
-        siteId: args.siteId,
-        ...(args.brandId ? { brand_id: args.brandId } : {}),
-        bids: [{ bidId: `pb_live_${Date.now()}`, zoneId: args.zoneId, sizes: [[300, 250]] }],
-      }),
-    });
-    record('prebid_bid', [200, 204].includes(pbRes.status), { http_status: pbRes.status });
-
-    // 7. Live Direct URL /v1/ad/url
-    const adUrlResp = await fetch(
-      `${origin}/v1/ad/url?site=${encodeURIComponent(args.siteId)}&zone=${encodeURIComponent(args.zoneId)}&format=json${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`,
-      { headers: brandHeaders },
+    record(
+      'vast_video_quartiles',
+      vastResp.status === 200 && vastText.includes('<VAST') && vastQuartilesOk && vastMacroHits.length === 0,
+      {
+        http_status: vastResp.status,
+        warming_attempts: vastWarm.attempts,
+        has_vast_xml: vastText.includes('<VAST'),
+        quartiles_ok: vastQuartilesOk,
+        unexpanded_macros: vastMacroHits.length,
+      },
     );
-    record('direct_ad_url', [200, 204].includes(adUrlResp.status), { http_status: adUrlResp.status });
 
-    // 8. Live SmartLink /v1/go/{zone} + /v1/smartlink?zone_id={zone}
-    const goResp = await fetch(`${origin}/v1/go/${encodeURIComponent(args.zoneId)}${args.brandId ? `?brand_id=${encodeURIComponent(args.brandId)}` : ''}`, {
-      redirect: 'manual',
-      headers: brandHeaders,
-    });
-    const slResp = await fetch(`${origin}/v1/smartlink?zone_id=${encodeURIComponent(args.zoneId)}${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`, {
-      redirect: 'manual',
-      headers: brandHeaders,
-    });
-    record('smartlink_and_go', [302, 204].includes(goResp.status) && [302, 204].includes(slResp.status), {
-      go_status: goResp.status,
-      go_has_location: Boolean(goResp.headers.get('location')),
-      smartlink_status: slResp.status,
-      smartlink_has_location: Boolean(slResp.headers.get('location')),
-    });
-
-    // 9. Live CTV SSAI manifest + optional .m3u8 stitch
-    const ssaiManifestResp = await fetch(
-      `${origin}/v1/ctv/ssai/manifest?site=${encodeURIComponent(vastSiteId)}&zone_id=${encodeURIComponent(args.vastZoneId)}${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`,
-      { headers: brandHeaders },
+    // 6. Live Prebid /v1/prebid/bid (strict 200 required!)
+    const pbWarm = await requestWithBudgetWarming(
+      (idx) =>
+        nodeHttpRequest('POST', `${origin}/v1/prebid/bid`, brandHeaders, {
+          siteId: args.siteId,
+          ...(args.brandId ? { brand_id: args.brandId } : {}),
+          bids: [{ bidId: `pb_live_${idx}_${Date.now()}`, zoneId: args.zoneId, sizes: [[300, 250]] }],
+        }),
+      200,
     );
+    auditNoFillHeaders(pbWarm.noFillReasonsSeen);
+    const pbRes = pbWarm.res;
+    const pbJson = pbRes.status === 200 ? await pbRes.json().catch(() => ({})) : {};
+    const pbMacros = pbRes.status === 200 ? auditResponseMacros('/v1/prebid/bid', pbRes, pbJson) : [];
+    const pbBidsCount = Array.isArray(pbJson.bids) ? pbJson.bids.length : 0;
+    record('prebid_bid', pbRes.status === 200 && pbBidsCount >= 1 && pbMacros.length === 0, {
+      http_status: pbRes.status,
+      warming_attempts: pbWarm.attempts,
+      bids_count: pbBidsCount,
+      unexpanded_macros: pbMacros.length,
+    });
+
+    // 7. Live Direct URL /v1/ad/url (strict 200 required!)
+    const adUrlTarget = `${origin}/v1/ad/url?site=${encodeURIComponent(args.siteId)}&zone=${encodeURIComponent(args.zoneId)}&format=json${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`;
+    const adUrlWarm = await requestWithBudgetWarming(() => nodeHttpRequest('GET', adUrlTarget, brandHeaders), 200);
+    auditNoFillHeaders(adUrlWarm.noFillReasonsSeen);
+    const adUrlResp = adUrlWarm.res;
+    const adUrlJson = adUrlResp.status === 200 ? await adUrlResp.json().catch(() => null) : null;
+    const adUrlMacros = adUrlResp.status === 200 ? auditResponseMacros('/v1/ad/url', adUrlResp, adUrlJson) : [];
+    record('direct_ad_url', adUrlResp.status === 200 && Boolean(adUrlJson && adUrlJson.ok) && adUrlMacros.length === 0, {
+      http_status: adUrlResp.status,
+      warming_attempts: adUrlWarm.attempts,
+      unexpanded_macros: adUrlMacros.length,
+    });
+
+    // 8. Live SmartLink /v1/go/{zone} + /v1/smartlink?zone_id={zone} (strict 302 with Location required!)
+    const goTarget = `${origin}/v1/go/${encodeURIComponent(args.zoneId)}${args.brandId ? `?brand_id=${encodeURIComponent(args.brandId)}` : ''}`;
+    const slTarget = `${origin}/v1/smartlink?zone_id=${encodeURIComponent(args.zoneId)}${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`;
+    const goWarm = await requestWithBudgetWarming(() => nodeHttpRequest('GET', goTarget, brandHeaders), 302);
+    auditNoFillHeaders(goWarm.noFillReasonsSeen);
+    const slWarm = await requestWithBudgetWarming(() => nodeHttpRequest('GET', slTarget, brandHeaders), 302);
+    auditNoFillHeaders(slWarm.noFillReasonsSeen);
+    const goResp = goWarm.res;
+    const slResp = slWarm.res;
+    const goLoc = goResp.headers.get('location') || '';
+    const slLoc = slResp.headers.get('location') || '';
+    const goMacros = auditResponseMacros(`/v1/go/${args.zoneId}`, goResp, null);
+    const slMacros = auditResponseMacros('/v1/smartlink', slResp, null);
+    record(
+      'smartlink_and_go',
+      goResp.status === 302 && Boolean(goLoc) && slResp.status === 302 && Boolean(slLoc) && goMacros.length === 0 && slMacros.length === 0,
+      {
+        go_status: goResp.status,
+        go_has_location: Boolean(goLoc),
+        smartlink_status: slResp.status,
+        smartlink_has_location: Boolean(slLoc),
+        unexpanded_macros: goMacros.length + slMacros.length,
+      },
+    );
+
+    // 9. Live CTV SSAI manifest + optional .m3u8 stitch (strict 200 required!)
+    const ssaiManifestUrl = `${origin}/v1/ctv/ssai/manifest?site=${encodeURIComponent(vastSiteId)}&zone_id=${encodeURIComponent(args.vastZoneId)}${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`;
+    const ssaiWarm = await requestWithBudgetWarming(() => nodeHttpRequest('GET', ssaiManifestUrl, brandHeaders), 200);
+    auditNoFillHeaders(ssaiWarm.noFillReasonsSeen);
+    const ssaiManifestResp = ssaiWarm.res;
     const ssaiManifestJson = ssaiManifestResp.status === 200 ? await ssaiManifestResp.json().catch(() => ({})) : {};
-    let ssaiOk = [200, 204].includes(ssaiManifestResp.status) && (ssaiManifestResp.status === 204 || Boolean(ssaiManifestJson.ok));
+    const ssaiMacros = ssaiManifestResp.status === 200 ? auditResponseMacros('/v1/ctv/ssai/manifest', ssaiManifestResp, ssaiManifestJson) : [];
+    let ssaiOk = ssaiManifestResp.status === 200 && Boolean(ssaiManifestJson.ok) && ssaiMacros.length === 0;
     const ssaiDetail = {
       manifest_status: ssaiManifestResp.status,
+      warming_attempts: ssaiWarm.attempts,
       manifest_pod_items: Array.isArray(ssaiManifestJson.items) ? ssaiManifestJson.items.length : 0,
+      unexpanded_macros: ssaiMacros.length,
     };
     if (args.ssaiContentUrl) {
-      const ssaiResp = await fetch(
-        `${origin}/v1/ctv/ssai/stitch.m3u8?site=${encodeURIComponent(vastSiteId)}&zone_id=${encodeURIComponent(args.vastZoneId)}&content_url=${encodeURIComponent(args.ssaiContentUrl)}${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`,
-        { headers: brandHeaders },
-      );
-      const ssaiBody = ssaiResp.status === 200 ? await ssaiResp.text() : '';
+      const stitchUrl = `${origin}/v1/ctv/ssai/stitch.m3u8?site=${encodeURIComponent(vastSiteId)}&zone_id=${encodeURIComponent(args.vastZoneId)}&content_url=${encodeURIComponent(args.ssaiContentUrl)}${args.brandId ? `&brand_id=${encodeURIComponent(args.brandId)}` : ''}`;
+      const stitchWarm = await requestWithBudgetWarming(() => nodeHttpRequest('GET', stitchUrl, brandHeaders), 200);
+      auditNoFillHeaders(stitchWarm.noFillReasonsSeen);
+      const ssaiResp = stitchWarm.res;
+      const ssaiBody = ssaiResp.status === 200 ? ssaiResp.rawText : '';
       ssaiDetail.stitch_status = ssaiResp.status;
       ssaiDetail.has_extm3u = ssaiBody.includes('#EXTM3U');
-      ssaiOk = ssaiOk && [200, 204].includes(ssaiResp.status) && (ssaiResp.status === 204 || ssaiDetail.has_extm3u);
+      ssaiOk = ssaiOk && ssaiResp.status === 200 && ssaiDetail.has_extm3u;
     }
     record('ctv_ssai_m3u8', ssaiOk, ssaiDetail);
 
     // 10. Live CMP receipt + Visitor DSAR modal
-    const cmpPost = await fetch(`${origin}/v1/public/cmp/receipt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...brandHeaders },
-      body: JSON.stringify({
-        site_id: args.siteId,
-        zone_id: args.zoneId,
-        ...(args.brandId ? { brand_id: args.brandId } : {}),
-        consent_mode: 'contextual_only',
-        region: 'GDPR',
-        gdpr_applies: true,
-      }),
+    const cmpPost = await nodeHttpRequest('POST', `${origin}/v1/public/cmp/receipt`, brandHeaders, {
+      site_id: args.siteId,
+      zone_id: args.zoneId,
+      ...(args.brandId ? { brand_id: args.brandId } : {}),
+      consent_mode: 'contextual_only',
+      region: 'GDPR',
     });
     const cmpJson = cmpPost.status === 200 ? await cmpPost.json().catch(() => ({})) : {};
     const modalCheck = await page.evaluate((rcptId) => {
@@ -1265,27 +1872,43 @@ async function runLiveClusterMode(args, pw) {
       dsar_buttons: modalCheck.buttonCount,
     });
 
-    // 11. Live Mobile & Mini-Program wire round-trips (Android, iOS, WeChat)
+    // 11. Live Mobile & Mini-Program wire round-trips (Android, iOS, WeChat — strict 200 required!)
     const wireResults = {};
     for (const osName of ['android', 'ios', 'wechat_miniprogram']) {
-      const wr = await fetch(`${origin}/v1/ad/request`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...brandHeaders },
-        body: JSON.stringify({
-          requestId: `wire_${osName}_${Date.now().toString(36)}`,
-          siteId: args.siteId,
-          zoneId: args.zoneId,
-          ...(args.brandId ? { brand_id: args.brandId } : {}),
-          device: { type: 'mobile', os: osName, width: 320, height: 50 },
-          consent: { region: 'NONE', withdrawn: false, denied: false },
-        }),
-      });
-      wireResults[osName] = wr.status;
+      const wrWarm = await requestWithBudgetWarming(
+        (idx) =>
+          nodeHttpRequest('POST', `${origin}/v1/ad/request`, brandHeaders, {
+            requestId: `wire_${osName}_${idx}_${Date.now().toString(36)}`,
+            siteId: args.siteId,
+            zoneId: args.zoneId,
+            ...(args.brandId ? { brand_id: args.brandId } : {}),
+            device: { type: 'mobile', os: osName, width: 320, height: 50 },
+            consent: { region: 'NONE', withdrawn: false, denied: false },
+          }),
+        200,
+      );
+      auditNoFillHeaders(wrWarm.noFillReasonsSeen);
+      wireResults[osName] = wrWarm.res.status;
+      if (wrWarm.res.status === 200) {
+        const parsed = await wrWarm.res.json().catch(() => null);
+        auditResponseMacros('/v1/ad/request', wrWarm.res, parsed);
+      }
     }
-    const wireOk = Object.values(wireResults).every((st) => st === 200 || st === 204);
+    const wireOk = Object.values(wireResults).every((st) => st === 200);
     record('mobile_miniprogram_wire', wireOk, { statuses: wireResults });
 
-    record('browser_zero_page_errors', pageErrors.length === 0, { count: pageErrors.length });
+    record('wire_zero_unexpanded_macros', summary.unexpanded_macros_detected.length === 0, {
+      count: summary.unexpanded_macros_detected.length,
+      samples: summary.unexpanded_macros_detected.slice(0, 5),
+    });
+    record('wire_log01_no_fill_allowlist', summary.leaked_no_fill_reasons.length === 0, {
+      leaked_count: summary.leaked_no_fill_reasons.length,
+      leaked: summary.leaked_no_fill_reasons.slice(0, 5),
+    });
+    record('browser_zero_page_errors', pageErrors.length === 0, {
+      count: pageErrors.length,
+      samples: pageErrors.slice(0, 5),
+    });
   } finally {
     await browser.close();
     await closeServer(pubServer);

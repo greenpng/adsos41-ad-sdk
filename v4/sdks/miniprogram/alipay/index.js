@@ -186,8 +186,8 @@ function normalizeConsent(raw) {
   };
   if (Array.isArray(c.purposeConsents)) out.purposeConsents = c.purposeConsents.slice();
   if (c.consentModeV2) out.consentModeV2 = c.consentModeV2;
-  if (c.piplConsent !== undefined) out.piplConsent = Boolean(c.piplConsent);
-  if (c.piplCrossBorderConsent !== undefined) out.piplCrossBorderConsent = Boolean(c.piplCrossBorderConsent);
+  if (c.piplConsent !== undefined) out.piplConsent = (out.denied || out.withdrawn) ? false : Boolean(c.piplConsent);
+  if (c.piplCrossBorderConsent !== undefined) out.piplCrossBorderConsent = (out.denied || out.withdrawn) ? false : Boolean(c.piplCrossBorderConsent);
   if (c.coppaChildDirected !== undefined) out.coppaChildDirected = Boolean(c.coppaChildDirected);
   if (typeof c.visitorAge === 'number' && c.visitorAge > 0) out.visitorAge = Math.floor(c.visitorAge);
   return out;
@@ -406,7 +406,7 @@ async function submitCmpReceipt(cfg, input) {
     zone_id: inp.zoneId || '',
     user_key: inp.userKey || '',
     cmp_vendor: inp.cmpVendor || 'alipay_mp',
-    consent_mode: inp.consentMode || 'pipl',
+    consent_mode: inp.consentMode || 'contextual_only',
     region: inp.region || 'PIPL',
     gdpr_applies: Boolean(inp.gdprApplies),
     tcf_string: inp.tcfString || '',
