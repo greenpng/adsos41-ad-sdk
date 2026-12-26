@@ -269,10 +269,48 @@
     return null;
   }
 
+  function srgbChannelLinear(v) {
+    var c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  }
+
+  function parseCssColorRelativeLuminance(raw) {
+    var s = String(raw || '').trim().toLowerCase();
+    if (!s || s === 'transparent' || s === 'inherit' || s === 'initial') return null;
+    var hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    var r, g, b;
+    if (hex) {
+      var h = hex[1];
+      if (h.length === 3) {
+        r = parseInt(h[0] + h[0], 16);
+        g = parseInt(h[1] + h[1], 16);
+        b = parseInt(h[2] + h[2], 16);
+      } else {
+        r = parseInt(h.slice(0, 2), 16);
+        g = parseInt(h.slice(2, 4), 16);
+        b = parseInt(h.slice(4, 6), 16);
+      }
+      return 0.2126 * srgbChannelLinear(r) + 0.7152 * srgbChannelLinear(g) + 0.0722 * srgbChannelLinear(b);
+    }
+    var rgb = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/);
+    if (rgb) {
+      var alpha = rgb[4] !== undefined ? parseFloat(rgb[4]) : 1;
+      if (alpha < 0.15) return null;
+      r = parseFloat(rgb[1]);
+      g = parseFloat(rgb[2]);
+      b = parseFloat(rgb[3]);
+      return 0.2126 * srgbChannelLinear(r) + 0.7152 * srgbChannelLinear(g) + 0.0722 * srgbChannelLinear(b);
+    }
+    return null;
+  }
+
   function computeContrastTextColor(bgColor, fallback) {
-    var lum = parseCssColorLuminance(bgColor);
+    var lum = parseCssColorRelativeLuminance(bgColor);
     if (lum === null) return fallback || '#ffffff';
-    return lum >= 0.52 ? '#0f172a' : '#ffffff';
+    // Exact WCAG 2.1 contrast ratio comparison: #0f172a (L=0.00881) vs #ffffff (L=1.0).
+    var cWhite = 1.05 / (lum + 0.05);
+    var cDark = (lum + 0.05) / (0.00881 + 0.05);
+    return cDark >= cWhite ? '#0f172a' : '#ffffff';
   }
 
   function sanitizePromoCode(raw) {
@@ -505,8 +543,8 @@
     var dark = Boolean(to.darkMode);
     var tokens = to.tokens || {};
     var accent = tokens.accent_color || tokens.cta_bg || (dark ? '#38bdf8' : '#2563eb');
-    var bg = dark ? 'rgba(56,189,248,0.14)' : 'rgba(37,99,235,0.08)';
-    var fg = dark ? '#e0f2fe' : '#0f172a';
+    var bg = dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.06)';
+    var fg = dark ? '#f8fafc' : (tokens.text_color || '#0f172a');
     return (
       '<button type="button" data-adsos-promo-code="' + escapeAttr(code) + '" ' +
       'title="Click to copy promo code" ' +
@@ -780,7 +818,7 @@
     var ctaBg = tokens.cta_bg || tokens.accent_color || (dark ? '#38bdf8' : '#2563eb');
     var ctaTxt = tokens.cta_text || computeContrastTextColor(ctaBg, dark ? '#0f172a' : '#ffffff');
     var radius = tokens.border_radius || '12px';
-    var pad = tokens.padding || '14px';
+    var pad = tokens.padding || '32px 14px 14px';
     var font = tokens.font_family || 'system-ui,-apple-system,sans-serif';
 
     // Multi-item recommendation grid (Taboola / Outbrain 2-3 column grid)
@@ -818,21 +856,32 @@
     var iconHtml = iconSrc
       ? '<img data-adsos-native-icon="1" src="' + escapeAttr(iconSrc) + '" alt="" width="20" height="20" style="width:20px;height:20px;border-radius:999px;object-fit:cover;display:block;flex:0 0 20px"/>'
       : '<span style="width:18px;height:18px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;flex:0 0 18px">' + escapeAttr((d.sponsor || d.title || 'A').charAt(0).toUpperCase()) + '</span>';
+    var slotWidth = (typeof to.containerWidth === 'number' && to.containerWidth > 0) ? to.containerWidth : (d.width || 0);
+    var useRowLayout = slotWidth >= 480;
+    var mediaCss = useRowLayout
+      ? ('flex:0 0 42%;width:42%;max-width:300px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:' + (dark ? '#1e293b' : '#f1f5f9'))
+      : ('width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:' + (dark ? '#1e293b' : '#f1f5f9') + ';flex:0 0 auto');
     var natMediaHtml = natImg
-      ? '<div class="adsos-nat-media"><img src="' + escapeAttr(natImg) + '"' + natSrcset + ' alt="' + escapeAttr(d.title || '') + '" style="width:100%;height:100%;object-fit:cover;display:block;border:0"/></div>'
+      ? '<div class="adsos-nat-media" style="' + mediaCss + '"><img src="' + escapeAttr(natImg) + '"' + natSrcset + ' alt="' + escapeAttr(d.title || '') + '" style="width:100%;height:100%;object-fit:cover;display:block;border:0"/></div>'
       : '';
-    var nativeStyle =
-      '<style>' +
-      '.adsos-nat-card{display:flex;flex-direction:column;gap:12px;border:1px solid ' + escapeAttr(borderCol) + ';border-radius:' + escapeAttr(radius) + ';padding:' + escapeAttr(pad) + ';background:' + escapeAttr(bgCol) + ';color:' + escapeAttr(textCol) + ';font-family:' + escapeAttr(font) + ';box-sizing:border-box;box-shadow:0 2px 12px rgba(15,23,42,0.06)}' +
-      '.adsos-nat-media{width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:' + (dark ? '#1e293b' : '#f1f5f9') + ';flex:0 0 auto}' +
-      '.adsos-nat-copy{display:flex;flex-direction:column;justify-content:center;gap:6px;min-width:0;flex:1 1 auto}' +
-      '@media (min-width:480px){.adsos-nat-card{flex-direction:row;align-items:center;gap:16px}.adsos-nat-media{width:42%;max-width:300px}}' +
-      '</style>';
+    // Keep all theme & layout CSS inline on the card elements so live inline (!useSandbox) DOMParser
+    // rendering preserves 100% of theme tokens and never leaks/collides across multiple slots on one page.
+    var cardLayoutCss = useRowLayout
+      ? 'display:flex;flex-direction:row;align-items:center;gap:16px;'
+      : 'display:flex;flex-direction:column;gap:12px;';
+    var cardInlineCss =
+      cardLayoutCss +
+      'width:100%;max-width:100%;border:1px solid ' + escapeAttr(borderCol) +
+      ';border-radius:' + escapeAttr(radius) +
+      ';padding:' + escapeAttr(pad) +
+      ';background:' + escapeAttr(bgCol) +
+      ';color:' + escapeAttr(textCol) +
+      ';font-family:' + escapeAttr(font) +
+      ';box-sizing:border-box;box-shadow:0 2px 12px rgba(15,23,42,0.06);overflow:hidden';
     var nativeInner =
-      nativeStyle +
-      '<div data-adsos-native="1" data-adsos-theme="' + escapeAttr(themeAttr) + '" class="adsos-nat-card">' +
+      '<div data-adsos-native="1" data-adsos-theme="' + escapeAttr(themeAttr) + '" class="adsos-nat-card" style="' + cardInlineCss + '">' +
       natMediaHtml +
-      '<div class="adsos-nat-copy">' +
+      '<div class="adsos-nat-copy" style="display:flex;flex-direction:column;justify-content:center;gap:6px;min-width:0;flex:1 1 auto">' +
       '<div data-adsos-native-sponsor="1" style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:' + escapeAttr(mutedCol) + ';letter-spacing:0.01em">' + iconHtml + '<span>Sponsored' + (sponsorText ? ' · ' + sponsorText : '') + '</span></div>' +
       '<div style="font-size:16px;font-weight:700;color:' + escapeAttr(textCol) + ';line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">' + escapeAttr(d.title || '') + '</div>' +
       (d.body ? '<div style="font-size:13px;color:' + escapeAttr(mutedCol) + ';line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">' + escapeAttr(d.body) + '</div>' : '') +
@@ -853,10 +902,12 @@
     var w = decision && decision.width > 0 ? decision.width : defaultW;
     var h = decision && decision.height > 0 ? decision.height : defaultH;
     var aspect = w > 0 && h > 0 ? w + '/' + h : tpl.defaultAspect;
+    var hasRawHtml = Boolean(innerHtml) || (Boolean(decision && decision.html) && !(decision && decision.structuredTemplate === true));
     var body = String(innerHtml || (decision && decision.html) || '');
     var isNativeKey = (key === 'native_widget' || key === 'native_feed' || key === 'native_content');
     var isDpaKey = (key === 'dpa' || key === 'carousel');
-    if ((isNativeKey || isDpaKey) && !body && decision) {
+    var hasNativeFields = Boolean(decision && (decision.title || decision.body || decision.sponsor || decision.promoCode || decision.promo_code || (Array.isArray(decision.items) && decision.items.length > 0)));
+    if ((isNativeKey || isDpaKey) && !hasRawHtml && decision) {
       var nativeClick = decision.clickRedirectUrl || decision.click_redirect_url || (decision.trackers && decision.trackers.click) || '';
       var navHref = sanitizeSafeHref(nativeClick);
       if (navHref && navHref.indexOf('redirect=1') === -1) {
@@ -864,29 +915,30 @@
       }
       if (Array.isArray(decision.products) && decision.products.length > 0) {
         body = buildDpaCarouselHtml(decision, nativeClick, themeOpts);
-      } else if (isNativeKey) {
+      } else if (isNativeKey && (hasNativeFields || !body)) {
         body = buildNativeEditorialHtml(decision, navHref, themeOpts);
       }
-    } else if (key === 'in_page_push' && !body && decision && (decision.title || decision.body) && String(decision.kind || '').toLowerCase() !== 'image') {
+    } else if (key === 'in_page_push' && !hasRawHtml && decision && (decision.title || decision.body) && (String(decision.kind || '').toLowerCase() !== 'image' || Boolean(decision.body))) {
       var pushClick = decision.clickRedirectUrl || decision.click_redirect_url || (decision.trackers && decision.trackers.click) || '';
       var pushHref = sanitizeSafeHref(pushClick);
       if (pushHref && pushHref.indexOf('redirect=1') === -1) {
         pushHref += (pushHref.indexOf('?') === -1 ? '?redirect=1' : '&redirect=1');
       }
       var pushTokens = (themeOpts && themeOpts.tokens) || {};
-      var pushCtaBg = pushTokens.cta_bg || '#38bdf8';
-      var pushCtaTxt = pushTokens.cta_text || '#0f172a';
+      var pushCtaBg = pushTokens.cta_bg || pushTokens.accent_color || '#38bdf8';
+      var pushCtaTxt = pushTokens.cta_text || computeContrastTextColor(pushCtaBg, '#0f172a');
       var pushIcon = sanitizeSafeHref(decision.iconUrl || decision.icon_url || decision.imageUrl || '');
       var pushIconHtml = pushIcon
-        ? '<img src="' + escapeAttr(pushIcon) + '" alt="" width="48" height="48" style="flex:0 0 48px;width:48px;height:48px;object-fit:cover;border-radius:12px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.25)"/>'
+        ? '<img src="' + escapeAttr(pushIcon) + '" alt="" width="44" height="44" style="flex:0 0 44px;width:44px;height:44px;object-fit:cover;border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.25)"/>'
         : '';
       var pushCtaLabel = escapeAttr(decision.cta || 'Open');
       var pushCtaHtml = pushHref
-        ? '<a data-adsos-push-cta="1" href="' + escapeAttr(pushHref) + '" target="_blank" rel="noopener noreferrer" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;padding:7px 12px;border-radius:999px;background:' + escapeAttr(pushCtaBg) + ';color:' + escapeAttr(pushCtaTxt) + ';font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap">' + pushCtaLabel + '</a>'
-        : '<span data-adsos-push-cta="1" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;padding:7px 12px;border-radius:999px;background:' + escapeAttr(pushCtaBg) + ';color:' + escapeAttr(pushCtaTxt) + ';font-size:12px;font-weight:700;white-space:nowrap">' + pushCtaLabel + '</span>';
-      // Padding-top clears the sleek top-right corner Ad + ✕ pill so icon, title, body, and CTA NEVER overlap chrome!
+        ? '<a data-adsos-push-cta="1" href="' + escapeAttr(pushHref) + '" target="_blank" rel="noopener noreferrer" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;padding:6px 12px;border-radius:999px;background:' + escapeAttr(pushCtaBg) + ';color:' + escapeAttr(pushCtaTxt) + ';font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap">' + pushCtaLabel + '</a>'
+        : '<span data-adsos-push-cta="1" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;padding:6px 12px;border-radius:999px;background:' + escapeAttr(pushCtaBg) + ';color:' + escapeAttr(pushCtaTxt) + ';font-size:12px;font-weight:700;white-space:nowrap">' + pushCtaLabel + '</span>';
+      // Padding-top (34px) clears even a 28px-tall top-right compliance pill (Ad · Do Not Sell · ⓘ · ✕)
+      // while 44x44 icon + copy + CTA fit cleanly inside 100px toast height with 0px overlap or clipping.
       body =
-        '<div data-adsos-push-card="1" style="display:flex;align-items:center;gap:12px;width:100%;height:100%;padding:26px 12px 10px;box-sizing:border-box;background:linear-gradient(135deg,rgba(15,23,42,0.96),rgba(30,41,59,0.92));color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;overflow:hidden">' +
+        '<div data-adsos-push-card="1" style="display:flex;align-items:center;gap:10px;width:100%;height:100%;padding:34px 12px 10px;box-sizing:border-box;background:linear-gradient(135deg,rgba(15,23,42,0.96),rgba(30,41,59,0.92));color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;overflow:hidden">' +
         pushIconHtml +
         '<div data-adsos-push-copy="1" style="flex:1 1 auto;min-width:0;overflow:hidden">' +
         '<div data-adsos-push-title="1" style="font-size:13px;font-weight:700;line-height:1.25;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeAttr(decision.title || '') + '</div>' +
@@ -3112,7 +3164,8 @@
       right.appendChild(reportBtn);
     }
     if (showClose) {
-      var closeMinPx = (opts.enforce44Close || isOverlayBar || Boolean(decision.style)) ? 44 : 24;
+      var hasCustomStyle44 = Boolean(decision.style && String(decision.style.style_id || decision.style.styleId || '') !== 'zone-controls');
+      var closeMinPx = (opts.enforce44Close || isOverlayBar || hasCustomStyle44) ? 44 : 24;
       var closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.textContent = closeDelaySec > 0 ? (closeDelaySec + 's') : '✕';
@@ -3267,16 +3320,30 @@
     }
     var zc = normalizeZoneControls(d.zoneControls || d.zone_controls || opts.zoneControls);
     var themeCtx = detectHostThemeContext(container, styleInfo.active ? styleInfo.tokens : null, zc);
+    var measuredWidth = 0;
+    try {
+      if (container && typeof container.clientWidth === 'number' && container.clientWidth > 0) {
+        measuredWidth = container.clientWidth;
+      } else if (container && typeof container.offsetWidth === 'number' && container.offsetWidth > 0) {
+        measuredWidth = container.offsetWidth;
+      } else if (container && typeof container.getBoundingClientRect === 'function') {
+        var cRect = container.getBoundingClientRect();
+        if (cRect && cRect.width > 0) measuredWidth = Math.round(cRect.width);
+      }
+    } catch (_) {}
     var themeOpts = {
       theme: themeCtx.theme,
       themeMode: themeCtx.themeMode,
       darkMode: themeCtx.darkMode,
       tokens: themeCtx.tokens,
       zoneControls: zc,
+      containerWidth: measuredWidth,
     };
     var effectivePres = d.presentation || '';
     if (!effectivePres && Array.isArray(d.products) && d.products.length > 0) {
       effectivePres = 'dpa';
+    } else if (!effectivePres && String(d.kind || '').toLowerCase() === 'native_assets') {
+      effectivePres = 'native_widget';
     }
     var fmtTpl = buildFormatTemplate(effectivePres, d, '', themeOpts);
     var rawKindPre = String(d.kind || '').toLowerCase();
@@ -3598,10 +3665,10 @@
       effectiveHtml = buildStyleL2Html(d, Object.assign({}, styleInfo, { tokens: themeOpts.tokens }), width, height, safeClickHref);
     } else if (isDpaDecision) {
       effectiveHtml = buildDpaCarouselHtml(d, safeClickHref, themeOpts);
+    } else if (isRichFmtTpl && !hasRawHtmlPayload) {
+      effectiveHtml = fmtTpl.innerHtml;
     } else if (d.structuredTemplate === true && d.html) {
       effectiveHtml = d.html;
-    } else if (isRichFmtTpl && !d.html) {
-      effectiveHtml = fmtTpl.innerHtml;
     } else if (!d.html && hasStructuredFields) {
       if (d.videoUrl && (rawKind === 'video' || !d.imageUrl)) {
         var videoSrc = sanitizeSafeHref(d.videoUrl);
@@ -4324,13 +4391,69 @@
 
   function wireRichMediaControls(rootNode, decision, endpoint) {
     if (!rootNode || typeof rootNode.querySelector !== 'function') return;
+    var proof = decision && decision.trackers && decision.trackers.impression
+      ? parseProofFromUrl(decision.trackers.impression)
+      : { rid: decision && decision.requestId ? decision.requestId : '', exp: '', sig: '' };
+    // Wire inline DPA carousel prev/next/dot controls on live (!useSandbox) structured responses.
+    if (typeof rootNode.querySelectorAll === 'function') {
+      var dpaCarousels = rootNode.querySelectorAll('[data-adsos-dpa-carousel="1"]');
+      for (var di = 0; di < dpaCarousels.length; di++) {
+        (function (cRoot) {
+          var tr = cRoot.querySelector('[data-adsos-dpa-track="1"]');
+          if (!tr) return;
+          var dots = cRoot.querySelectorAll('[data-adsos-dpa-dot]');
+          function syncDots(idx) {
+            for (var k = 0; k < dots.length; k++) {
+              if (dots[k].style) {
+                dots[k].style.width = k === idx ? '16px' : '6px';
+                dots[k].style.opacity = k === idx ? '1' : '0.45';
+              }
+            }
+          }
+          var prev = cRoot.querySelector('[data-adsos-dpa-prev="1"]');
+          var next = cRoot.querySelector('[data-adsos-dpa-next="1"]');
+          if (prev && typeof prev.addEventListener === 'function') {
+            prev.addEventListener('click', function (ev) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (typeof tr.scrollBy === 'function') tr.scrollBy({ left: -222, behavior: 'smooth' });
+              emitInteractionBeacon(endpoint, '', proof, 'dpa_carousel_prev');
+            });
+          }
+          if (next && typeof next.addEventListener === 'function') {
+            next.addEventListener('click', function (ev) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              if (typeof tr.scrollBy === 'function') tr.scrollBy({ left: 222, behavior: 'smooth' });
+              emitInteractionBeacon(endpoint, '', proof, 'dpa_carousel_next');
+            });
+          }
+          for (var dk = 0; dk < dots.length; dk++) {
+            (function (idx) {
+              if (typeof dots[idx].addEventListener === 'function') {
+                dots[idx].addEventListener('click', function (ev) {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  if (typeof tr.scrollTo === 'function') tr.scrollTo({ left: idx * 222, behavior: 'smooth' });
+                  syncDots(idx);
+                });
+              }
+            })(dk);
+          }
+          if (typeof tr.addEventListener === 'function') {
+            tr.addEventListener('scroll', function () {
+              if (!dots.length) return;
+              var idx = Math.max(0, Math.min(dots.length - 1, Math.round((tr.scrollLeft || 0) / 222)));
+              syncDots(idx);
+            }, { passive: true });
+          }
+        })(dpaCarousels[di]);
+      }
+    }
     var tplEl = rootNode.querySelector('[data-adsos-template]');
     if (!tplEl) return;
     var tpl = tplEl.getAttribute('data-adsos-template');
     var beaconUrl = tplEl.getAttribute('data-adsos-beacon') || '';
-    var proof = decision && decision.trackers && decision.trackers.impression
-      ? parseProofFromUrl(decision.trackers.impression)
-      : { rid: decision && decision.requestId ? decision.requestId : '', exp: '', sig: '' };
 
     if (tpl === 'expandable') {
       var btn = tplEl.querySelector('.adsos-rm-expand-btn');
