@@ -1641,6 +1641,16 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
       return;
     }
 
+    if (u.pathname === '/universal-head.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Universal Head Loader Test (Ghost/Discuz Pattern)</title>
+        <script async src="${adOrigin}/sdk/adsos4-universal.js" data-site="site_e2e" data-zone="zone_univ_head" data-cmp="auto" data-locale="en"></script>
+      </head><body style="margin:0;padding:16px">
+        <div id="univ-head-slot" data-adsos-zone="zone_univ_head" style="width:300px;height:250px;"></div>
+      </body></html>`);
+      return;
+    }
+
     if (u.pathname === '/embed.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Shopify Embed Test</title></head><body>
@@ -2743,12 +2753,38 @@ async function runOfflineMode(args, pw) {
     console.log(`[PASS] [${args.browser}] adsos-rt.js retargeting + adsos-verify-wrapper.js OMID/IAS beacons`);
 
     // 6. Verify adsos4-universal.js auto-bootstraps adsos.js + adsos-cmp.js across distinct origin
+    //    (both inline <body> sibling mount AND Ghost/Discuz <head> loader -> visible <body> slot, never injecting into <head>)
     const univPage = await context.newPage();
     await univPage.goto(`${pubOrigin}/universal.html`, { waitUntil: 'networkidle' });
     await univPage.waitForTimeout(500);
     assert.ok(recorded.adRequests.some((r) => r.zoneId === 'zone_univ'), 'adsos4-universal.js must auto-request zone_univ');
+    const univBodyVisual = await inspectRenderedFormat(univPage, {
+      containerSelector: '#univ-slot',
+      formatName: 'adsos4-universal-body',
+      expectImage: true,
+      checkComplianceBar: true,
+      minWidth: 280,
+      minHeight: 230,
+      minStddev: 5,
+    });
+    assert.equal(univBodyVisual.ok, true, `adsos4-universal.js body slot failed visual audit: ${univBodyVisual.failures.join(' | ')}`);
+    await univPage.goto(`${pubOrigin}/universal-head.html`, { waitUntil: 'networkidle' });
+    await univPage.waitForTimeout(500);
+    assert.ok(recorded.adRequests.some((r) => r.zoneId === 'zone_univ_head'), 'adsos4-universal.js <head> loader must auto-request zone_univ_head');
+    const headSlotsCount = await univPage.evaluate(() => document.head.querySelectorAll('.adsos4-universal-slot, iframe, [data-adsos-mounted]').length);
+    assert.equal(headSlotsCount, 0, `adsos4-universal.js must NEVER inject ad slots into <head> (found ${headSlotsCount})`);
+    const univHeadVisual = await inspectRenderedFormat(univPage, {
+      containerSelector: '#univ-head-slot',
+      formatName: 'adsos4-universal-head-to-body',
+      expectImage: true,
+      checkComplianceBar: true,
+      minWidth: 280,
+      minHeight: 230,
+      minStddev: 5,
+    });
+    assert.equal(univHeadVisual.ok, true, `adsos4-universal.js <head>-><body> slot failed visual audit: ${univHeadVisual.failures.join(' | ')}`);
     await univPage.close();
-    console.log(`[PASS] [${args.browser}] adsos4-universal.js auto-mount`);
+    console.log(`[PASS] [${args.browser}] adsos4-universal.js auto-mount (inline body + <head> loader -> visible <body> slot, 0 <head> slots, stddev=${univHeadVisual.pixels.stddev})`);
 
     // 7. Verify adsos4-embed.js (Shopify storefront embed) — must ACTUALLY render image + non-blank pixels!
     const embedPage = await context.newPage();

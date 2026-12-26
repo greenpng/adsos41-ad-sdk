@@ -116,15 +116,61 @@
     var cmpMode = cfg.cmp || 'auto';
     var locale = cfg.locale || 'auto';
 
+    function isNodeInHead(node) {
+      if (!node) return false;
+      var parent = node.parentNode;
+      var parentTag = parent && parent.tagName ? String(parent.tagName).toUpperCase() : '';
+      if (parentTag === 'HEAD' || parentTag === 'HTML') return true;
+      if (typeof document !== 'undefined' && document.head) {
+        if (node === document.head || parent === document.head) return true;
+        if (typeof document.head.contains === 'function' && document.head.contains(node)) return true;
+      }
+      var cur = parent;
+      while (cur) {
+        if (typeof document !== 'undefined' && document.head && cur === document.head) return true;
+        if (cur.tagName && String(cur.tagName).toUpperCase() === 'HEAD') return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+
+    function createFallbackSlot() {
+      var slot = document.createElement('div');
+      slot.className = 'adsos4-universal-slot';
+      slot.setAttribute('data-adsos-zone', zoneId);
+      if (eventsOrigin) slot.setAttribute('data-adsos-events-origin', eventsOrigin);
+      if (probeScriptUrl) slot.setAttribute('data-probe-script', probeScriptUrl);
+      if (presentation) slot.setAttribute('data-adsos-presentation', presentation);
+      return slot;
+    }
+
+    var waitingDomReady = false;
     function startSDK() {
       var adsosApi = root.AdsOS || (root.AdsOSSdk && root.AdsOSSdk.AdsOS);
       if (!adsosApi || typeof adsosApi.init !== 'function') return;
       if (typeof document === 'undefined') return;
 
+      var scriptInHead = isNodeInHead(cfg.scriptEl);
+      var hasExplicitScriptZone = Boolean(zoneId && cfg.scriptEl && cfg.scriptEl.parentNode && !scriptInHead);
+
+      if (scriptInHead && !cfg.container && !document.body && document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+        if (!waitingDomReady) {
+          waitingDomReady = true;
+          document.addEventListener('DOMContentLoaded', function onDomReady() {
+            if (typeof document.removeEventListener === 'function') {
+              document.removeEventListener('DOMContentLoaded', onDomReady);
+            }
+            startSDK();
+          });
+        }
+        return [];
+      }
+
       var cmpRef = root.AdsOSCMP || root.AdsosCMP;
       var consent = cmpRef && typeof cmpRef.getConsent === 'function' ? cmpRef.getConsent() : cfg.consent;
       var targets = [];
       var seenEls = [];
+      var hasAnyVisibleBodyZoneSlot = false;
       function pushTarget(el, z, s, b, loc, evOrigin, pScript, pres) {
         if (!el || !z) return;
         for (var k = 0; k < seenEls.length; k++) {
@@ -145,16 +191,16 @@
         });
       }
 
-      if (cfg.container) {
-        var el = typeof cfg.container === 'string' ? document.querySelector(cfg.container) : cfg.container;
-        if (el && zoneId) pushTarget(el, zoneId, siteId, brandId, locale, eventsOrigin, probeScriptUrl, presentation);
-      }
-      var hasExplicitScriptZone = Boolean(zoneId && cfg.scriptEl && cfg.scriptEl.parentNode);
-      if (!hasExplicitScriptZone && typeof document.querySelectorAll === 'function') {
+      function scanExplicitZoneElements() {
+        if (typeof document.querySelectorAll !== 'function') return;
         var autoEls = document.querySelectorAll('[data-adsos-zone]');
         for (var i = 0; i < autoEls.length; i++) {
           var node = autoEls[i];
+          if (!node || isNodeInHead(node)) continue;
+          if (node.tagName && String(node.tagName).toUpperCase() === 'SCRIPT') continue;
+          hasAnyVisibleBodyZoneSlot = true;
           if (node.getAttribute && node.getAttribute('data-adsos-universal-mounted') === '1') continue;
+          if (node.getAttribute && node.getAttribute('data-adsos-mounted') === '1') continue;
           pushTarget(
             node,
             node.getAttribute('data-adsos-zone'),
@@ -167,45 +213,80 @@
           );
         }
       }
-      if (targets.length === 0 && hasExplicitScriptZone) {
-        var slot = document.createElement('div');
-        slot.className = 'adsos4-universal-slot';
-        slot.setAttribute('data-adsos-zone', zoneId);
-        if (eventsOrigin) slot.setAttribute('data-adsos-events-origin', eventsOrigin);
-        if (probeScriptUrl) slot.setAttribute('data-probe-script', probeScriptUrl);
-        if (presentation) slot.setAttribute('data-adsos-presentation', presentation);
-        cfg.scriptEl.parentNode.insertBefore(slot, cfg.scriptEl.nextSibling);
-        pushTarget(slot, zoneId, siteId, brandId, locale, eventsOrigin, probeScriptUrl, presentation);
+
+      if (cfg.container) {
+        var el = typeof cfg.container === 'string' ? document.querySelector(cfg.container) : cfg.container;
+        if (el && zoneId) pushTarget(el, zoneId, siteId, brandId, locale, eventsOrigin, probeScriptUrl, presentation);
       }
-      if (targets.length === 0 && typeof document.querySelectorAll === 'function') {
-        var fallbackEls = document.querySelectorAll('[data-adsos-zone]');
-        for (var fi = 0; fi < fallbackEls.length; fi++) {
-          var fnode = fallbackEls[fi];
-          if (fnode.getAttribute && fnode.getAttribute('data-adsos-universal-mounted') === '1') continue;
-          pushTarget(
-            fnode,
-            fnode.getAttribute('data-adsos-zone'),
-            fnode.getAttribute('data-adsos-site') || siteId,
-            fnode.getAttribute('data-adsos-brand') || brandId,
-            fnode.getAttribute('data-adsos-locale') || locale,
-            fnode.getAttribute('data-adsos-events-origin') || fnode.getAttribute('data-events-origin') || eventsOrigin,
-            fnode.getAttribute('data-adsos-probe-script') || fnode.getAttribute('data-probe-script') || probeScriptUrl,
-            fnode.getAttribute('data-adsos-presentation') || fnode.getAttribute('data-presentation') || presentation
-          );
+      if (!hasExplicitScriptZone) {
+        scanExplicitZoneElements();
+      }
+      var insSlots = (!hasExplicitScriptZone && typeof document.querySelectorAll === 'function' && typeof adsosApi.scanSlots === 'function')
+        ? document.querySelectorAll('ins.adsos-slot, ins[data-adsos-zone], ins[data-revive-zoneid]')
+        : null;
+      var hasVisibleInsSlots = false;
+      if (insSlots && insSlots.length > 0) {
+        for (var ii = 0; ii < insSlots.length; ii++) {
+          if (insSlots[ii] && !isNodeInHead(insSlots[ii])) {
+            hasVisibleInsSlots = true;
+            break;
+          }
         }
+      }
+      if (targets.length === 0 && hasExplicitScriptZone) {
+        var prevEl = cfg.scriptEl.previousElementSibling;
+        if (
+          prevEl &&
+          !isNodeInHead(prevEl) &&
+          prevEl.getAttribute &&
+          prevEl.getAttribute('data-adsos-zone') === zoneId &&
+          prevEl.getAttribute('data-adsos-universal-mounted') !== '1' &&
+          prevEl.getAttribute('data-adsos-mounted') !== '1'
+        ) {
+          pushTarget(
+            prevEl,
+            prevEl.getAttribute('data-adsos-zone'),
+            prevEl.getAttribute('data-adsos-site') || siteId,
+            prevEl.getAttribute('data-adsos-brand') || brandId,
+            prevEl.getAttribute('data-adsos-locale') || locale,
+            prevEl.getAttribute('data-adsos-events-origin') || prevEl.getAttribute('data-events-origin') || eventsOrigin,
+            prevEl.getAttribute('data-adsos-probe-script') || prevEl.getAttribute('data-probe-script') || probeScriptUrl,
+            prevEl.getAttribute('data-adsos-presentation') || prevEl.getAttribute('data-presentation') || presentation
+          );
+        } else {
+          var slot = createFallbackSlot();
+          cfg.scriptEl.parentNode.insertBefore(slot, cfg.scriptEl.nextSibling);
+          pushTarget(slot, zoneId, siteId, brandId, locale, eventsOrigin, probeScriptUrl, presentation);
+        }
+      }
+      if (targets.length === 0 && !hasAnyVisibleBodyZoneSlot && !hasVisibleInsSlots && scriptInHead && zoneId) {
+        if (document.body && typeof document.body.appendChild === 'function') {
+          var bodySlot = createFallbackSlot();
+          document.body.appendChild(bodySlot);
+          pushTarget(bodySlot, zoneId, siteId, brandId, locale, eventsOrigin, probeScriptUrl, presentation);
+        } else if (!document.body && typeof document.addEventListener === 'function' && !waitingDomReady) {
+          waitingDomReady = true;
+          document.addEventListener('DOMContentLoaded', function onBodyReady() {
+            if (typeof document.removeEventListener === 'function') {
+              document.removeEventListener('DOMContentLoaded', onBodyReady);
+            }
+            startSDK();
+          });
+          return [];
+        }
+      }
+      if (targets.length === 0) {
+        scanExplicitZoneElements();
       }
 
       var promises = [];
-      if (!hasExplicitScriptZone && typeof document.querySelectorAll === 'function' && typeof adsosApi.scanSlots === 'function') {
-        var insSlots = document.querySelectorAll('ins.adsos-slot, ins[data-adsos-zone], ins[data-revive-zoneid]');
-        if (insSlots && insSlots.length > 0) {
-          var scanOpts = { endpoint: origin, siteId: siteId, brandId: brandId, locale: locale, consent: consent };
-          if (eventsOrigin) scanOpts.eventsOrigin = eventsOrigin;
-          if (probeScriptUrl) scanOpts.probeScriptUrl = probeScriptUrl;
-          promises.push(adsosApi.scanSlots(scanOpts));
-          if (typeof adsosApi.observeInsSlots === 'function') {
-            adsosApi.observeInsSlots(scanOpts);
-          }
+      if (hasVisibleInsSlots) {
+        var scanOpts = { endpoint: origin, siteId: siteId, brandId: brandId, locale: locale, consent: consent };
+        if (eventsOrigin) scanOpts.eventsOrigin = eventsOrigin;
+        if (probeScriptUrl) scanOpts.probeScriptUrl = probeScriptUrl;
+        promises.push(adsosApi.scanSlots(scanOpts));
+        if (typeof adsosApi.observeInsSlots === 'function') {
+          adsosApi.observeInsSlots(scanOpts);
         }
       }
       targets.forEach(function (t) {
