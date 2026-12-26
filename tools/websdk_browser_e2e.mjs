@@ -754,6 +754,8 @@ function parseArgs(argv) {
     livePublisherUrl: '',
     liveVideoPublisherUrl: '',
     liveBlockedPublisherUrl: '',
+    commercialMaterialsDir: '',
+    headedXvfb: false,
     screenshotsDir: '',
     summaryOut: 'live-e2e-summary.json',
   };
@@ -770,11 +772,37 @@ function parseArgs(argv) {
     else if (a === '--live-publisher-url' && argv[i + 1]) out.livePublisherUrl = argv[++i].trim();
     else if (a === '--live-video-publisher-url' && argv[i + 1]) out.liveVideoPublisherUrl = argv[++i].trim();
     else if (a === '--live-blocked-publisher-url' && argv[i + 1]) out.liveBlockedPublisherUrl = argv[++i].trim();
+    else if (a === '--commercial-materials-dir' && argv[i + 1]) out.commercialMaterialsDir = argv[++i].trim();
+    else if (a === '--headed-xvfb') out.headedXvfb = true;
     else if (a === '--screenshots-dir' && argv[i + 1]) out.screenshotsDir = argv[++i].trim();
     else if (a === '--summary-out' && argv[i + 1]) out.summaryOut = argv[++i].trim();
   }
+  if (!out.commercialMaterialsDir) {
+    const defaultCache = '/tmp/adsos41_commercial_materials_v2';
+    if (fs.existsSync(path.join(defaultCache, 'aurora_300x250.png'))) {
+      out.commercialMaterialsDir = defaultCache;
+    }
+  } else if (out.commercialMaterialsDir === 'none') {
+    out.commercialMaterialsDir = '';
+  }
   if (!out.vastZoneId) out.vastZoneId = out.zoneId;
   return out;
+}
+
+function browserLaunchOptions(args) {
+  if (args.headedXvfb) {
+    assert.equal(
+      process.env.ADSOS_ISOLATED_XVFB,
+      '1',
+      '--headed-xvfb requires ADSOS_ISOLATED_XVFB=1 under an isolated Xvfb display (never open on desktop DISPLAY)',
+    );
+    assert.ok(
+      process.env.DISPLAY && process.env.DISPLAY !== ':0' && process.env.DISPLAY !== ':0.0',
+      `Refusing --headed-xvfb on real desktop DISPLAY=${process.env.DISPLAY || '(unset)'}`,
+    );
+    return { headless: false };
+  }
+  return { headless: true };
 }
 
 async function loadPlaywright() {
@@ -935,7 +963,14 @@ async function requestWithBudgetWarming(fn, expectedStatus, { maxAttempts = 4, d
   return { res: lastRes, attempts, noFillReasonsSeen };
 }
 
-function createOfflineFixtureServers() {
+function createOfflineFixtureServers(commercialMaterialsDir = '') {
+  const hasCommercialFile = (name) =>
+    Boolean(commercialMaterialsDir && fs.existsSync(path.join(commercialMaterialsDir, name)));
+  const readCommercialOrFallback = (name, fallbackBuf) =>
+    hasCommercialFile(name) ? fs.readFileSync(path.join(commercialMaterialsDir, name)) : fallbackBuf;
+  const commercialOrAsset = (adOrigin, name, fallbackPath) =>
+    hasCommercialFile(name) ? `${adOrigin}/assets/commercial/${name}` : `${adOrigin}${fallbackPath}`;
+
   const recorded = {
     optionsCount: 0,
     adRequests: [],
@@ -977,7 +1012,47 @@ function createOfflineFixtureServers() {
       return;
     }
 
-    if (req.method === 'GET' && (pathname === '/assets/ad.png' || pathname === '/assets/baseline-300x250.png')) {
+    if (req.method === 'GET' && pathname.startsWith('/assets/commercial/')) {
+      const base = path.basename(pathname);
+      if (hasCommercialFile(base)) {
+        const buf = fs.readFileSync(path.join(commercialMaterialsDir, base));
+        const mime = base.endsWith('.mp4') ? 'video/mp4' : base.endsWith('.webm') ? 'video/webm' : 'image/png';
+        const rangeHdr = req.headers.range;
+        if (rangeHdr && mime.startsWith('video/')) {
+          const m = String(rangeHdr).match(/bytes=(\d+)-(\d*)/);
+          const start = m ? Math.min(buf.length - 1, parseInt(m[1], 10)) : 0;
+          const end = m && m[2] ? Math.min(buf.length - 1, parseInt(m[2], 10)) : buf.length - 1;
+          res.writeHead(206, {
+            'Content-Type': mime,
+            'Accept-Ranges': 'bytes',
+            'Content-Range': `bytes ${start}-${end}/${buf.length}`,
+            'Content-Length': String(end - start + 1),
+            'Cache-Control': 'no-store',
+          });
+          res.end(buf.subarray(start, end + 1));
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': mime,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'no-store',
+        });
+        res.end(buf);
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/assets/ad.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      res.end(readCommercialOrFallback('aurora_300x250.png', BASELINE_300X250_PNG));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/assets/baseline-300x250.png') {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
       res.end(BASELINE_300X250_PNG);
       return;
@@ -1153,7 +1228,7 @@ function createOfflineFixtureServers() {
             width: 160,
             height: 600,
             kind: 'image',
-            imageUrl: `${adOrigin}/assets/creative-160x600.png`,
+            imageUrl: commercialOrAsset(adOrigin, 'aurora_160x600.png', '/assets/creative-160x600.png'),
             title: 'Aurora Skyscraper 160x600',
             cta: 'Shop Now',
             sandbox: true,
@@ -1165,19 +1240,20 @@ function createOfflineFixtureServers() {
             width: 300,
             height: 250,
             kind: 'native_assets',
-            imageUrl: `${adOrigin}/assets/creative-300x160.png`,
+            imageUrl: commercialOrAsset(adOrigin, 'native_aurora_hero.png', '/assets/creative-300x160.png'),
             title: 'Why Studio Engineers Switched to Aurora ANC Pro',
             body: '45dB adaptive noise cancellation and 48-hour battery life.',
             cta: 'Claim 20% Off',
             sandbox: true,
           };
         } else if (z === 'zone_fmt_dpa') {
-          const skuImg1 = `${adOrigin}/assets/creative-140x88.png`;
-          const skuImg2 = `${adOrigin}/assets/creative-140x88.png`;
+          const skuImg1 = commercialOrAsset(adOrigin, 'dpa_sku-aur-anc1.png', '/assets/creative-140x88.png');
+          const skuImg2 = commercialOrAsset(adOrigin, 'dpa_sku-aur-buds2.png', '/assets/creative-140x88.png');
+          const skuImg3 = commercialOrAsset(adOrigin, 'dpa_sku-aur-dac3.png', '/assets/creative-140x88.png');
           fmtDecision = {
             presentation: 'inline',
             format: 'dpa',
-            width: 320,
+            width: 460,
             height: 250,
             kind: 'dpa',
             title: 'Aurora Audio DPA Catalog',
@@ -1193,6 +1269,12 @@ function createOfflineFixtureServers() {
                 <img src="${skuImg2}" alt="Aurora Buds 2" style="width:100%;height:88px;object-fit:cover;border-radius:4px"/>
                 <div style="font-size:12px;font-weight:600;color:#0f172a;line-height:1.2">Aurora Buds 2</div>
                 <div style="font-size:12px;font-weight:700;color:#059669">USD 149.00</div>
+                <a data-adsos-cta="1" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="margin-top:auto;font-size:11px;font-weight:600;color:#2563eb;text-decoration:none">View Product</a>
+              </div>
+              <div class="adsos-dpa-card" data-sku="AUR-DAC3" style="flex:1 1 130px;border:1px solid #cbd5e1;border-radius:6px;padding:8px;background:#fff;display:flex;flex-direction:column;gap:4px">
+                <img src="${skuImg3}" alt="Aurora DAC 3" style="width:100%;height:88px;object-fit:cover;border-radius:4px"/>
+                <div style="font-size:12px;font-weight:600;color:#0f172a;line-height:1.2">Aurora DAC 3</div>
+                <div style="font-size:12px;font-weight:700;color:#059669">USD 199.00</div>
                 <a data-adsos-cta="1" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="margin-top:auto;font-size:11px;font-weight:600;color:#2563eb;text-decoration:none">View Product</a>
               </div>
             </div>`,
@@ -1221,8 +1303,8 @@ function createOfflineFixtureServers() {
             width: 640,
             height: 360,
             kind: 'video',
-            videoUrl: vidUrl,
-            imageUrl: `${adOrigin}/assets/creative-640x360.png`,
+            videoUrl: preferMp4 ? commercialOrAsset(adOrigin, 'aurora_audio_commercial_720p.mp4', '/assets/ad.mp4') : vidUrl,
+            imageUrl: commercialOrAsset(adOrigin, 'aurora_audio_poster_720p.png', '/assets/creative-640x360.png'),
             title: 'Aurora ANC Pro Studio Film',
             cta: 'Shop Flagship',
             sandbox: true,
@@ -1234,7 +1316,7 @@ function createOfflineFixtureServers() {
             width: 320,
             height: 50,
             kind: 'image',
-            imageUrl: `${adOrigin}/assets/creative-320x50.png`,
+            imageUrl: commercialOrAsset(adOrigin, 'nova_320x50.png', '/assets/creative-320x50.png'),
             title: 'Nova Odyssey Season 4',
             cta: 'Play Free',
             sandbox: true,
@@ -1246,7 +1328,7 @@ function createOfflineFixtureServers() {
             width: 320,
             height: 480,
             kind: 'image',
-            imageUrl: `${adOrigin}/assets/creative-320x480.png`,
+            imageUrl: commercialOrAsset(adOrigin, 'nova_320x480.png', '/assets/creative-320x480.png'),
             title: 'Nova Odyssey Launch',
             cta: 'Claim 500 Gems',
             sandbox: true,
@@ -1258,7 +1340,7 @@ function createOfflineFixtureServers() {
             width: 320,
             height: 480,
             kind: 'image',
-            imageUrl: `${adOrigin}/assets/creative-320x480.png`,
+            imageUrl: commercialOrAsset(adOrigin, 'nova_320x480.png', '/assets/creative-320x480.png'),
             title: 'Nova Countdown Offer',
             cta: 'Unlock Bonus',
             sandbox: true,
@@ -1270,7 +1352,7 @@ function createOfflineFixtureServers() {
             width: 320,
             height: 100,
             kind: 'native_assets',
-            imageUrl: `${adOrigin}/assets/creative-64x64.png`,
+            imageUrl: commercialOrAsset(adOrigin, 'icon_nimbus.png', '/assets/creative-64x64.png'),
             title: 'NIMBUSDB · Zero-Latency Serverless Postgres',
             body: '99.99% SLA · Auto-Scale Global Replicas',
             cta: 'Try Now',
@@ -1283,7 +1365,7 @@ function createOfflineFixtureServers() {
             width: 320,
             height: 480,
             kind: 'image',
-            imageUrl: `${adOrigin}/assets/creative-320x480.png`,
+            imageUrl: commercialOrAsset(adOrigin, 'nova_320x480.png', '/assets/creative-320x480.png'),
             title: 'NOVA ODYSSEY RPG',
             body: 'Awaken The Realm · 500 Free Gems',
             cta: 'Download Now',
@@ -1291,7 +1373,11 @@ function createOfflineFixtureServers() {
           };
         }
 
-        const imgUrl = isBroken ? `${adOrigin}/assets/broken.png` : `${adOrigin}/assets/baseline-300x250.png`;
+        const imgUrl = isBroken
+          ? `${adOrigin}/assets/broken.png`
+          : isBaseline
+            ? `${adOrigin}/assets/baseline-300x250.png`
+            : commercialOrAsset(adOrigin, 'aurora_300x250.png', '/assets/baseline-300x250.png');
         const html = isBroken
           ? `<img src="${imgUrl}" width="300" height="250" alt="Broken Test"/>`
           : isBaseline
@@ -1785,7 +1871,7 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
       { formatName: 'banner', zoneId: 'zone_good', hostStyle: 'width:300px;height:250px', expectImage: true, minWidth: 280, minHeight: 230 },
       { formatName: 'skyscraper', zoneId: 'zone_fmt_skyscraper', hostStyle: 'width:160px;height:600px', expectImage: true, minWidth: 150, minHeight: 550 },
       { formatName: 'native_widget', zoneId: 'zone_fmt_native_widget', hostStyle: 'width:320px;min-height:250px', expectImage: true, expectText: ['Aurora ANC Pro'], expectCta: 'Claim 20% Off', minWidth: 260, minHeight: 100 },
-      { formatName: 'dpa', zoneId: 'zone_fmt_dpa', hostStyle: 'width:340px;height:260px', expectImage: true, expectText: ['Aurora ANC Pro', 'USD 249.00'], expectCta: 'View Product', minWidth: 280, minHeight: 180 },
+      { formatName: 'dpa', zoneId: 'zone_fmt_dpa', hostStyle: 'width:480px;height:260px', expectImage: true, expectText: ['Aurora ANC Pro', 'USD 249.00', 'Aurora DAC 3'], expectCta: 'View Product', minWidth: 320, minHeight: 180 },
       { formatName: 'html5', zoneId: 'zone_fmt_html5', hostStyle: 'width:300px;height:250px', expectImage: false, expectText: ['Studio ANC Pro', '$249'], expectCta: 'Shop Aurora Flagship', minWidth: 280, minHeight: 230 },
       { formatName: 'out_stream', zoneId: 'zone_fmt_out_stream', hostStyle: 'width:640px;height:400px', expectVideo: true, expectCta: 'Shop Flagship', minWidth: 320, minHeight: 180 },
       { formatName: 'sticky_bar', zoneId: 'zone_fmt_sticky_bar', hostStyle: 'width:320px;height:50px', expectImage: true, minWidth: 280, minHeight: 44 },
@@ -1897,14 +1983,17 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin) 
 }
 
 async function runOfflineMode(args, pw) {
-  const { adServer, pubServer, recorded } = createOfflineFixtureServers();
+  const { adServer, pubServer, recorded } = createOfflineFixtureServers(args.commercialMaterialsDir);
   const adPort = await listenServer(adServer, '127.0.0.1');
   const pubPort = await listenServer(pubServer, '127.0.0.1');
   const adOrigin = `http://127.0.0.1:${adPort}`;
   const pubOrigin = `http://127.0.0.1:${pubPort}`;
+  if (args.commercialMaterialsDir) {
+    console.log(`[INFO] [${args.browser}] Using real commercial creatives cache: ${args.commercialMaterialsDir}`);
+  }
 
   const browserType = getBrowserType(pw, args.browser);
-  const browser = await browserType.launch({ headless: true });
+  const browser = await browserType.launch(browserLaunchOptions(args));
 
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -2209,7 +2298,7 @@ async function runLiveClusterMode(args, pw) {
   const pubOrigin = `http://localhost:${pubPort}`;
 
   const browserType = getBrowserType(pw, args.browser);
-  const browser = await browserType.launch({ headless: true });
+  const browser = await browserType.launch(browserLaunchOptions(args));
 
   try {
     // 1. OPTIONS CORS preflight
