@@ -16,13 +16,14 @@
 
   var bootScriptEl = (typeof document !== 'undefined' && document.currentScript) ? document.currentScript : null;
 
-  function loadScript(src, onload) {
+  function loadScript(src, onload, onerror) {
     if (typeof document === 'undefined' || !src) return;
     var s = document.createElement('script');
     s.src = src;
     s.async = true;
     s.onload = onload;
-    document.head.appendChild(s);
+    s.onerror = onerror || onload;
+    (document.head || document.documentElement).appendChild(s);
   }
 
   function inferOriginFromScript(scriptEl) {
@@ -72,10 +73,15 @@
       (sc && sc.getAttribute && (sc.getAttribute('data-adsos-events-origin') || sc.getAttribute('data-events-origin'))) ||
       ''
     ).trim();
-    var brandId = String(cfg.brandId || cfg.brand_id || (sc && sc.getAttribute && sc.getAttribute('data-brand')) || '').trim();
-    var siteId = String(cfg.siteId || cfg.site_id || (sc && sc.getAttribute && sc.getAttribute('data-site')) || '').trim();
-    var zoneId = String(cfg.zoneId || cfg.zone_id || (sc && sc.getAttribute && sc.getAttribute('data-zone')) || '').trim();
-    var locale = String(cfg.locale || (sc && sc.getAttribute && sc.getAttribute('data-locale')) || 'auto').trim();
+    var brandId = String(cfg.brandId || cfg.brand_id || (sc && sc.getAttribute && (sc.getAttribute('data-adsos-brand') || sc.getAttribute('data-brand'))) || '').trim();
+    var siteId = String(cfg.siteId || cfg.site_id || (sc && sc.getAttribute && (sc.getAttribute('data-adsos-site') || sc.getAttribute('data-site'))) || '').trim();
+    var zoneId = String(cfg.zoneId || cfg.zone_id || (sc && sc.getAttribute && (sc.getAttribute('data-adsos-zone') || sc.getAttribute('data-zone'))) || '').trim();
+    var locale = String(cfg.locale || (sc && sc.getAttribute && (sc.getAttribute('data-adsos-locale') || sc.getAttribute('data-locale'))) || 'auto').trim();
+    var presentation = String(cfg.presentation || (sc && sc.getAttribute && (sc.getAttribute('data-adsos-presentation') || sc.getAttribute('data-presentation'))) || '').trim();
+    var cmpEnabled = cfg.cmp_enabled !== undefined ? Boolean(cfg.cmp_enabled) : (cfg.cmpEnabled !== undefined ? Boolean(cfg.cmpEnabled) : true);
+    var cmpMode = String(cfg.cmp_mode || cfg.cmpMode || (sc && sc.getAttribute && sc.getAttribute('data-cmp')) || 'auto');
+    var rawWaitMs = cfg.cmpWaitTimeoutMs !== undefined ? cfg.cmpWaitTimeoutMs : cfg.cmp_wait_timeout_ms;
+    var cmpWaitTimeoutMs = typeof rawWaitMs === 'number' && rawWaitMs >= 0 ? rawWaitMs : 2000;
     return {
       displayOrigin: origin,
       eventsOrigin: eventsOrigin,
@@ -86,19 +92,23 @@
       siteId: siteId,
       zoneId: zoneId,
       locale: locale,
-      format: String(cfg.format || '').trim(),
+      format: String(cfg.format || (sc && sc.getAttribute && (sc.getAttribute('data-adsos-format') || sc.getAttribute('data-format'))) || '').trim(),
+      presentation: presentation,
       slot: cfg.slot || '',
       sandbox: cfg.sandbox !== false,
-      cmpEnabled: cfg.cmpEnabled !== false,
-      cmpMode: String(cfg.cmpMode || (sc && sc.getAttribute && sc.getAttribute('data-cmp')) || 'auto'),
-      probeScriptUrl: String(cfg.probeScriptUrl || (sc && sc.getAttribute && sc.getAttribute('data-probe-script')) || '').trim(),
+      cmpEnabled: cmpEnabled,
+      cmpMode: cmpMode,
+      cmpWaitTimeoutMs: cmpWaitTimeoutMs,
+      consent: cfg.consent,
+      probeScriptUrl: String(cfg.probeScriptUrl || cfg.probe_script_url || (sc && sc.getAttribute && (sc.getAttribute('data-adsos-probe-script') || sc.getAttribute('data-probe-script'))) || '').trim(),
       ctx: extractShopifyContext()
     };
   }
 
   function initZones(norm, sdkBase) {
     if (!root.AdsOS || typeof root.AdsOS.init !== 'function') return;
-    var consent = root.AdsosCMP ? root.AdsosCMP.getConsent() : undefined;
+    var cmpApi = root.AdsOSCMP || root.AdsosCMP;
+    var consent = (cmpApi && typeof cmpApi.getConsent === 'function') ? cmpApi.getConsent() : norm.consent;
     var zoneNodes = typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
       ? document.querySelectorAll('[data-adsos-zone]')
       : [];
@@ -112,15 +122,17 @@
         endpoint: sdkBase,
         publisherApiOrigin: norm.publisherApiOrigin,
         zoneId: z,
-        siteId: node.getAttribute('data-site') || norm.siteId,
+        siteId: node.getAttribute('data-adsos-site') || node.getAttribute('data-site') || norm.siteId,
         locale: norm.locale,
         format: node.getAttribute('data-adsos-format') || norm.format,
-        probeScriptUrl: norm.probeScriptUrl || undefined,
+        probeScriptUrl: node.getAttribute('data-adsos-probe-script') || node.getAttribute('data-probe-script') || norm.probeScriptUrl || undefined,
         renderOptions: { sandbox: norm.sandbox },
         slot: node,
         consent: consent
       };
-      var b = node.getAttribute('data-brand') || norm.brandId;
+      var pres = node.getAttribute('data-adsos-presentation') || node.getAttribute('data-presentation') || norm.presentation;
+      if (pres) cfg.presentation = pres;
+      var b = node.getAttribute('data-adsos-brand') || node.getAttribute('data-brand') || norm.brandId;
       if (b) cfg.brandId = b;
       var evOrig = node.getAttribute('data-adsos-events-origin') || node.getAttribute('data-events-origin') || norm.eventsOrigin;
       if (evOrig) cfg.eventsOrigin = evOrig;
@@ -139,6 +151,7 @@
         slot: norm.slot || '[data-zone="' + norm.zoneId + '"],[data-adsos-zone="' + norm.zoneId + '"]',
         consent: consent
       };
+      if (norm.presentation) singleCfg.presentation = norm.presentation;
       if (norm.brandId) singleCfg.brandId = norm.brandId;
       if (norm.eventsOrigin) singleCfg.eventsOrigin = norm.eventsOrigin;
       void root.AdsOS.init(singleCfg);
@@ -213,24 +226,74 @@
 
     var preCmp = root.AdsOSCMP || root.AdsosCMP;
     var preConsent = (config && config.consent) || (preCmp && typeof preCmp.getConsent === 'function' ? preCmp.getConsent() : null);
-    if (hasDecidedCmpConsent(preConsent)) {
-      activateRetargeting(preConsent);
-    } else if (norm.cmpEnabled && norm.cmpMode !== 'off') {
-      loadScript(sdkBase + '/sdk/adsos-cmp.js', function () {
-        var cmpApi = root.AdsOSCMP || root.AdsosCMP;
-        if (cmpApi) {
-          cmpApi.init({ locale: norm.locale, autoOpen: norm.cmpMode === 'modal' });
-          var cur = typeof cmpApi.getConsent === 'function' ? cmpApi.getConsent() : null;
-          if (hasDecidedCmpConsent(cur)) activateRetargeting(cur);
-        }
-      });
+    var zonesStarted = false;
+    var adsReady = Boolean(root.AdsOS && typeof root.AdsOS.init === 'function');
+    var needCmpWait = Boolean(!hasDecidedCmpConsent(preConsent) && !preCmp && norm.cmpEnabled && norm.cmpMode !== 'off');
+    var cmpReady = !needCmpWait;
+    var cmpTimer = null;
+
+    function maybeStartZones() {
+      if (zonesStarted || !adsReady || !cmpReady) return;
+      zonesStarted = true;
+      initZones(norm, sdkBase);
     }
 
-    if (root.AdsOS && typeof root.AdsOS.init === 'function') {
-      initZones(norm, sdkBase);
+    function finishCmpReady() {
+      if (cmpTimer) {
+        clearTimeout(cmpTimer);
+        cmpTimer = null;
+      }
+      cmpReady = true;
+      maybeStartZones();
+    }
+
+    if (hasDecidedCmpConsent(preConsent)) {
+      activateRetargeting(preConsent);
+    } else if (preCmp && norm.cmpEnabled && norm.cmpMode !== 'off') {
+      if (typeof preCmp.init === 'function') {
+        preCmp.init({
+          endpoint: sdkBase,
+          brandId: norm.brandId,
+          siteId: norm.siteId,
+          zoneId: norm.zoneId,
+          locale: norm.locale,
+          autoOpen: norm.cmpMode === 'modal'
+        });
+      }
+      var preCur = typeof preCmp.getConsent === 'function' ? preCmp.getConsent() : null;
+      if (hasDecidedCmpConsent(preCur)) activateRetargeting(preCur);
+    } else if (needCmpWait) {
+      if (typeof setTimeout === 'function') {
+        cmpTimer = setTimeout(finishCmpReady, norm.cmpWaitTimeoutMs);
+      }
+      loadScript(
+        sdkBase + '/sdk/adsos-cmp.js',
+        function () {
+          var cmpApi = root.AdsOSCMP || root.AdsosCMP;
+          if (cmpApi && typeof cmpApi.init === 'function') {
+            cmpApi.init({
+              endpoint: sdkBase,
+              brandId: norm.brandId,
+              siteId: norm.siteId,
+              zoneId: norm.zoneId,
+              locale: norm.locale,
+              autoOpen: norm.cmpMode === 'modal'
+            });
+            var cur = typeof cmpApi.getConsent === 'function' ? cmpApi.getConsent() : null;
+            if (hasDecidedCmpConsent(cur)) activateRetargeting(cur);
+          }
+          finishCmpReady();
+        },
+        finishCmpReady
+      );
+    }
+
+    if (adsReady) {
+      maybeStartZones();
     } else {
       loadScript(sdkBase + '/sdk/adsos.js', function () {
-        initZones(norm, sdkBase);
+        adsReady = true;
+        maybeStartZones();
       });
     }
   }
