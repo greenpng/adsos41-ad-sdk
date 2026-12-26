@@ -99,7 +99,7 @@
       dismissible: true,
       fixedHeight: true,
       defaultAspect: '320/50',
-      css: 'position:fixed;left:0;right:0;bottom:0;z-index:2147483000;display:flex;flex-direction:column;justify-content:center;align-items:center;background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 -4px 20px rgba(0,0,0,.24);border-radius:12px 12px 0 0;padding-bottom:env(safe-area-inset-bottom,0px);overflow:hidden;box-sizing:border-box;margin:0 auto;',
+      css: 'position:fixed;left:0;right:0;bottom:0;z-index:2147483000;display:flex;flex-direction:column;justify-content:center;align-items:center;background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 -4px 20px rgba(0,0,0,.24);border-radius:12px 12px 0 0;padding-bottom:env(safe-area-inset-bottom,0px);overflow:hidden;box-sizing:border-box;margin:0 auto;pointer-events:auto;',
     },
     interstitial: {
       role: 'dialog',
@@ -738,6 +738,181 @@
   function getMountedSlotCount() {
     return pruneMountedAdSlots().length;
   }
+
+  // Viewport Overlay Courtesy & Collision Manager (V2):
+  // - Mobile (<= 768px): enforce at most 1 active fixed-edge overlay (sticky_bar/floating/slider/layer/in_page_push) per page.
+  // - Desktop (> 768px): coordinate vertical corner offsets (window.__adsosCornerOffsets__) with >= 16px gap and 0 overlap.
+  var OVERLAY_STACK_GAP_PX = 16;
+  var activeFixedEdgeOverlays = [];
+  function isMobileViewport() {
+    return typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 768;
+  }
+  function isFixedEdgeOverlayFormat(pres) {
+    var k = String(pres || '').toLowerCase().trim();
+    return k === 'sticky_bar' || k === 'floating' || k === 'slider' || k === 'layer' || k === 'in_page_push';
+  }
+  function pruneActiveFixedEdgeOverlays() {
+    var alive = [];
+    for (var i = 0; i < activeFixedEdgeOverlays.length; i++) {
+      var item = activeFixedEdgeOverlays[i];
+      if (!item || !item.container) continue;
+      if (item.container.isConnected === false) continue;
+      if (item.wrapper && item.wrapper.isConnected === false) continue;
+      if (typeof item.container.getAttribute === 'function') {
+        if (
+          item.container.getAttribute('data-adsos-closed') === '1' ||
+          item.container.getAttribute('data-adsos-muted') === '1' ||
+          item.container.getAttribute('data-adsos-hidden-after-click') === '1' ||
+          item.container.getAttribute('data-adsos-skipped')
+        ) {
+          continue;
+        }
+      }
+      if (item.container.style && item.container.style.display === 'none') continue;
+      alive.push(item);
+    }
+    activeFixedEdgeOverlays = alive;
+    return activeFixedEdgeOverlays;
+  }
+  function hasOtherActiveFixedEdgeOverlay(container) {
+    var list = pruneActiveFixedEdgeOverlays();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].container !== container) return true;
+    }
+    return false;
+  }
+  function getActiveFixedEdgeOverlayCount() {
+    return pruneActiveFixedEdgeOverlays().length;
+  }
+  function measureOverlayEntryHeight(entry) {
+    var h = (entry && typeof entry.height === 'number' && entry.height > 0) ? entry.height : 0;
+    try {
+      if (entry && entry.wrapper && typeof entry.wrapper.getBoundingClientRect === 'function') {
+        var r = entry.wrapper.getBoundingClientRect();
+        if (r && r.height > 0) h = Math.ceil(r.height);
+      }
+    } catch (_) {}
+    if (h <= 0) {
+      var fmt = entry ? entry.format : '';
+      h = fmt === 'sticky_bar' ? 50 : (fmt === 'in_page_push' ? 100 : 250);
+    }
+    return h;
+  }
+  function recomputeFixedEdgeOverlayOffsets() {
+    var list = pruneActiveFixedEdgeOverlays();
+    var bottomBarH = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].format === 'sticky_bar') {
+        var sh = measureOverlayEntryHeight(list[i]);
+        if (sh > bottomBarH) bottomBarH = sh;
+      }
+    }
+    var mobile = isMobileViewport();
+    var edgeGap = mobile ? 12 : OVERLAY_STACK_GAP_PX;
+    var topRightOffset = edgeGap;
+    var bottomRightOffset = bottomBarH > 0 ? (bottomBarH + OVERLAY_STACK_GAP_PX) : edgeGap;
+
+    for (var j = 0; j < list.length; j++) {
+      var item = list[j];
+      var wEl = item.wrapper;
+      if (item.format === 'in_page_push') {
+        if (wEl && wEl.style) {
+          wEl.style.top = topRightOffset + 'px';
+          wEl.style.bottom = 'auto';
+        }
+        topRightOffset += measureOverlayEntryHeight(item) + OVERLAY_STACK_GAP_PX;
+      } else if (item.format === 'floating' || item.format === 'slider' || item.format === 'layer') {
+        if (wEl && wEl.style) {
+          wEl.style.bottom = bottomRightOffset + 'px';
+          wEl.style.top = 'auto';
+        }
+        bottomRightOffset += measureOverlayEntryHeight(item) + OVERLAY_STACK_GAP_PX;
+      } else if (item.format === 'sticky_bar') {
+        if (wEl && wEl.style) {
+          wEl.style.bottom = '0px';
+          wEl.style.top = 'auto';
+        }
+      }
+    }
+    var state = {
+      gapPx: OVERLAY_STACK_GAP_PX,
+      bottomBarHeight: bottomBarH,
+      topRightNextTop: topRightOffset,
+      bottomRightNextBottom: bottomRightOffset,
+      activeCount: list.length,
+    };
+    if (typeof window !== 'undefined') {
+      window.__adsosCornerOffsets__ = state;
+    }
+    return state;
+  }
+  function registerFixedEdgeOverlay(container, wrapper, format, height) {
+    if (!container || !isFixedEdgeOverlayFormat(format)) return null;
+    var normFmt = String(format || '').toLowerCase().trim();
+    var list = pruneActiveFixedEdgeOverlays();
+    var existing = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].container === container) {
+        existing = list[i];
+        break;
+      }
+    }
+    if (existing) {
+      if (wrapper) existing.wrapper = wrapper;
+      existing.format = normFmt;
+      if (typeof height === 'number' && height > 0) existing.height = height;
+    } else {
+      activeFixedEdgeOverlays.push({
+        container: container,
+        wrapper: wrapper || null,
+        format: normFmt,
+        height: (typeof height === 'number' && height > 0) ? height : 0,
+      });
+    }
+    return recomputeFixedEdgeOverlayOffsets();
+  }
+  function unregisterFixedEdgeOverlay(container) {
+    if (!container) return;
+    var next = [];
+    var removed = false;
+    for (var i = 0; i < activeFixedEdgeOverlays.length; i++) {
+      if (activeFixedEdgeOverlays[i].container === container) {
+        removed = true;
+      } else {
+        next.push(activeFixedEdgeOverlays[i]);
+      }
+    }
+    activeFixedEdgeOverlays = next;
+    if (removed) recomputeFixedEdgeOverlayOffsets();
+  }
+  function collapseEmptySlot(slot, skippedReason) {
+    if (!slot) return;
+    if (typeof slot.setAttribute === 'function') {
+      slot.setAttribute('data-filled', '0');
+      slot.setAttribute('data-rendered', '0');
+      if (skippedReason) {
+        slot.setAttribute('data-adsos-skipped', String(skippedReason));
+      }
+    }
+    if (typeof slot.__adsosCleanupCompliance__ === 'function') {
+      try { slot.__adsosCleanupCompliance__(); } catch (_) {}
+      slot.__adsosCleanupCompliance__ = null;
+    }
+    slot.__adsosRevealCompliance__ = null;
+    if (typeof slot.innerHTML !== 'undefined') {
+      slot.innerHTML = '';
+    }
+    if (slot.style) {
+      slot.style.minHeight = '0px';
+      slot.style.height = 'auto';
+      slot.style.maxHeight = '0px';
+      slot.style.overflow = 'hidden';
+      if (skippedReason === 'hidden_after_click') {
+        slot.style.display = 'none';
+      }
+    }
+    unregisterFixedEdgeOverlay(slot);
+  }
   // Polite per-zone session dismiss cooldown (UX-2): prevents visitor-dismissed overlays/sticky/push/muted slots from resurrecting.
   var dismissCooldownStore = {};
   function dismissStorageKey(zoneId) {
@@ -941,6 +1116,16 @@
 
   function resetPageState() {
     mountedAdSlots = [];
+    activeFixedEdgeOverlays = [];
+    if (typeof window !== 'undefined') {
+      window.__adsosCornerOffsets__ = {
+        gapPx: OVERLAY_STACK_GAP_PX,
+        bottomBarHeight: 0,
+        topRightNextTop: OVERLAY_STACK_GAP_PX,
+        bottomRightNextBottom: OVERLAY_STACK_GAP_PX,
+        activeCount: 0,
+      };
+    }
     clearHideAfterClick();
     clearDismissCooldowns();
   }
@@ -1181,6 +1366,21 @@
       : nativeInner;
   }
 
+  function isSynthesizedNativeCardHtml(decision) {
+    if (!decision || typeof decision.html !== 'string') return false;
+    if (decision.structuredTemplate === true) return true;
+    var kind = String(decision.kind || '').toLowerCase();
+    if (kind !== 'native_assets') return false;
+    var trimmed = decision.html.trim();
+    if (!trimmed) return true;
+    // Detect auto-synthesized native card scaffolds (<div class="adsos-native"...> with no scripts/iframes/embeds)
+    // so structured adaptive templates (light/dark frosted glass push toast & editorial native) render cleanly.
+    if (/^<div\s+class="adsos-native"/i.test(trimmed) && !/<(?:script|iframe|object|embed|style|svg)\b/i.test(trimmed)) {
+      return true;
+    }
+    return false;
+  }
+
   function buildFormatTemplate(presentation, decision, innerHtml, themeOpts) {
     var key = String(presentation || (decision && decision.presentation) || '').toLowerCase();
     var tpl = FORMAT_TEMPLATES[key];
@@ -1190,8 +1390,9 @@
     var w = decision && decision.width > 0 ? decision.width : defaultW;
     var h = decision && decision.height > 0 ? decision.height : defaultH;
     var aspect = w > 0 && h > 0 ? w + '/' + h : tpl.defaultAspect;
-    var hasRawHtml = Boolean(innerHtml) || (Boolean(decision && decision.html) && !(decision && decision.structuredTemplate === true));
+    var hasRawHtml = Boolean(innerHtml) || (Boolean(decision && decision.html) && !isSynthesizedNativeCardHtml(decision));
     var body = String(innerHtml || (decision && decision.html) || '');
+    var isDarkSurface = Boolean(themeOpts && themeOpts.darkMode);
     var isNativeKey = (key === 'native_widget' || key === 'native_feed' || key === 'native_content');
     var isDpaKey = (key === 'dpa' || key === 'carousel');
     var hasNativeFields = Boolean(decision && (decision.title || decision.body || decision.sponsor || decision.promoCode || decision.promo_code || (Array.isArray(decision.items) && decision.items.length > 0)));
@@ -1213,11 +1414,17 @@
         pushHref += (pushHref.indexOf('?') === -1 ? '?redirect=1' : '&redirect=1');
       }
       var pushTokens = (themeOpts && themeOpts.tokens) || {};
-      var pushCtaBg = pushTokens.cta_bg || pushTokens.accent_color || '#38bdf8';
-      var pushCtaTxt = pushTokens.cta_text || computeContrastTextColor(pushCtaBg, '#0f172a');
+      var pushDark = isDarkSurface;
+      var pushCardBg = pushDark
+        ? 'linear-gradient(135deg,rgba(15,23,42,0.96),rgba(30,41,59,0.94))'
+        : 'linear-gradient(135deg,rgba(255,255,255,0.98),rgba(248,250,252,0.96))';
+      var pushTitleCol = pushDark ? '#f8fafc' : '#0f172a';
+      var pushBodyCol = pushDark ? '#e2e8f0' : '#1e293b';
+      var pushCtaBg = pushTokens.cta_bg || pushTokens.accent_color || (pushDark ? '#38bdf8' : '#2563eb');
+      var pushCtaTxt = pushTokens.cta_text || computeContrastTextColor(pushCtaBg, pushDark ? '#0f172a' : '#ffffff');
       var pushIcon = sanitizeSafeHref(decision.iconUrl || decision.icon_url || decision.imageUrl || '');
       var pushIconHtml = pushIcon
-        ? '<img src="' + escapeAttr(pushIcon) + '" alt="" width="44" height="44" style="flex:0 0 44px;width:44px;height:44px;object-fit:cover;border-radius:10px;display:block;box-shadow:0 2px 8px rgba(0,0,0,0.25)"/>'
+        ? '<img src="' + escapeAttr(pushIcon) + '" alt="" width="44" height="44" style="flex:0 0 44px;width:44px;height:44px;object-fit:cover;border-radius:10px;display:block;box-shadow:0 2px 8px rgba(15,23,42,' + (pushDark ? '0.28' : '0.12') + ')"/>'
         : '';
       var pushCtaLabel = escapeAttr(decision.cta || 'Open');
       var pushCtaHtml = pushHref
@@ -1226,11 +1433,11 @@
       // Padding-top (34px) clears even a 28px-tall top-right compliance pill (Ad · Do Not Sell · ⓘ · ✕)
       // while 44x44 icon + copy + CTA fit cleanly inside 100px toast height with 0px overlap or clipping.
       body =
-        '<div data-adsos-push-card="1" style="display:flex;align-items:center;gap:10px;width:100%;height:100%;padding:34px 12px 10px;box-sizing:border-box;background:linear-gradient(135deg,rgba(15,23,42,0.96),rgba(30,41,59,0.92));color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;overflow:hidden">' +
+        '<div data-adsos-push-card="1" data-adsos-theme="' + (pushDark ? 'dark' : 'light') + '" style="display:flex;align-items:center;gap:10px;width:100%;height:100%;padding:34px 12px 10px;box-sizing:border-box;background:' + pushCardBg + ';color:' + pushTitleCol + ';font-family:system-ui,-apple-system,sans-serif;overflow:hidden">' +
         pushIconHtml +
         '<div data-adsos-push-copy="1" style="flex:1 1 auto;min-width:0;overflow:hidden">' +
-        '<div data-adsos-push-title="1" style="font-size:13px;font-weight:700;line-height:1.25;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeAttr(decision.title || '') + '</div>' +
-        (decision.body ? '<div data-adsos-push-body="1" style="font-size:11px;line-height:1.3;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px">' + escapeAttr(decision.body) + '</div>' : '') +
+        '<div data-adsos-push-title="1" style="font-size:13px;font-weight:700;line-height:1.25;color:' + pushTitleCol + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeAttr(decision.title || '') + '</div>' +
+        (decision.body ? '<div data-adsos-push-body="1" style="font-size:11px;line-height:1.3;color:' + pushBodyCol + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px">' + escapeAttr(decision.body) + '</div>' : '') +
         '</div>' +
         pushCtaHtml +
         '</div>';
@@ -1240,20 +1447,52 @@
       : '';
     var isFullViewportOverlay = (tpl.position === 'overlay' || tpl.position === 'fullscreen');
     var fixedMaxH = h + 44;
+    var cappedH = 0;
+    var mobileVp = isMobileViewport();
     // UX-4 (Coalition for Better Ads): cap mobile sticky_bar height to <= min(90px, 15% viewport height).
-    if (key === 'sticky_bar' && typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 768) {
+    if (key === 'sticky_bar' && mobileVp) {
       var mobVh = (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight : 667;
       var mobCapH = Math.max(44, Math.min(90, Math.floor(mobVh * 0.15)));
       if (h > mobCapH) h = mobCapH;
       fixedMaxH = mobCapH;
+      cappedH = mobCapH;
+    } else if (key === 'sticky_bar') {
+      cappedH = fixedMaxH;
+    }
+    var baseCss = tpl.css;
+    // V1: Host-adaptive frosted light/dark glass chrome for in_page_push & floating/slider/layer wrappers
+    // so light host pages NEVER render dark text on a dark navy glass surface.
+    if (key === 'in_page_push') {
+      var pushWrapSurface = isDarkSurface
+        ? 'background:rgba(15,23,42,0.94);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(0,0,0,.42);'
+        : 'background:rgba(255,255,255,0.96);color:#0f172a;border:1px solid rgba(15,23,42,0.14);box-shadow:0 12px 32px rgba(15,23,42,.16);';
+      var pushWrapPos = mobileVp
+        ? 'position:fixed;top:12px;right:12px;z-index:2147483200;width:min(340px,calc(100vw - 24px));max-width:calc(100vw - 24px);'
+        : 'position:fixed;top:16px;right:16px;z-index:2147483200;width:340px;max-width:calc(100vw - 32px);';
+      baseCss = pushWrapPos + 'padding:0;border-radius:14px;' + pushWrapSurface + 'backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:hidden;box-sizing:border-box;pointer-events:none;transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .28s ease;';
+    } else if (key === 'floating' || key === 'slider' || key === 'layer') {
+      var floatWrapSurface = isDarkSurface
+        ? 'background:rgba(15,23,42,0.94);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(0,0,0,.42);'
+        : 'background:rgba(255,255,255,0.96);color:#0f172a;border:1px solid rgba(15,23,42,0.14);box-shadow:0 12px 32px rgba(15,23,42,.16);';
+      if (mobileVp) {
+        // V2: Compact mobile floating/slider to <= 100px tall and <= calc(100vw - 24px) wide.
+        var mobFloatH = Math.min(h > 0 ? h : 100, 100);
+        h = mobFloatH;
+        cappedH = 100;
+        baseCss = 'position:fixed;right:12px;bottom:12px;z-index:2147483100;width:min(' + w + 'px,calc(100vw - 24px));max-width:calc(100vw - 24px);height:' + mobFloatH + 'px;max-height:100px;' + floatWrapSurface + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;';
+      } else {
+        baseCss = 'position:fixed;right:16px;bottom:16px;z-index:2147483100;max-width:calc(100vw - 32px);' + floatWrapSurface + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;';
+      }
     }
     var styleStr = tpl.fixedHeight
-      ? (tpl.css + 'width:100%;max-width:' + w + 'px;min-height:' + h + 'px;max-height:' + fixedMaxH + 'px;')
+      ? (baseCss + 'width:100%;max-width:' + (mobileVp && key === 'in_page_push' ? 'calc(100vw - 24px)' : (w + 'px')) + ';min-height:' + h + 'px;max-height:' + fixedMaxH + 'px;')
       : tpl.fluidHeight
-        ? tpl.css
+        ? baseCss
         : isFullViewportOverlay
-          ? (tpl.css + 'width:100vw;height:100vh;max-width:100vw;max-height:100vh;overflow:auto;box-sizing:border-box;')
-          : (tpl.css + 'aspect-ratio:' + aspect + ';');
+          ? (baseCss + 'width:100vw;height:100vh;max-width:100vw;max-height:100vh;overflow:auto;box-sizing:border-box;')
+          : (mobileVp && (key === 'floating' || key === 'slider' || key === 'layer'))
+            ? baseCss
+            : (baseCss + 'aspect-ratio:' + aspect + ';');
     return {
       format: key,
       role: tpl.role,
@@ -1262,7 +1501,7 @@
       fluidHeight: Boolean(tpl.fluidHeight),
       responsiveFrame: Boolean(tpl.responsiveFrame),
       isFullViewportOverlay: isFullViewportOverlay,
-      cappedHeight: key === 'sticky_bar' ? fixedMaxH : 0,
+      cappedHeight: cappedH,
       aspectRatio: aspect,
       countdownSec: Math.min(5, tpl.countdownSec || 0),
       innerHtml: body,
@@ -2043,8 +2282,14 @@
       'var nextEl=v.nextElementSibling;' +
       'var stage=document.createElement("div");stage.setAttribute("data-adsos-video-stage","1");' +
       'stage.style.cssText="position:relative;flex:1 1 auto;min-height:0;width:100%;overflow:hidden;background:#0f172a;";' +
-      'if(vp)vp.insertBefore(stage,v);stage.appendChild(v);' +
-      'v.style.cssText="width:100%;height:100%;object-fit:cover;background:#0f172a;display:block;";' +
+      'if(vp)vp.insertBefore(stage,v);' +
+      'var effectivePoster=v.getAttribute("poster")||fallbackPoster||"";' +
+      'var posterImg=null;' +
+      'if(effectivePoster){posterImg=document.createElement("img");posterImg.setAttribute("data-adsos-video-poster","1");posterImg.src=effectivePoster;posterImg.alt="";posterImg.style.cssText="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;z-index:1;display:block;";stage.appendChild(posterImg);}' +
+      'stage.appendChild(v);' +
+      'v.style.cssText="position:relative;z-index:2;width:100%;height:100%;object-fit:cover;background:transparent;display:block;";' +
+      'function hidePosterOnFrame(){if(posterImg&&((v.readyState>=2&&v.videoWidth>0)||v.currentTime>0)){posterImg.style.display="none";}}' +
+      'v.addEventListener("loadeddata",hidePosterOnFrame);v.addEventListener("playing",hidePosterOnFrame);v.addEventListener("timeupdate",hidePosterOnFrame);' +
       'var pill=document.createElement("div");pill.setAttribute("data-adsos-video-countdown","1");' +
       'pill.style.cssText="position:absolute;top:10px;left:10px;z-index:6;padding:3px 9px;border-radius:999px;background:rgba(15,23,42,0.74);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,0.16);color:#f8fafc;font:600 11px/1.3 system-ui,-apple-system,sans-serif;pointer-events:none;";' +
       'pill.textContent="Ad";stage.appendChild(pill);' +
@@ -2124,12 +2369,13 @@
       '})();<\/script>';
     var docDark = Boolean(docOpts && docOpts.darkMode);
     var docBg = sanitizeSafeCssColor((docOpts && docOpts.bgColor) || '') || (docDark ? '#0f172a' : 'transparent');
+    var docText = sanitizeSafeCssColor((docOpts && docOpts.textColor) || '') || (docDark ? '#f8fafc' : '#0f172a');
     var docScheme = docDark ? 'dark' : 'light';
     var docStyle = fluidHeight
-      ? ('html,body{margin:0;padding:0;width:100%;height:auto;overflow:visible;box-sizing:border-box;background:' + docBg + ';color-scheme:' + docScheme + '}img{max-width:100%;height:auto}')
+      ? ('html,body{margin:0;padding:0;width:100%;height:auto;overflow:visible;box-sizing:border-box;background:' + docBg + ';color:' + docText + ';color-scheme:' + docScheme + '}img{max-width:100%;height:auto}')
       : responsiveFrame
-        ? ('html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;box-sizing:border-box;background:#0f172a;color-scheme:dark}')
-        : ('html,body{margin:0;padding:0;width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';overflow:hidden;background:' + docBg + ';color-scheme:' + docScheme + '}');
+        ? ('html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;box-sizing:border-box;background:#0f172a;color:#f8fafc;color-scheme:dark}')
+        : ('html,body{margin:0;padding:0;width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';overflow:hidden;background:' + docBg + ';color:' + docText + ';color-scheme:' + docScheme + '}');
     return (
       '<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
       csp +
@@ -3433,6 +3679,7 @@
                 dismissTarget.setAttribute('data-adsos-closed', '1');
               }
               unregisterMountedSlot(dismissTarget);
+              unregisterFixedEdgeOverlay(dismissTarget);
               dismissTarget.innerHTML = '';
               var badge = document.createElement('div');
               badge.setAttribute('data-adsos-feedback-confirmed', '1');
@@ -3542,8 +3789,12 @@
         if (dismissTarget) {
           if (typeof dismissTarget.setAttribute === 'function') dismissTarget.setAttribute('data-adsos-closed', '1');
           dismissTarget.innerHTML = '';
-          if (dismissTarget.style) dismissTarget.style.display = 'none';
+          if (dismissTarget.style) {
+            dismissTarget.style.display = 'none';
+            dismissTarget.style.minHeight = '0px';
+          }
           unregisterMountedSlot(dismissTarget);
+          unregisterFixedEdgeOverlay(dismissTarget);
         }
         if (typeof opts.onClose === 'function') opts.onClose();
       };
@@ -3561,11 +3812,17 @@
     }
     bar.appendChild(right);
     if (panel) bar.appendChild(panel);
-    container.appendChild(bar);
+    if (!opts.deferAttach) {
+      container.appendChild(bar);
+    }
     return bar;
   }
 
   function renderPassbackHtml(container, passbackHtml, width, height) {
+    if (!passbackHtml || !String(passbackHtml).trim()) {
+      collapseEmptySlot(container, '');
+      return null;
+    }
     var w = width && width > 0 ? width : 300;
     var h = height && height > 0 ? height : 250;
     var pbWrap = document.createElement('div');
@@ -3649,6 +3906,11 @@
     var height = d.height && d.height > 0 ? d.height : 250;
     var opts = options || {};
     var wasClosedByAdsos = typeof container.getAttribute === 'function' && container.getAttribute('data-adsos-closed') === '1';
+    if (typeof container.__adsosCleanupCompliance__ === 'function') {
+      try { container.__adsosCleanupCompliance__(); } catch (_) {}
+      container.__adsosCleanupCompliance__ = null;
+    }
+    container.__adsosRevealCompliance__ = null;
     container.innerHTML = '';
     // STY-04: restore container visibility on re-render after prior AdsOS close,
     // without forcefully unhiding publisher-hidden (display:none) slots.
@@ -3692,16 +3954,23 @@
       effectivePres = 'native_widget';
     }
     var fmtTpl = buildFormatTemplate(effectivePres, d, '', themeOpts);
-    // UX-4: Cap sticky_bar height on mobile viewports (<= 768px) to <= min(90px, 15% innerHeight).
-    if (fmtTpl && fmtTpl.format === 'sticky_bar' && fmtTpl.cappedHeight > 0 && height > fmtTpl.cappedHeight) {
+    // UX-4 / V2: Cap sticky_bar height & mobile floating/slider height to compact viewport-safe limits.
+    if (fmtTpl && fmtTpl.cappedHeight > 0 && height > fmtTpl.cappedHeight) {
       height = fmtTpl.cappedHeight;
     }
     var rawKindPre = String(d.kind || '').toLowerCase();
     var isFluidPre = Boolean(fmtTpl && fmtTpl.fluidHeight) || rawKindPre === 'native_assets' || rawKindPre === 'dpa' || String(d.format || '').toLowerCase() === 'dpa' || String(d.format || '').toLowerCase() === 'native';
     var isRespPre = Boolean(fmtTpl && fmtTpl.responsiveFrame);
     var isFloatingCorner = Boolean(fmtTpl && (fmtTpl.format === 'in_page_push' || fmtTpl.format === 'floating' || fmtTpl.format === 'layer' || fmtTpl.format === 'slider'));
-    var isFixedChromePre = Boolean(fmtTpl && (fmtTpl.isFullViewportOverlay || fmtTpl.format === 'sticky_bar' || isFloatingCorner));
-    var frameInitBg = themeCtx.tokens.bg_color || (themeCtx.darkMode ? '#0f172a' : 'transparent');
+    var isStickyBar = Boolean(fmtTpl && fmtTpl.format === 'sticky_bar');
+    var isFixedChromePre = Boolean(fmtTpl && (fmtTpl.isFullViewportOverlay || isStickyBar || isFloatingCorner));
+    var isPushLight = Boolean(fmtTpl && fmtTpl.format === 'in_page_push' && !themeCtx.darkMode);
+    var frameInitBg = (fmtTpl && fmtTpl.format === 'in_page_push')
+      ? (isPushLight ? 'rgba(255,255,255,0.96)' : 'rgba(15,23,42,0.94)')
+      : (themeCtx.tokens.bg_color || (themeCtx.darkMode ? '#0f172a' : 'transparent'));
+    var frameInitText = (fmtTpl && fmtTpl.format === 'in_page_push')
+      ? (isPushLight ? '#0f172a' : '#f8fafc')
+      : (themeCtx.tokens.text_color || (themeCtx.darkMode ? '#f8fafc' : '#0f172a'));
     var frameColorScheme = themeCtx.darkMode ? 'dark' : 'light';
     var attrFluidMode = typeof container.getAttribute === 'function'
       ? String(container.getAttribute('data-adsos-size-mode') || container.getAttribute('data-size-mode') || '').toLowerCase().trim()
@@ -3710,14 +3979,17 @@
     var isFluidContainer = attrFluidMode === 'fluid' || attrFluidMode === 'responsive' || cfgFluidMode === 'fluid' || cfgFluidMode === 'responsive';
     var wantResponsiveScale = Boolean(zc.responsiveScale === true || d.responsive === true || isFluidContainer);
     // Exact width x height (0px inflation) with position:relative;overflow:hidden on standard IAB slots;
-    // fluid height on native/DPA/carousel; clean unset on full-viewport overlays & non-blocking corner floats.
+    // fluid height on native/DPA/carousel; 0px flow height on fixed-edge sticky/push/floating placeholders & overlays.
     if (container.style) {
       container.style.aspectRatio = '';
+      container.style.maxHeight = '';
+      container.style.height = '';
       if (fmtTpl && fmtTpl.isFullViewportOverlay) {
         container.style.minHeight = '';
-      } else if (isFloatingCorner) {
-        // UX-4: Fixed corner push/floating/slider placeholder takes 0px flow and never intercepts clicks on host links.
+      } else if (isFloatingCorner || isStickyBar) {
+        // UX-4 / V3: Fixed-edge sticky_bar/push/floating/slider host placeholder takes 0px flow height and never blocks clicks.
         container.style.minHeight = '0px';
+        container.style.height = 'auto';
         container.style.pointerEvents = 'none';
       } else if (isFluidPre) {
         container.style.position = container.style.position || 'relative';
@@ -3745,7 +4017,7 @@
           container.style.minHeight = height + 'px';
         }
       } else {
-        container.style.minHeight = height + 'px';
+        container.style.minHeight = '0px';
       }
     }
     var passbackType = String(d.passbackType || d.passback_type || '').toLowerCase();
@@ -3761,6 +4033,18 @@
     if ((d.passback === true || passbackHtml) && !d.html && !d.bundleUrl) {
       container.__adsosViewTarget__ = container;
       return renderPassbackHtml(container, passbackHtml, width, height);
+    }
+    var hasAnyCreativePayload = Boolean(
+      (styleInfo.active && styleInfo.l3Url) ||
+      d.html || d.bundleUrl || d.bundle_url || d.bundleIndexUrl ||
+      d.imageUrl || d.videoUrl || d.title || d.body ||
+      (Array.isArray(d.products) && d.products.length > 0) ||
+      (Array.isArray(d.items) && d.items.length > 0) ||
+      opts.sandboxOrigin || d.sandboxOrigin || opts.useRemoteSandboxFrame
+    );
+    if (!hasAnyCreativePayload) {
+      collapseEmptySlot(container, '');
+      return null;
     }
     var isBoundCustomStylePkg = Boolean(styleInfo.active && styleInfo.styleId && styleInfo.styleId !== 'zone-controls');
     var compDecision = isBoundCustomStylePkg
@@ -3779,6 +4063,7 @@
     var mount = container;
     var isOverlay = Boolean(fmtTpl && (fmtTpl.format === 'interstitial' || fmtTpl.format === 'interstitial_countdown' || fmtTpl.format === 'rewarded_card' || fmtTpl.format === 'takeover'));
     var isFixedChrome = Boolean(fmtTpl && (isOverlay || fmtTpl.format === 'sticky_bar' || isFloatingCorner));
+    var deferCompAttach = Boolean(opts.deferComplianceUntilRendered === true && !isOverlay);
     var overlayCardWidth = isOverlay ? Math.max(width, 320) : width;
     var needsEndCardFrame = Boolean(isOverlay && fmtTpl && fmtTpl.format !== 'takeover' && (width < 320 || height < 320));
     var countdownTimer = null;
@@ -3786,6 +4071,8 @@
     var outStreamObserver = null;
     var responsiveCleanup = null;
     var inlineComplianceBar = null;
+    var activeCompBar = null;
+    var compAttachParent = null;
     function clearFormatTimers() {
       if (countdownTimer) {
         clearInterval(countdownTimer);
@@ -3806,9 +4093,13 @@
       if (inlineComplianceBar && typeof inlineComplianceBar.__adsosCleanup__ === 'function') {
         inlineComplianceBar.__adsosCleanup__();
       }
+      if (activeCompBar && activeCompBar !== inlineComplianceBar && typeof activeCompBar.__adsosCleanup__ === 'function') {
+        activeCompBar.__adsosCleanup__();
+      }
     }
     var wrappedOnClose = function () {
       clearFormatTimers();
+      unregisterFixedEdgeOverlay(container);
       if (typeof opts.onClose === 'function') opts.onClose();
     };
     if (fmtTpl && typeof document !== 'undefined') {
@@ -3819,10 +4110,14 @@
       var compBarEl = null;
       container.appendChild(wrapper);
       mount = wrapper;
+      compAttachParent = wrapper;
       // STY-04: observe the visible overlay/fixed element itself rather than the host placeholder.
       container.__adsosViewTarget__ = isFixedChrome ? wrapper : container;
+      if (isFixedEdgeOverlayFormat(fmtTpl.format)) {
+        registerFixedEdgeOverlay(container, wrapper, fmtTpl.format, height);
+      }
       if (!isFixedChrome) {
-        compBarEl = renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { isDismissible: Boolean(fmtTpl.dismissible), dismissTarget: container, onClose: wrappedOnClose }));
+        compBarEl = renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { isDismissible: Boolean(fmtTpl.dismissible), dismissTarget: container, onClose: wrappedOnClose, deferAttach: deferCompAttach }));
         inlineComplianceBar = compBarEl;
       } else {
         compBarEl = renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, {
@@ -3833,8 +4128,10 @@
           isDismissible: Boolean(fmtTpl.dismissible),
           dismissTarget: container,
           onClose: wrappedOnClose,
+          deferAttach: deferCompAttach,
         }));
       }
+      activeCompBar = compBarEl;
       if ((fmtTpl.format === 'interstitial_countdown' || fmtTpl.format === 'rewarded_card') && typeof document.createElement === 'function') {
         var rawSec = typeof opts.countdownSec === 'number' ? Math.max(0, Math.floor(opts.countdownSec)) : (fmtTpl.countdownSec || 5);
         var totalSec = Math.min(5, rawSec);
@@ -3927,7 +4224,22 @@
       }
     } else {
       container.__adsosViewTarget__ = container;
-      inlineComplianceBar = renderComplianceChrome(container, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { dismissTarget: container, onClose: wrappedOnClose }));
+      compAttachParent = container;
+      inlineComplianceBar = renderComplianceChrome(container, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { dismissTarget: container, onClose: wrappedOnClose, deferAttach: deferCompAttach }));
+      activeCompBar = inlineComplianceBar;
+    }
+    // V3: Mount deferred compliance pill ONLY after creative content actually renders (data-filled="1" && data-rendered="1").
+    container.__adsosCleanupCompliance__ = clearFormatTimers;
+    if (deferCompAttach && activeCompBar && compAttachParent) {
+      var compRevealed = false;
+      container.__adsosRevealCompliance__ = function () {
+        if (compRevealed || !activeCompBar || !compAttachParent) return;
+        if (isElementHiddenOrClosed(container)) return;
+        compRevealed = true;
+        if (typeof compAttachParent.appendChild === 'function') {
+          compAttachParent.appendChild(activeCompBar);
+        }
+      };
     }
     // Keep container overflow:hidden for strict 0px IAB slot clipping, temporarily opening to visible while feedback popover is expanded.
     if (inlineComplianceBar && !isFixedChrome && container.style && typeof inlineComplianceBar.querySelector === 'function') {
@@ -4009,7 +4321,7 @@
 
     var rawKind = String(d.kind || '').toLowerCase();
     var isUnsafeInlineKind = rawKind === 'html' || rawKind === 'third_party' || rawKind === 'html5' || rawKind === 'html5_bundle' || isExternalDspDecision(d, opts) || Boolean(d.bundleUrl || d.bundle_url || d.bundleIndexUrl);
-    var hasRawHtmlPayload = Boolean(d.html) && d.structuredTemplate !== true;
+    var hasRawHtmlPayload = Boolean(d.html) && !isSynthesizedNativeCardHtml(d);
     var isDpaDecision = Array.isArray(d.products) && d.products.length > 0 && (effectivePres === 'dpa' || effectivePres === 'carousel' || rawKind === 'dpa' || String(d.format || '').toLowerCase() === 'dpa');
     var isNativeDecision = (fmtTpl && (fmtTpl.format === 'native_widget' || fmtTpl.format === 'native_feed' || fmtTpl.format === 'native_content')) || rawKind === 'native_assets';
     var isRichFmtTpl = Boolean(fmtTpl && (fmtTpl.format === 'native_widget' || fmtTpl.format === 'native_feed' || fmtTpl.format === 'native_content' || fmtTpl.format === 'dpa' || fmtTpl.format === 'carousel' || fmtTpl.format === 'in_page_push') && fmtTpl.innerHtml);
@@ -4272,7 +4584,7 @@
       iframe.src = remoteFrameUrl;
       expectedMsgOrigin = new URL(remoteFrameUrl).origin;
     } else {
-      var sandboxHtml = (isDpaDecision && effectiveHtml) ? effectiveHtml : (d.html ? String(d.html) : effectiveHtml);
+      var sandboxHtml = ((isDpaDecision || (isRichFmtTpl && !hasRawHtmlPayload)) && effectiveHtml) ? effectiveHtml : (d.html ? String(d.html) : effectiveHtml);
       iframe.setAttribute('data-isolation', 'srcdoc');
       var allowHttpLandingUrls = Boolean(
         (d && d.compliance && d.compliance.allow_http_landing_urls === true) ||
@@ -4308,6 +4620,7 @@
         posterUrl: d.imageUrl || '',
         darkMode: themeCtx.darkMode,
         bgColor: frameInitBg,
+        textColor: frameInitText,
       });
       expectedMsgOrigin = 'null';
     }
@@ -4606,8 +4919,28 @@
         if (vp && typeof vp.insertBefore === 'function') {
           vp.insertBefore(stage, v);
         }
+        var effectiveInlinePoster = sanitizeSafeHref((typeof v.getAttribute === 'function' && v.getAttribute('poster')) || fallbackPoster || '');
+        var inlinePosterImg = null;
+        if (effectiveInlinePoster && typeof stage.appendChild === 'function') {
+          inlinePosterImg = document.createElement('img');
+          inlinePosterImg.setAttribute('data-adsos-video-poster', '1');
+          inlinePosterImg.src = effectiveInlinePoster;
+          inlinePosterImg.alt = '';
+          inlinePosterImg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;z-index:1;display:block;';
+          stage.appendChild(inlinePosterImg);
+        }
         if (typeof stage.appendChild === 'function') stage.appendChild(v);
-        if (v.style) v.style.cssText = 'width:100%;height:100%;object-fit:cover;background:#0f172a;display:block;';
+        if (v.style) v.style.cssText = 'position:relative;z-index:2;width:100%;height:100%;object-fit:cover;background:transparent;display:block;';
+        if (inlinePosterImg && typeof v.addEventListener === 'function') {
+          var hideInlinePoster = function () {
+            if (inlinePosterImg && inlinePosterImg.style && ((v.readyState >= 2 && v.videoWidth > 0) || v.currentTime > 0)) {
+              inlinePosterImg.style.display = 'none';
+            }
+          };
+          v.addEventListener('loadeddata', hideInlinePoster);
+          v.addEventListener('playing', hideInlinePoster);
+          v.addEventListener('timeupdate', hideInlinePoster);
+        }
 
         var pill = document.createElement('div');
         pill.setAttribute('data-adsos-video-countdown', '1');
@@ -5899,6 +6232,10 @@
     apiVersion: API_VERSION,
     styleSchemaVersion: STYLE_SCHEMA_VERSION,
     getMountedSlotCount: getMountedSlotCount,
+    getActiveFixedEdgeOverlayCount: getActiveFixedEdgeOverlayCount,
+    isFixedEdgeOverlayFormat: isFixedEdgeOverlayFormat,
+    recomputeFixedEdgeOverlayOffsets: recomputeFixedEdgeOverlayOffsets,
+    collapseEmptySlot: collapseEmptySlot,
     resetPageState: resetPageState,
     isHiddenAfterClick: isHiddenAfterClick,
     recordHideAfterClick: recordHideAfterClick,
@@ -5967,49 +6304,61 @@
             passbackType: (topGam || decGam) ? 'gam_passback' : (d && (d.passbackType || d.passback_type) || 'html'),
             gamPassback: gamPayload,
           });
-          sdk.renderAd(slot, pbDecision, config.renderOptions || {});
-          slot.setAttribute('data-filled', '0');
+          if (pbDecision.passbackType !== 'gam_passback' && !String(pbHtml || '').trim()) {
+            collapseEmptySlot(slot, '');
+          } else {
+            sdk.renderAd(slot, pbDecision, config.renderOptions || {});
+            slot.setAttribute('data-filled', '0');
+          }
           slot.setAttribute('data-passback', '1');
           return res;
         }
         if (!res.ok || !d) {
-          slot.setAttribute('data-filled', '0');
+          collapseEmptySlot(slot, '');
+          unregisterMountedSlot(slot);
           return res;
         }
         var dZc = normalizeZoneControls(d.zoneControls || d.zone_controls);
         // UX-2: Respect polite session dismiss cooldown on floating/sticky/push/overlay formats unless explicitly overridden.
         var cooldownZid = effectiveConfig.zoneId || d.servedZoneId || d.requestedZoneId || '';
-        var presKeyInit = String(d.presentation || '').toLowerCase();
+        var presKeyInit = String(d.presentation || effectiveConfig.presentation || '').toLowerCase();
         var isFloatingCooldownFmt = Boolean(
           presKeyInit === 'interstitial' || presKeyInit === 'interstitial_countdown' || presKeyInit === 'rewarded_card' ||
           presKeyInit === 'takeover' || presKeyInit === 'sticky_bar' || presKeyInit === 'slider' ||
           presKeyInit === 'floating' || presKeyInit === 'layer' || presKeyInit === 'in_page_push'
         );
         if (cooldownZid && isFloatingCooldownFmt && effectiveConfig.ignoreDismissCooldown !== true && isZoneDismissedInSession(cooldownZid)) {
-          slot.setAttribute('data-filled', '0');
-          slot.setAttribute('data-adsos-skipped', 'dismiss_cooldown');
+          collapseEmptySlot(slot, 'dismiss_cooldown');
           unregisterMountedSlot(slot);
           void sdk.releaseOnNoRender('dismiss_cooldown');
           return Object.assign({}, res, { skipped: 'dismiss_cooldown' });
         }
         // Advertiser hideAfterClickSec suppression on re-fetch
         if (d.campaignId && isHiddenAfterClick(effectiveConfig.zoneId || d.servedZoneId || '', d.campaignId)) {
-          slot.setAttribute('data-filled', '0');
+          collapseEmptySlot(slot, 'hidden_after_click');
           slot.setAttribute('data-adsos-hidden-after-click', '1');
-          if (slot.style) slot.style.display = 'none';
           unregisterMountedSlot(slot);
           void sdk.releaseOnNoRender('hidden_after_click');
           return Object.assign({}, res, { skipped: 'hidden_after_click' });
         }
+        // V2: Mobile (<= 768px) Viewport Overlay Courtesy Cap — at most 1 active fixed-edge overlay per page.
+        if (isMobileViewport() && isFixedEdgeOverlayFormat(presKeyInit) && hasOtherActiveFixedEdgeOverlay(slot)) {
+          collapseEmptySlot(slot, 'mobile_overlay_courtesy_cap');
+          unregisterMountedSlot(slot);
+          void sdk.releaseOnNoRender('mobile_overlay_courtesy_cap');
+          return Object.assign({}, res, { skipped: 'mobile_overlay_courtesy_cap' });
+        }
         // Publisher maxAdsPerPage cap enforcement: release excess reservation cleanly
         var effMaxAds = dZc.maxAdsPerPage || cfgMaxAds || 0;
         if (effMaxAds > 0 && !isSlotMounted(slot) && getMountedSlotCount() >= effMaxAds) {
-          slot.setAttribute('data-filled', '0');
-          slot.setAttribute('data-adsos-skipped', 'max_ads_per_page');
+          collapseEmptySlot(slot, 'max_ads_per_page');
           void sdk.releaseOnNoRender('max_ads_per_page');
           return Object.assign({}, res, { skipped: 'max_ads_per_page' });
         }
         registerMountedSlot(slot);
+        if (isFixedEdgeOverlayFormat(presKeyInit)) {
+          registerFixedEdgeOverlay(slot, null, presKeyInit, d.height || 0);
+        }
         var closedByUser = false;
         var renderObserver = null;
         var viewObserver = null;
@@ -6021,6 +6370,7 @@
         var cancelSlotLifecycle = function () {
           closedByUser = true;
           unregisterMountedSlot(slot);
+          unregisterFixedEdgeOverlay(slot);
           if (renderObserver && typeof renderObserver.cancel === 'function') renderObserver.cancel();
           if (viewObserver && typeof viewObserver.disconnect === 'function') viewObserver.disconnect();
           if (impGateObserver && typeof impGateObserver.disconnect === 'function') impGateObserver.disconnect();
@@ -6044,6 +6394,7 @@
           decision: d,
         }, effectiveConfig.renderOptions || {}, {
           deferVerification: true,
+          deferComplianceUntilRendered: true,
           onMuteOrDismiss: function () {
             cancelSlotLifecycle();
           },
@@ -6075,14 +6426,19 @@
           onLoaded: function () {
             // STY-04: suppress impression & viewability reporting if slot was closed or hidden.
             if (closedByUser || isElementHiddenOrClosed(slot) || (viewTarget !== slot && isElementHiddenOrClosed(viewTarget))) {
-              slot.setAttribute('data-filled', '0');
-              slot.setAttribute('data-rendered', '0');
+              collapseEmptySlot(slot, '');
               unregisterMountedSlot(slot);
               void sdk.releaseOnNoRender('container_hidden_or_closed');
               return;
             }
             slot.setAttribute('data-filled', '1');
             slot.setAttribute('data-rendered', '1');
+            if (typeof slot.__adsosRevealCompliance__ === 'function') {
+              slot.__adsosRevealCompliance__();
+            }
+            if (isFixedEdgeOverlayFormat(presKeyInit)) {
+              recomputeFixedEdgeOverlayOffsets();
+            }
             if (require1px && typeof IntersectionObserver !== 'undefined') {
               slot.setAttribute('data-adsos-imp-gated', 'viewport_1px');
               impGateObserver = observeViewport1px(viewTarget, function () {
@@ -6141,8 +6497,7 @@
             }
           },
           onError: function (reason) {
-            slot.setAttribute('data-filled', '0');
-            slot.setAttribute('data-rendered', '0');
+            collapseEmptySlot(slot, '');
             unregisterMountedSlot(slot);
             void sdk.releaseOnNoRender(reason);
           },
@@ -6191,19 +6546,30 @@
             var itemGam = Boolean(item.passback_type === 'gam_passback' || item.passbackType === 'gam_passback' || item.gam_passback || item.gamPassback);
             if (!item.decision && (item.passback === true || item.passback_html || itemGam)) {
               var pbSlotSdk = createPublisherSdk(Object.assign({}, cfg, { zoneId: slotZoneMap[sid] || firstZone }));
-              pbSlotSdk.renderAd(el, {
-                passback: true,
-                passbackHtml: item.passback_html || item.passbackHtml || '',
-                passbackType: itemGam ? 'gam_passback' : 'html',
-                gamPassback: item.gam_passback || item.gamPassback || null,
-              }, cfg.renderOptions || {});
+              var spcPbHtml = item.passback_html || item.passbackHtml || '';
+              if (!itemGam && !String(spcPbHtml || '').trim()) {
+                collapseEmptySlot(el, '');
+              } else {
+                pbSlotSdk.renderAd(el, {
+                  passback: true,
+                  passbackHtml: spcPbHtml,
+                  passbackType: itemGam ? 'gam_passback' : 'html',
+                  gamPassback: item.gam_passback || item.gamPassback || null,
+                }, cfg.renderOptions || {});
+                if (typeof el.setAttribute === 'function') {
+                  el.setAttribute('data-filled', '0');
+                }
+              }
               if (typeof el.setAttribute === 'function') {
-                el.setAttribute('data-filled', '0');
                 el.setAttribute('data-passback', '1');
               }
               return;
             }
-            if (!item.decision) return;
+            if (!item.decision) {
+              collapseEmptySlot(el, '');
+              unregisterMountedSlot(el);
+              return;
+            }
             var d = item.decision;
             var trk = d.trackers || {};
             var slotZoneId = slotZoneMap[sid] || d.servedZoneId || d.requestedZoneId || firstZone;
@@ -6230,35 +6596,37 @@
               spcPresKey === 'floating' || spcPresKey === 'layer' || spcPresKey === 'in_page_push'
             );
             if (slotZoneId && spcIsFloating && cfg.ignoreDismissCooldown !== true && isZoneDismissedInSession(slotZoneId)) {
-              if (typeof el.setAttribute === 'function') {
-                el.setAttribute('data-filled', '0');
-                el.setAttribute('data-adsos-skipped', 'dismiss_cooldown');
-              }
+              collapseEmptySlot(el, 'dismiss_cooldown');
               unregisterMountedSlot(el);
               void slotSdk.releaseOnNoRender('dismiss_cooldown');
               return;
             }
             if (d.campaignId && isHiddenAfterClick(slotZoneId, d.campaignId)) {
+              collapseEmptySlot(el, 'hidden_after_click');
               if (typeof el.setAttribute === 'function') {
-                el.setAttribute('data-filled', '0');
                 el.setAttribute('data-adsos-hidden-after-click', '1');
               }
-              if (el.style) el.style.display = 'none';
               unregisterMountedSlot(el);
               void slotSdk.releaseOnNoRender('hidden_after_click');
+              return;
+            }
+            if (isMobileViewport() && isFixedEdgeOverlayFormat(spcPresKey) && hasOtherActiveFixedEdgeOverlay(el)) {
+              collapseEmptySlot(el, 'mobile_overlay_courtesy_cap');
+              unregisterMountedSlot(el);
+              void slotSdk.releaseOnNoRender('mobile_overlay_courtesy_cap');
               return;
             }
             var attrMaxAds = typeof el.getAttribute === 'function' ? parseInt(el.getAttribute('data-adsos-max-ads-per-page') || '0', 10) || 0 : 0;
             var effMaxAds = dZc.maxAdsPerPage || Number(cfg.maxAdsPerPage || cfg.max_ads_per_page || attrMaxAds || 0) || 0;
             if (effMaxAds > 0 && !isSlotMounted(el) && getMountedSlotCount() >= effMaxAds) {
-              if (typeof el.setAttribute === 'function') {
-                el.setAttribute('data-filled', '0');
-                el.setAttribute('data-adsos-skipped', 'max_ads_per_page');
-              }
+              collapseEmptySlot(el, 'max_ads_per_page');
               void slotSdk.releaseOnNoRender('max_ads_per_page');
               return;
             }
             registerMountedSlot(el);
+            if (isFixedEdgeOverlayFormat(spcPresKey)) {
+              registerFixedEdgeOverlay(el, null, spcPresKey, d.height || 0);
+            }
             var closedByUser = false;
             var rObs = null;
             var vObs = null;
@@ -6267,6 +6635,7 @@
             var cancelSpcLifecycle = function () {
               closedByUser = true;
               unregisterMountedSlot(el);
+              unregisterFixedEdgeOverlay(el);
               if (rObs && typeof rObs.cancel === 'function') rObs.cancel();
               if (vObs && typeof vObs.disconnect === 'function') vObs.disconnect();
               if (spcImpGate && typeof spcImpGate.disconnect === 'function') spcImpGate.disconnect();
@@ -6295,6 +6664,7 @@
               decision: d,
             }, cfg.renderOptions || {}, {
               deferVerification: true,
+              deferComplianceUntilRendered: true,
               onMuteOrDismiss: cancelSpcLifecycle,
               onClose: cancelSpcLifecycle,
             }));
@@ -6312,10 +6682,7 @@
             rObs = observeAdRender(renderNode, {
               onLoaded: function () {
                 if (closedByUser || isElementHiddenOrClosed(el)) {
-                  if (typeof el.setAttribute === 'function') {
-                    el.setAttribute('data-filled', '0');
-                    el.setAttribute('data-rendered', '0');
-                  }
+                  collapseEmptySlot(el, '');
                   unregisterMountedSlot(el);
                   void slotSdk.releaseOnNoRender('container_hidden_or_closed');
                   return;
@@ -6323,6 +6690,12 @@
                 if (typeof el.setAttribute === 'function') {
                   el.setAttribute('data-filled', '1');
                   el.setAttribute('data-rendered', '1');
+                }
+                if (typeof el.__adsosRevealCompliance__ === 'function') {
+                  el.__adsosRevealCompliance__();
+                }
+                if (isFixedEdgeOverlayFormat(spcPresKey)) {
+                  recomputeFixedEdgeOverlayOffsets();
                 }
                 if (spcRequire1px && typeof IntersectionObserver !== 'undefined') {
                   if (typeof el.setAttribute === 'function') el.setAttribute('data-adsos-imp-gated', 'viewport_1px');
@@ -6381,10 +6754,7 @@
                 }
               },
               onError: function (reason) {
-                if (typeof el.setAttribute === 'function') {
-                  el.setAttribute('data-filled', '0');
-                  el.setAttribute('data-rendered', '0');
-                }
+                collapseEmptySlot(el, '');
                 unregisterMountedSlot(el);
                 void slotSdk.releaseOnNoRender(reason);
               },
@@ -6605,6 +6975,10 @@
     sanitizePublicDecisionPayload: sanitizePublicDecisionPayload,
     buildPublicL3StyleInitMessage: buildPublicL3StyleInitMessage,
     getMountedSlotCount: getMountedSlotCount,
+    getActiveFixedEdgeOverlayCount: getActiveFixedEdgeOverlayCount,
+    isFixedEdgeOverlayFormat: isFixedEdgeOverlayFormat,
+    recomputeFixedEdgeOverlayOffsets: recomputeFixedEdgeOverlayOffsets,
+    collapseEmptySlot: collapseEmptySlot,
     resetPageState: resetPageState,
     buildProductClickHref: buildProductClickHref,
     buildNativeEditorialHtml: buildNativeEditorialHtml,
