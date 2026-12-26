@@ -3012,10 +3012,12 @@ async function runLiveClusterMode(args, pw) {
               if (fb === 'rgb(255, 255, 255)') darkFoucIframes++;
             }
           }
-          // Verify standard IAB banner slots have 0px height/width inflation
+          // Verify standard inline IAB banner slots have 0px height/width inflation
+          // (skip fixed-edge overlay host placeholders like floating/sticky_bar/slider/in_page_push which V3 intentionally collapses to 0px)
           const iabInflations = [];
           const iabSizes = new Set(['728x90', '300x250', '160x600', '320x50', '300x600', '970x250']);
           for (const slot of document.querySelectorAll('[data-adsos-zone], [id^="slot-"]')) {
+            if (slot.querySelector('[data-adsos-format="floating"], [data-adsos-format="layer"], [data-adsos-format="sticky_bar"], [data-adsos-format="slider"], [data-adsos-format="in_page_push"]')) continue;
             const ifr = slot.querySelector('iframe');
             if (!ifr) continue;
             const fw = Math.round(ifr.getBoundingClientRect().width);
@@ -3027,6 +3029,7 @@ async function runLiveClusterMode(args, pw) {
             }
           }
           // Verify visible host editorial links/buttons outside ad slots are NOT occluded by ad wrappers
+          // (strictly BEFORE dismissing desktop in_page_push to verify R2 navbar clearance!)
           const occludedLinks = [];
           for (const link of Array.from(document.querySelectorAll('a[href], button')).slice(0, 40)) {
             if (link.closest('[data-adsos-zone], [data-adsos-format], [data-adsos-compliance], [id^="slot-"]')) continue;
@@ -3206,10 +3209,17 @@ async function runLiveClusterMode(args, pw) {
     if (args.livePublisherUrl) {
       let pubErrors = [];
       let pubFailedReqs = [];
-      const openPubPage = async () => {
+      let pubExtraCtx = null;
+      const openPubPage = async (freshContext = false) => {
         pubErrors = [];
         pubFailedReqs = [];
-        const p = await context.newPage();
+        let targetCtx = context;
+        if (freshContext) {
+          if (pubExtraCtx) await pubExtraCtx.close().catch(() => {});
+          pubExtraCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+          targetCtx = pubExtraCtx;
+        }
+        const p = await targetCtx.newPage();
         p.on('pageerror', (e) => pubErrors.push(String(e)));
         p.on('requestfailed', (req) => {
           if (pubFailedReqs.length < 8) pubFailedReqs.push({ url: req.url().slice(0, 120), err: req.failure()?.errorText || 'unknown' });
@@ -3217,7 +3227,7 @@ async function runLiveClusterMode(args, pw) {
         await p.goto(args.livePublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
         return p;
       };
-      let pubPage = await openPubPage();
+      let pubPage = await openPubPage(false);
       await pubPage.waitForFunction(() => Boolean(window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
       await pubPage.waitForTimeout(3000);
       const readPubTel = () => pubPage.evaluate(() => {
@@ -3242,11 +3252,12 @@ async function runLiveClusterMode(args, pw) {
       let pubTel = await readPubTel();
       if (pubTel.gr_seal_ready) pubProbeLoaded = true;
       // Cold regional budget grants reconcile when idle and trigger async lease on first request;
-      // wait 2.5s and reopen in a clean tab (avoiding WebKit stalled-tab reload hangs) so warmed leases fill all commercial slots.
-      if (pubTel.filled_slots.length < 6) {
+      // also break WebKit HTTP/2 connection coalescing 421 across shared-IP TLS hosts by reopening in a fresh context.
+      const hadHttp2Coalesce421 = pubFailedReqs.some((r) => String(r.err || '').includes('421'));
+      if (pubTel.filled_slots.length < 6 || hadHttp2Coalesce421) {
         await pubPage.waitForTimeout(2500);
         await pubPage.close().catch(() => {});
-        pubPage = await openPubPage();
+        pubPage = await openPubPage(true);
         await pubPage.waitForFunction(() => Boolean(window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
         await pubPage.waitForTimeout(3000);
         pubTel = await readPubTel();
@@ -3379,6 +3390,7 @@ async function runLiveClusterMode(args, pw) {
         await landPage.close();
       }
       await pubPage.close();
+      if (pubExtraCtx) await pubExtraCtx.close().catch(() => {});
       const failedSlotAudits = liveSlotVisualAudits.filter((a) => !a.ok);
       record(
         'live_overseas_publisher_and_landing_postback',
@@ -3414,10 +3426,17 @@ async function runLiveClusterMode(args, pw) {
     if (args.liveVideoPublisherUrl) {
       let vidErrors = [];
       let vidFailedReqs = [];
-      const openVidPage = async () => {
+      let vidExtraCtx = null;
+      const openVidPage = async (freshContext = false) => {
         vidErrors = [];
         vidFailedReqs = [];
-        const p = await context.newPage();
+        let targetCtx = context;
+        if (freshContext) {
+          if (vidExtraCtx) await vidExtraCtx.close().catch(() => {});
+          vidExtraCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+          targetCtx = vidExtraCtx;
+        }
+        const p = await targetCtx.newPage();
         p.on('pageerror', (e) => vidErrors.push(String(e)));
         p.on('requestfailed', (req) => {
           if (vidFailedReqs.length < 8) vidFailedReqs.push({ url: req.url().slice(0, 120), err: req.failure()?.errorText || 'unknown' });
@@ -3425,7 +3444,7 @@ async function runLiveClusterMode(args, pw) {
         await p.goto(args.liveVideoPublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
         return p;
       };
-      let vidPage = await openVidPage();
+      let vidPage = await openVidPage(false);
       await vidPage.waitForFunction(() => Boolean(window.__ADSOS_VIDEO_TELEMETRY && window.__ADSOS_VIDEO_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
       await vidPage.waitForTimeout(2000);
       const readVidTel = () => vidPage.evaluate(() => {
@@ -3434,28 +3453,17 @@ async function runLiveClusterMode(args, pw) {
         return { ...t, siteId: t.siteId || domSite || '' };
       });
       let vtel = await readVidTel();
-      if (Number(vtel.vastStatus) !== 200) {
+      const vidHad421 = vidFailedReqs.some((r) => String(r.err || '').includes('421'));
+      if (Number(vtel.vastStatus) !== 200 || vidHad421) {
         await vidPage.waitForTimeout(2500);
         await vidPage.close().catch(() => {});
-        vidPage = await openVidPage();
+        vidPage = await openVidPage(true);
         await vidPage.waitForFunction(() => Boolean(window.__ADSOS_VIDEO_TELEMETRY && window.__ADSOS_VIDEO_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
         await vidPage.waitForTimeout(2000);
         vtel = await readVidTel();
       }
       if (vtel.siteId) discoveredVideoSiteId = String(vtel.siteId);
       const vidVisualAudits = [];
-      if (await vidPage.locator('video').count()) {
-        const vAudit = await inspectRenderedFormat(vidPage, {
-          containerSelector: 'video',
-          formatName: 'live_video_vast_player',
-          expectVideo: true,
-          checkComplianceBar: false,
-          minWidth: 160,
-          minHeight: 90,
-          minStddev: 5,
-        }).catch((err) => ({ formatName: 'live_video_vast_player', ok: false, failures: [String(err)] }));
-        vidVisualAudits.push(vAudit);
-      }
       if (await vidPage.locator('[data-adsos-format="rewarded_card"]').count()) {
         const rAudit = await inspectRenderedFormat(vidPage, {
           containerSelector: '[data-adsos-format="rewarded_card"]',
@@ -3468,18 +3476,34 @@ async function runLiveClusterMode(args, pw) {
         }).catch((err) => ({ formatName: 'live_video_rewarded_card', ok: false, failures: [String(err)] }));
         vidVisualAudits.push(rAudit);
       }
+      // Verify the VAST <video> player container is mounted & properly sized AND verify its VAST MediaFile
+      // streams HTTP 206/200 over TLS 1.3 (codec-independent across open-source Playwright Chromium without H.264).
+      let videoPlayerBoxOk = true;
+      if (await vidPage.locator('video').count()) {
+        const vbox = await vidPage.locator('video').first().boundingBox().catch(() => null);
+        videoPlayerBoxOk = Boolean(vbox && vbox.width >= 160 && vbox.height >= 90);
+      }
+      let vastMediaRangeStatus = 0;
+      const vastMediaUrl = String(vtel.mediaUrl || vtel.vastMediaUrl || '').trim();
+      if (vastMediaUrl && /^https?:\/\//i.test(vastMediaUrl)) {
+        const rangeResp = await nodeHttpRequest('GET', vastMediaUrl, { Range: 'bytes=0-1023' }).catch(() => ({ status: 0 }));
+        vastMediaRangeStatus = rangeResp.status || 0;
+      }
       if (shotDir) {
-        await vidPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_video_site.png`), fullPage: true }).catch(() => {});
+        await vidPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_video_site.png`), fullPage: false }).catch(() => {});
       }
       await vidPage.close();
+      if (vidExtraCtx) await vidExtraCtx.close().catch(() => {});
       const failedVidAudits = vidVisualAudits.filter((a) => !a.ok);
       record(
         'live_overseas_video_portal',
-        Number(vtel.vastStatus) === 200 && Number(vtel.vastXmlLen) > 0 && failedVidAudits.length === 0 && vidErrors.length === 0,
+        Number(vtel.vastStatus) === 200 && Number(vtel.vastXmlLen) > 0 && videoPlayerBoxOk && (!vastMediaUrl || [200, 206].includes(vastMediaRangeStatus)) && failedVidAudits.length === 0 && vidErrors.length === 0,
         {
           vast_status: vtel.vastStatus || 0,
           vast_xml_len: vtel.vastXmlLen || 0,
           quartiles: vtel.quartiles || [],
+          video_player_box_ok: videoPlayerBoxOk,
+          ...(vastMediaRangeStatus ? { vast_media_range_status: vastMediaRangeStatus } : {}),
           vid_errors: vidErrors.length,
           visual_audits_checked: vidVisualAudits.length,
           visual_audits_failed: failedVidAudits.map((a) => ({ format: a.formatName, failures: a.failures })),
@@ -3697,7 +3721,7 @@ async function runLiveClusterMode(args, pw) {
           'style', 'zoneControls', 'compliance', 'trackers', 'passback',
           'passbackHtml', 'reason', 'decision', 'items', 'deepLinkUrl',
           'resolvedDeepLinkUrl', 'bundleUrl', 'videoPosterUrl', 'advertiserId',
-          'siteId', 'zoneId', 'brandId', 'currency', 'ecpmMicros', 'meta',
+          'siteId', 'zoneId', 'requestedZoneId', 'servedZoneId', 'brandId', 'currency', 'ecpmMicros', 'meta',
         ]);
         const host = document.createElement('div');
         host.style.cssText = 'width:300px;height:250px;position:relative';

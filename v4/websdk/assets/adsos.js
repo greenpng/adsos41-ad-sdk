@@ -798,6 +798,28 @@
     }
     return h;
   }
+  function measureTopHeaderBottom() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0;
+    var maxBottom = 0;
+    try {
+      var headers = document.querySelectorAll('header, nav, [role="banner"], [role="navigation"]');
+      for (var i = 0; i < headers.length; i++) {
+        var el = headers[i];
+        if (!el || typeof el.getBoundingClientRect !== 'function') continue;
+        if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) continue;
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+          var cs = window.getComputedStyle(el);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0)) continue;
+        }
+        var r = el.getBoundingClientRect();
+        if (!r) continue;
+        if (r.width > 200 && r.height > 0 && r.top <= 24 && r.bottom > 0 && r.bottom <= 140) {
+          if (r.bottom > maxBottom) maxBottom = r.bottom;
+        }
+      }
+    } catch (_) {}
+    return maxBottom;
+  }
   function recomputeFixedEdgeOverlayOffsets() {
     var list = pruneActiveFixedEdgeOverlays();
     var bottomBarH = 0;
@@ -809,7 +831,8 @@
     }
     var mobile = isMobileViewport();
     var edgeGap = mobile ? 12 : OVERLAY_STACK_GAP_PX;
-    var topRightOffset = edgeGap;
+    var headerBottom = mobile ? 0 : measureTopHeaderBottom();
+    var topRightOffset = headerBottom > 0 ? Math.max(edgeGap, Math.ceil(headerBottom) + 12) : edgeGap;
     var bottomRightOffset = bottomBarH > 0 ? (bottomBarH + OVERLAY_STACK_GAP_PX) : edgeGap;
 
     for (var j = 0; j < list.length; j++) {
@@ -836,6 +859,7 @@
     }
     var state = {
       gapPx: OVERLAY_STACK_GAP_PX,
+      topHeaderBottom: Math.ceil(headerBottom),
       bottomBarHeight: bottomBarH,
       topRightNextTop: topRightOffset,
       bottomRightNextBottom: bottomRightOffset,
@@ -3470,7 +3494,8 @@
     var themeOpts = opts.themeOpts || {};
     var themeTokens = themeOpts.tokens || {};
     var themeDark = themeOpts.darkMode !== undefined ? Boolean(themeOpts.darkMode) : true;
-    var forceDismiss = Boolean(opts.isOverlay || opts.isDismissible);
+    var isPushFmt = String(opts.format || decision.presentation || '').toLowerCase() === 'in_page_push';
+    var forceDismiss = Boolean(opts.isOverlay || (opts.isDismissible && (!isPushFmt || zc.closeable !== false)));
     var c = decision.compliance;
     if (!c) {
       if (!forceDismiss && zc.closeable !== true) return null;
@@ -3754,7 +3779,7 @@
       } else {
         closeBtn.setAttribute('data-adsos-close-delay', '0');
       }
-      closeBtn.style.cssText = 'position:relative;z-index:2147483647;background:rgba(255,255,255,0.16);border:1px solid rgba(255,255,255,0.24);border-radius:999px;color:#ffffff;cursor:' + (closeDelaySec > 0 ? 'not-allowed' : 'pointer') + ';opacity:' + (closeDelaySec > 0 ? '0.65' : '1') + ';font-size:12px;font-weight:700;line-height:1;padding:0;min-width:' + closeMinPx + 'px;min-height:' + closeMinPx + 'px;display:inline-flex;align-items:center;justify-content:center;';
+      closeBtn.style.cssText = 'position:relative;z-index:2147483647;pointer-events:auto;background:rgba(255,255,255,0.16);border:1px solid rgba(255,255,255,0.24);border-radius:999px;color:#ffffff;cursor:' + (closeDelaySec > 0 ? 'not-allowed' : 'pointer') + ';opacity:' + (closeDelaySec > 0 ? '0.65' : '1') + ';font-size:12px;font-weight:700;line-height:1;padding:0;min-width:' + closeMinPx + 'px;min-height:' + closeMinPx + 'px;display:inline-flex;align-items:center;justify-content:center;';
       if (closeDelaySec > 0 && typeof setInterval === 'function') {
         var closeRem = closeDelaySec;
         closeDelayTimer = setInterval(function () {
@@ -4063,7 +4088,8 @@
     var mount = container;
     var isOverlay = Boolean(fmtTpl && (fmtTpl.format === 'interstitial' || fmtTpl.format === 'interstitial_countdown' || fmtTpl.format === 'rewarded_card' || fmtTpl.format === 'takeover'));
     var isFixedChrome = Boolean(fmtTpl && (isOverlay || fmtTpl.format === 'sticky_bar' || isFloatingCorner));
-    var deferCompAttach = Boolean(opts.deferComplianceUntilRendered === true && !isOverlay);
+    var isImmediatePushCard = Boolean(fmtTpl && fmtTpl.format === 'in_page_push' && (d.title || d.body));
+    var deferCompAttach = Boolean(opts.deferComplianceUntilRendered === true && !isOverlay && !isImmediatePushCard);
     var overlayCardWidth = isOverlay ? Math.max(width, 320) : width;
     var needsEndCardFrame = Boolean(isOverlay && fmtTpl && fmtTpl.format !== 'takeover' && (width < 320 || height < 320));
     var countdownTimer = null;
@@ -4117,10 +4143,11 @@
         registerFixedEdgeOverlay(container, wrapper, fmtTpl.format, height);
       }
       if (!isFixedChrome) {
-        compBarEl = renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { isDismissible: Boolean(fmtTpl.dismissible), dismissTarget: container, onClose: wrappedOnClose, deferAttach: deferCompAttach }));
+        compBarEl = renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { format: fmtTpl.format, isDismissible: Boolean(fmtTpl.dismissible), dismissTarget: container, onClose: wrappedOnClose, deferAttach: deferCompAttach }));
         inlineComplianceBar = compBarEl;
       } else {
         compBarEl = renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, {
+          format: fmtTpl.format,
           isOverlay: isOverlay,
           isFixedChrome: true,
           enableEscapeDismiss: isFloatingCorner,

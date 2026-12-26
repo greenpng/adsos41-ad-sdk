@@ -843,7 +843,7 @@ jobs:
                   let fmt = UIGraphicsImageRendererFormat()
                   fmt.scale = 2.0
                   let renderer = UIGraphicsImageRenderer(size: window.bounds.size, format: fmt)
-                  let pngData = renderer.pngData { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+                  let pngData = renderer.pngData { ctx in window.layer.render(in: ctx.cgContext) }
                   XCTAssertGreaterThan(pngData.count, 4096)
                   try pngData.write(to: URL(fileURLWithPath: shotOutDir).appendingPathComponent("ios_host_app_2x.png"))
 
@@ -858,18 +858,52 @@ jobs:
           }
           #endif
           SWIFTUI
-          SIM_ID=$(python3 -c '
-          import json, subprocess, sys
+          (
+            cd v4/sdks/ios
+            SIM_ID=$(python3 -c '
+          import json, re, subprocess, sys
+          uuid_re = re.compile(r"id:([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})")
+          try:
+              dest_out = subprocess.check_output(
+                  ["xcodebuild", "-showdestinations", "-scheme", "AdsosSDK"],
+                  text=True,
+                  stderr=subprocess.DEVNULL,
+              )
+              for line in dest_out.splitlines():
+                  if "platform:iOS Simulator" in line and "name:iPhone" in line:
+                      m = uuid_re.search(line)
+                      if m:
+                          print(m.group(1))
+                          sys.exit(0)
+          except Exception:
+              pass
+          sdk_ver = subprocess.check_output(
+              ["xcodebuild", "-version", "-sdk", "iphonesimulator", "ProductVersion"],
+              text=True,
+          ).strip()
+          parts = sdk_ver.split(".")
+          major_minor = "-".join(parts[:2]) if len(parts) >= 2 else parts[0]
+          major_only = parts[0]
           data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
-          for rt, devs in sorted(data.get("devices", {}).items(), reverse=True):
-              if "iOS" not in rt: continue
-              for d in devs:
-                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
-                      print(d["udid"]); sys.exit(0)
+          devices_map = sorted(data.get("devices", {}).items(), reverse=True)
+          for matcher in (
+              lambda rt: f"iOS-{major_minor}" in rt,
+              lambda rt: f"iOS-{major_only}-" in rt,
+              lambda rt: "iOS" in rt,
+          ):
+              for runtime, devs in devices_map:
+                  if not matcher(runtime):
+                      continue
+                  for d in devs:
+                      if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                          print(d["udid"])
+                          sys.exit(0)
           sys.exit(1)
           ')
-          xcrun simctl boot "$SIM_ID" || true
-          (cd v4/sdks/ios && SIMCTL_CHILD_LIVE_SITE_ID="$LIVE_SITE_ID" SIMCTL_CHILD_LIVE_ZONE_ID="$LIVE_ZONE_ID" SIMCTL_CHILD_LIVE_BRAND_ID="$LIVE_BRAND_ID" SIMCTL_CHILD_IOS_SHOT_DIR="$RUNNER_TEMP/ios-live-shots" xcodebuild test -scheme AdsosSDK -destination "platform=iOS Simulator,id=$SIM_ID" -only-testing:AdsosSDKTests/LiveWireHostUITest)
+            echo "Using live iOS Simulator UDID: $SIM_ID"
+            xcrun simctl boot "$SIM_ID" || true
+            xcodebuild test -scheme AdsosSDK -destination "platform=iOS Simulator,id=$SIM_ID" -only-testing:AdsosSDKTests/LiveWireHostUITest
+          )
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/ios-wire-report.json"
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/ios-wire-report.json", "utf8"));
@@ -1270,9 +1304,9 @@ jobs:
                   var styleJson = AdsosStyleTokens.ExtractStyleJsonFromPayload(decisionJson);
                   var zcJson = AdsosStyleTokens.ExtractZoneControlsJsonFromPayload(decisionJson);
                   var rpJson = AdsosStyleTokens.ExtractRewardPolicyJsonFromPayload(decisionJson);
-                  var tokens = AdsosStyleTokens.ParseJson(styleJson, true);
-                  var zc = AdsosZoneControls.ParseJson(zcJson);
-                  var rp = AdsosRewardPolicy.ParseJson(rpJson);
+                  var tokens = AdsosStyleTokens.ParseJson(string.IsNullOrEmpty(styleJson) ? "{}" : styleJson, true);
+                  var zc = AdsosZoneControls.ParseJson(string.IsNullOrEmpty(zcJson) ? "{}" : zcJson);
+                  var rp = string.IsNullOrEmpty(rpJson) ? null : AdsosRewardPolicy.ParseJson(rpJson);
                   var rewState = AdsosRewardState.FromPolicy(5, rp, true);
                   if (tokens == null || zc == null || rewState == null) throw new Exception("Unity style/controls parse failed");
                   // 1280x720 HUD rect assertions: Top HUD [0,0,1280,64], Bottom Skill Bar [0,640,760,720], Ad Banner [940,654,1260,704]
