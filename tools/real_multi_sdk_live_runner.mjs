@@ -32,6 +32,7 @@ import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -65,6 +66,7 @@ function parseArgs(argv) {
     browser: 'chromium',
     skipBrowser: false,
     offlineFixture: false,
+    screenshotsDir: '',
     reportOut: 'real-multi-sdk-live-report.json',
     proxyReportOut: '',
   };
@@ -88,6 +90,7 @@ function parseArgs(argv) {
     } else if (a === '--browser' && argv[i + 1]) out.browser = argv[++i].toLowerCase();
     else if (a === '--skip-browser') out.skipBrowser = true;
     else if (a === '--offline-fixture') out.offlineFixture = true;
+    else if (a === '--screenshots-dir' && argv[i + 1]) out.screenshotsDir = argv[++i].trim();
     else if (a === '--report-out' && argv[i + 1]) out.reportOut = argv[++i].trim();
     else if (a === '--proxy-report-out' && argv[i + 1]) out.proxyReportOut = argv[++i].trim();
   }
@@ -531,7 +534,7 @@ function startOfflineDisplayFixture() {
   });
 }
 
-async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record) {
+async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record, capturedDecisions) {
   const { AdsosWeChatClient } = require(path.join(sdksRoot, 'wechat', 'index.js'));
   const { AdsosAlipayClient } = require(path.join(sdksRoot, 'alipay', 'index.js'));
   const { AdsosDouyinClient } = require(path.join(sdksRoot, 'douyin', 'index.js'));
@@ -575,6 +578,7 @@ async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record) {
       );
       assert.equal(res.status, 200, `${sp.name} expected 200 fill, got ${res.status}`);
       assert.ok(res.body && res.body.decision && res.body.decision.trackers, `${sp.name} missing decision/trackers`);
+      if (capturedDecisions) capturedDecisions[sp.name] = res.body.decision;
 
       const imp = await cli.trackImpression(res.body.decision, sp.appId, true);
       assert.equal(imp.status, 200, `${sp.name} trackImpression failed: ${imp.status}`);
@@ -626,7 +630,7 @@ async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record) {
   }
 }
 
-async function runOfferwallRealSdk(proxyOrigin, nativeFetch, args, record) {
+async function runOfferwallRealSdk(proxyOrigin, nativeFetch, args, record, capturedDecisions) {
   const { AdsosOfferwallClient, mountOfferwall, renderOfferwallHtml } = require(path.join(sdksRoot, 'offerwall', 'index.js'));
   const prevFetch = globalThis.fetch;
   globalThis.fetch = nativeFetch;
@@ -647,6 +651,7 @@ async function runOfferwallRealSdk(proxyOrigin, nativeFetch, args, record) {
       args.offlineFixture,
     );
     assert.equal(offer.status, 200, `offerwall requestOffer expected 200, got ${offer.status}`);
+    if (capturedDecisions && offer.body?.decision) capturedDecisions.offerwall = offer.body.decision;
     // Exercise commercial Offerwall Task Hall UI helper & mountOfferwall controller
     const uiContainer = { innerHTML: '' };
     const owCtrl = mountOfferwall(uiContainer, ow, {
@@ -686,7 +691,7 @@ async function runOfferwallRealSdk(proxyOrigin, nativeFetch, args, record) {
   }
 }
 
-async function runUniAppRealSdk(proxyOrigin, nativeFetch, args, record) {
+async function runUniAppRealSdk(proxyOrigin, nativeFetch, args, record, capturedDecisions) {
   const uni = require(path.join(sdksRoot, 'uni-app', 'src', 'adsos.js'));
   const cfg = {
     endpoint: proxyOrigin,
@@ -716,6 +721,7 @@ async function runUniAppRealSdk(proxyOrigin, nativeFetch, args, record) {
       args.offlineFixture,
     );
     assert.equal(res.filled, true, 'uni-app expected filled=true');
+    if (capturedDecisions && res.decision) capturedDecisions.uni_app = res.decision;
     const imp = await uni.trackImpression(cfg, res.decision, true);
     assert.equal(imp.status, 200);
     const v1 = await uni.trackViewability(cfg, res.decision, 10000, 0, true);
@@ -747,7 +753,7 @@ async function runUniAppRealSdk(proxyOrigin, nativeFetch, args, record) {
   }
 }
 
-async function runReactNativeRealSdk(proxyOrigin, nativeFetch, args, record) {
+async function runReactNativeRealSdk(proxyOrigin, nativeFetch, args, record, capturedDecisions) {
   try {
     const rn = await import(pathToFileURL(path.join(sdksRoot, 'react-native', 'src', 'index.ts')).href);
     const cfg = { endpoint: proxyOrigin, brandId: args.brandId, fetchImpl: nativeFetch };
@@ -765,6 +771,7 @@ async function runReactNativeRealSdk(proxyOrigin, nativeFetch, args, record) {
       args.offlineFixture,
     );
     assert.equal(res.filled, true, 'react-native expected filled=true');
+    if (capturedDecisions && res.decision) capturedDecisions.react_native = res.decision;
     const imp = await rn.trackImpression(cfg, res.decision, true);
     assert.equal(imp, 200);
     const v1 = await rn.trackViewability(cfg, res.decision, 10000, 0, true);
@@ -797,7 +804,7 @@ async function runReactNativeRealSdk(proxyOrigin, nativeFetch, args, record) {
   }
 }
 
-async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record) {
+async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record, capturedDecisions) {
   try {
     const cocosCreator = await import(pathToFileURL(path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosClient.ts')).href);
     const cocosAdapter = await import(pathToFileURL(path.join(sdksRoot, 'cocos', 'src', 'AdsosCocosAdapter.ts')).href);
@@ -816,6 +823,7 @@ async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record) {
       args.offlineFixture,
     );
     assert.equal(res.filled, true, 'cocos-creator expected filled=true');
+    if (capturedDecisions && res.decision) capturedDecisions.cocos = res.decision;
     const imp = await cli.trackImpression(res.decision, true);
     assert.equal(imp, 200);
     const v1 = await cli.trackViewability(res.decision, 10000, 0, true);
@@ -1173,6 +1181,414 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
   }
 }
 
+function pngLumaStddev(pngBuf) {
+  if (!Buffer.isBuffer(pngBuf) || pngBuf.length < 33) return 0;
+  let off = 8;
+  let width = 0;
+  let height = 0;
+  let colorType = 6;
+  const idats = [];
+  while (off + 8 <= pngBuf.length) {
+    const len = pngBuf.readUInt32BE(off);
+    const type = pngBuf.subarray(off + 4, off + 8).toString('ascii');
+    const data = pngBuf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      colorType = data[9];
+    } else if (type === 'IDAT') {
+      idats.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    off += 12 + len;
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
+  if (!width || !height || !bpp || !idats.length) return 0;
+  const raw = zlib.inflateSync(Buffer.concat(idats));
+  const stride = width * bpp;
+  const prev = Buffer.alloc(stride);
+  const curr = Buffer.alloc(stride);
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  let sum = 0;
+  let sumSq = 0;
+  let count = 0;
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (stride + 1);
+    const filter = raw[rowOff];
+    for (let x = 0; x < stride; x++) {
+      const f = raw[rowOff + 1 + x];
+      const a = x >= bpp ? curr[x - bpp] : 0;
+      const b = prev[x];
+      const c = x >= bpp ? prev[x - bpp] : 0;
+      if (filter === 0) curr[x] = f;
+      else if (filter === 1) curr[x] = (f + a) & 0xff;
+      else if (filter === 2) curr[x] = (f + b) & 0xff;
+      else if (filter === 3) curr[x] = (f + ((a + b) >> 1)) & 0xff;
+      else if (filter === 4) curr[x] = (f + paeth(a, b, c)) & 0xff;
+    }
+    if (y % 2 === 0) {
+      for (let px = 0; px < width; px += 2) {
+        const i = px * bpp;
+        const lum = 0.2126 * curr[i] + 0.7152 * curr[i + 1] + 0.0722 * curr[i + 2];
+        sum += lum;
+        sumSq += lum * lum;
+        count++;
+      }
+    }
+    curr.copy(prev);
+  }
+  if (!count) return 0;
+  const mean = sum / count;
+  return Number(Math.sqrt(Math.max(0, sumSq / count - mean * mean)).toFixed(2));
+}
+
+function escapeHtmlBasic(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Render Realistic Publisher Host UIs in Playwright (@2x) using the REAL decisions fetched
+ * through `sdk_wire_contract_proxy.mjs` across Mini-Programs (WeChat/Alipay/Douyin), uni-app,
+ * React Native, Cocos Creator Game HUD <canvas>, and Offerwall Task Hall.
+ */
+async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, record) {
+  if (args.skipBrowser) {
+    record('realistic_multi_sdk_host_uis', true, { skipped: true });
+    return;
+  }
+  const pw = await loadPlaywright();
+  const browserType = pw[args.browser];
+  if (!browserType) throw new Error(`Unsupported browser: ${args.browser}`);
+  const shotDir = args.screenshotsDir;
+  if (shotDir) fs.mkdirSync(shotDir, { recursive: true });
+
+  const { renderOfferwallHtml } = require(path.join(sdksRoot, 'offerwall', 'index.js'));
+  const uni = require(path.join(sdksRoot, 'uni-app', 'src', 'adsos.js'));
+  const rn = await import(pathToFileURL(path.join(sdksRoot, 'react-native', 'src', 'index.ts')).href);
+  const cocosCli = await import(pathToFileURL(path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosClient.ts')).href);
+  const cocosBanner = await import(pathToFileURL(path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosBannerView.ts')).href);
+
+  const fallbackImg = `${proxy.proxyOrigin}/assets/ad.png`;
+  const pickDecision = (k) => {
+    const d = capturedDecisions[k] || capturedDecisions.wechat_miniprogram || Object.values(capturedDecisions)[0] || {};
+    return {
+      requestId: d.requestId || `req_ui_${k}`,
+      title: d.title || 'Aurora ANC Pro Studio Headphones',
+      body: d.body || '45dB adaptive noise cancellation, 48-hour battery, spatial DAC.',
+      cta: d.cta || 'Shop Now',
+      sponsor: d.sponsor || 'Aurora Audio',
+      imageUrl: d.imageUrl || fallbackImg,
+      iconUrl: d.iconUrl || d.imageUrl || fallbackImg,
+      promoCode: d.promoCode || 'AURORA20',
+      rewardPolicy: d.rewardPolicy || { rewardItem: 'Gems', rewardAmount: 500, verifyMode: 'client_timer' },
+      zoneControls: d.zoneControls || { themeMode: 'light', borderRadiusPx: 12 },
+      style: d.style || {},
+      width: d.width || 320,
+      height: d.height || 100,
+      landingUrl: d.resolvedLandingUrl || d.landingUrl || 'https://advertiser.example.test/offer',
+      compliance: d.compliance || { ad_label_required: true, ad_label_text: '广告', one_click_close_required: true },
+      trackers: d.trackers || {
+        impression: `${proxy.proxyOrigin}/v1/imp?rid=ui`,
+        viewability: `${proxy.proxyOrigin}/v1/view?rid=ui`,
+        click: `${proxy.proxyOrigin}/v1/click?rid=ui`,
+      },
+    };
+  };
+
+  const browser = await browserType.launch({ headless: true });
+  const results = {};
+  try {
+    // 1. WeChat / Alipay / Douyin Mini-Program Host Pages (390x844 @2x)
+    for (const mp of [
+      { id: 'wechat', title: '微信 · 科技早报小程序', cssFile: 'adsos-ad.wxss', key: 'wechat_miniprogram', tabBg: '#f7f7f7', accent: '#07c160' },
+      { id: 'alipay', title: '支付宝 · 生活精选小程序', cssFile: 'adsos-ad.acss', key: 'alipay_miniprogram', tabBg: '#ffffff', accent: '#1677ff' },
+      { id: 'douyin', title: '抖音 · 精选资讯小程序', cssFile: 'adsos-ad.ttss', key: 'douyin_miniprogram', tabBg: '#ffffff', accent: '#fe2c55' },
+    ]) {
+      const dec = pickDecision(mp.key);
+      const mpMod = require(path.join(sdksRoot, 'miniprogram', mp.id, 'index.js'));
+      const rawCss = fs.readFileSync(path.join(sdksRoot, 'miniprogram', mp.id, 'components', 'adsos-ad', mp.cssFile), 'utf8')
+        .replace(/(\d+(?:\.\d+)?)rpx/g, (_, n) => `${(Number(n) / 2).toFixed(1)}px`);
+      const styleVars = mpMod.buildStyleVarString ? mpMod.buildStyleVarString(dec.style, dec.zoneControls) : '';
+      const route = `/__runner/host-mp-${mp.id}.html`;
+      proxy.registerLocalPage(
+        route,
+        `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          *{box-sizing:border-box} body{margin:0;background:#f3f4f6;color:#111827;font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+          .mp-nav{position:fixed;top:0;left:0;right:0;height:88px;padding:44px 16px 8px;background:#ffffff;border-bottom:1px solid #e5e7eb;display:flex;align-items:center;justify-content:space-between;z-index:30}
+          .mp-capsule{width:87px;height:32px;border-radius:999px;border:1px solid #d1d5db;background:rgba(255,255,255,0.9);display:flex;align-items:center;justify-content:space-around;font-size:12px;font-weight:700}
+          .mp-feed{padding:100px 14px 76px;display:flex;flex-direction:column;gap:14px}
+          .article-card{background:#fff;border-radius:12px;padding:14px;box-shadow:0 1px 3px rgba(15,23,42,0.06)}
+          .mp-tabbar{position:fixed;bottom:0;left:0;right:0;height:56px;background:${mp.tabBg};border-top:1px solid #e5e7eb;display:flex;align-items:center;justify-content:space-around;font-size:11px;font-weight:600;z-index:30}
+          ${rawCss}
+        </style></head><body>
+          <header class="mp-nav" id="host-nav"><span style="font-weight:700;font-size:15px">${escapeHtmlBasic(mp.title)}</span><div class="mp-capsule" id="host-capsule">••• | ◎</div></header>
+          <main class="mp-feed">
+            <article class="article-card"><h3 style="margin:0 0 6px;font-size:15px">实时热点：开源多端渲染引擎性能跃升 2.4x</h3><p style="margin:0;font-size:13px;color:#4b5563;line-height:1.5">真实内容信息流卡片，验证广告不遮挡导航胶囊与底部导航栏。</p></article>
+            <div id="mp-ad-slot" class="adsos-mp-wrap" style="position:relative;width:100%;height:120px;border-radius:12px;overflow:hidden;background:#0f172a;${escapeHtmlBasic(styleVars)}">
+              <img src="${escapeHtmlBasic(dec.imageUrl)}" alt="ad" style="width:100%;height:100%;object-fit:cover;display:block"/>
+              <div class="adsos-mp-corner-pill" style="position:absolute;top:4px;right:4px;background:rgba(15,23,42,0.72);color:#f8fafc;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:600">广告 · ⓘ</div>
+            </div>
+            <div class="article-card" style="display:flex;gap:12px;align-items:center;border:1px solid #e2e8f0">
+              <img src="${escapeHtmlBasic(dec.iconUrl)}" style="width:56px;height:56px;border-radius:10px;object-fit:cover;flex-shrink:0" alt="icon"/>
+              <div style="min-width:0;flex:1"><div style="font-size:11px;color:#64748b">Sponsored · ${escapeHtmlBasic(dec.sponsor)}</div><div style="font-size:14px;font-weight:700;margin:2px 0">${escapeHtmlBasic(dec.title)}</div><div style="font-size:12px;color:#475569">${escapeHtmlBasic(dec.body)}</div></div>
+              <a href="${escapeHtmlBasic(dec.landingUrl)}" style="padding:7px 12px;border-radius:999px;background:${mp.accent};color:#fff;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap">${escapeHtmlBasic(dec.cta)}</a>
+            </div>
+          </main>
+          <nav class="mp-tabbar" id="host-tabbar"><span style="color:${mp.accent}">首页</span><span>频道</span><span>收藏</span><span>我的</span></nav>
+        </body></html>`,
+      );
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+      const p = await ctx.newPage();
+      try {
+        await p.goto(`${proxy.proxyOrigin}${route}`, { waitUntil: 'networkidle' });
+        const geom = await p.evaluate(() => {
+          const r = (id) => document.getElementById(id).getBoundingClientRect();
+          const nav = r('host-nav');
+          const cap = r('host-capsule');
+          const tab = r('host-tabbar');
+          const ad = r('mp-ad-slot');
+          const img = document.querySelector('#mp-ad-slot img').getBoundingClientRect();
+          const overlap = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+          return {
+            overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+            imgClipped: img.bottom > ad.bottom + 1 || img.right > ad.right + 1,
+            capsuleOccluded: overlap(cap, ad),
+            navOccluded: overlap(nav, ad),
+            tabOccluded: overlap(tab, ad),
+          };
+        });
+        const shotBuf = await p.screenshot({ type: 'png' });
+        const sd = pngLumaStddev(shotBuf);
+        if (shotDir) fs.writeFileSync(path.join(shotDir, `host_ui_miniprogram_${mp.id}_2x.png`), shotBuf);
+        const ok = geom.overflowPx === 0 && !geom.imgClipped && !geom.capsuleOccluded && !geom.navOccluded && !geom.tabOccluded && sd > 5;
+        results[`miniprogram_${mp.id}`] = { ok, stddev: sd, ...geom };
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 2. uni-app Mobile Feed + React Native Mobile App Screen (390x844 @2x)
+    for (const appSpec of [
+      { id: 'uniapp', name: 'uni-app Mobile Feed', dec: pickDecision('uni_app'), tokens: uni.resolveStyleTokens(pickDecision('uni_app').style, pickDecision('uni_app').zoneControls), rew: uni.resolveRewardDisplay(pickDecision('uni_app')) },
+      { id: 'react_native', name: 'React Native App', dec: pickDecision('react_native'), tokens: rn.resolveStyleTokens(pickDecision('react_native').style, pickDecision('react_native').zoneControls), rew: rn.resolveRewardDisplay(pickDecision('react_native')) },
+    ]) {
+      const dec = appSpec.dec;
+      const route = `/__runner/host-${appSpec.id}.html`;
+      proxy.registerLocalPage(
+        route,
+        `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>
+          *{box-sizing:border-box} body{margin:0;background:#f8fafc;color:#0f172a;font-family:system-ui,-apple-system,sans-serif}
+          .app-bar{position:fixed;top:0;left:0;right:0;height:56px;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:space-between;padding:0 16px;font-weight:700;z-index:20}
+          .app-body{padding:70px 14px 72px;display:flex;flex-direction:column;gap:14px}
+          .app-tab{position:fixed;bottom:0;left:0;right:0;height:56px;background:#ffffff;border-top:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-around;font-size:12px;font-weight:600;z-index:20}
+        </style></head><body>
+          <header class="app-bar" id="app-header"><span>${escapeHtmlBasic(appSpec.name)}</span><span style="font-size:12px;color:#38bdf8">${escapeHtmlBasic(appSpec.rew?.unlockedLabel || '+500 Gems')}</span></header>
+          <main class="app-body">
+            <div id="ad-banner" style="position:relative;width:320px;height:50px;margin:0 auto;border-radius:${Number(appSpec.tokens.borderRadiusPx || 10)}px;overflow:hidden;background:#0f172a">
+              <img src="${escapeHtmlBasic(dec.imageUrl)}" style="width:100%;height:100%;object-fit:cover;display:block" alt="banner"/>
+              <span style="position:absolute;top:4px;right:4px;background:rgba(15,23,42,0.75);color:#fff;font-size:10px;padding:1px 6px;border-radius:999px">Ad · ⓘ</span>
+            </div>
+            <section id="ad-native" style="background:${escapeHtmlBasic(appSpec.tokens.bgColor || '#ffffff')};color:${escapeHtmlBasic(appSpec.tokens.textColor || '#0f172a')};border:1px solid #e2e8f0;border-radius:${Number(appSpec.tokens.borderRadiusPx || 12)}px;padding:14px;display:flex;flex-direction:column;gap:8px">
+              <div style="display:flex;justify-content:space-between;align-items:center"><span style="font-size:11px;font-weight:600;opacity:0.75">Sponsored · ${escapeHtmlBasic(dec.sponsor)}</span><button id="ad-close" type="button" style="width:44px;height:44px;border-radius:999px;border:1px solid #cbd5e1;background:transparent;cursor:pointer">✕</button></div>
+              <div style="font-size:16px;font-weight:700">${escapeHtmlBasic(dec.title)}</div>
+              <div style="font-size:13px;opacity:0.85">${escapeHtmlBasic(dec.body)}</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px"><span style="padding:4px 10px;border-radius:6px;background:#e2e8f0;color:#0f172a;font-size:11px;font-weight:700">Code: ${escapeHtmlBasic(dec.promoCode)}</span><a href="${escapeHtmlBasic(dec.landingUrl)}" style="padding:8px 16px;border-radius:999px;background:${escapeHtmlBasic(appSpec.tokens.ctaBg || '#2563eb')};color:#fff;font-weight:700;font-size:13px;text-decoration:none">${escapeHtmlBasic(dec.cta)}</a></div>
+            </section>
+          </main>
+          <footer class="app-tab" id="app-tab"><span>Home</span><span>Discover</span><span>Wallet</span><span>Profile</span></footer>
+        </body></html>`,
+      );
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+      const p = await ctx.newPage();
+      try {
+        await p.goto(`${proxy.proxyOrigin}${route}`, { waitUntil: 'networkidle' });
+        const geom = await p.evaluate(() => {
+          const r = (id) => document.getElementById(id).getBoundingClientRect();
+          const hdr = r('app-header');
+          const tab = r('app-tab');
+          const ban = r('ad-banner');
+          const nat = r('ad-native');
+          const cls = r('ad-close');
+          const overlap = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+          return {
+            overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+            bannerHeight: Math.round(ban.height),
+            closeW: Math.round(cls.width),
+            closeH: Math.round(cls.height),
+            headerOccluded: overlap(hdr, ban) || overlap(hdr, nat),
+            tabOccluded: overlap(tab, ban) || overlap(tab, nat),
+          };
+        });
+        const shotBuf = await p.screenshot({ type: 'png' });
+        const sd = pngLumaStddev(shotBuf);
+        if (shotDir) fs.writeFileSync(path.join(shotDir, `host_ui_${appSpec.id}_2x.png`), shotBuf);
+        const ok = geom.overflowPx === 0 && geom.bannerHeight === 50 && geom.closeW >= 44 && geom.closeH >= 44 && !geom.headerOccluded && !geom.tabOccluded && sd > 5;
+        results[appSpec.id] = { ok, stddev: sd, ...geom };
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 3. Cocos Creator 1280x720 @2x Game HUD <canvas> + Banner + Rewarded Modal Restoration
+    {
+      const dec = pickDecision('cocos');
+      const bannerHtml = cocosBanner.renderCocosBannerHtml(dec);
+      const svgRing = cocosCli.buildCircularProgressRingSvg(5, 3, '#f59e0b');
+      const route = '/__runner/host-cocos-hud.html';
+      proxy.registerLocalPage(
+        route,
+        `<!DOCTYPE html><html><head><meta charset="utf-8">
+        <style>
+          *{box-sizing:border-box} body{margin:0;background:#020617;overflow:hidden;font-family:system-ui,sans-serif}
+          #game-stage{position:relative;width:1280px;height:720px;overflow:hidden}
+          #game-canvas{display:block;width:1280px;height:720px}
+          .hud-top{position:absolute;top:16px;left:20px;right:20px;height:52px;display:flex;justify-content:space-between;align-items:center;pointer-events:none}
+          .hud-pill{pointer-events:auto;background:rgba(15,23,42,0.82);border:1px solid rgba(148,163,184,0.35);color:#f8fafc;border-radius:12px;padding:8px 14px;font-weight:700;display:flex;align-items:center;gap:10px}
+          .hud-bottom{position:absolute;bottom:16px;left:20px;display:flex;gap:12px}
+          .skill-btn{padding:12px 18px;border-radius:12px;border:1px solid #38bdf8;background:rgba(14,165,233,0.22);color:#f8fafc;font-weight:700;cursor:pointer}
+          #cocos-banner-slot{position:absolute;bottom:16px;right:20px;width:320px;height:50px}
+          #cocos-rewarded-modal{position:absolute;inset:0;background:rgba(2,6,23,0.72);display:flex;align-items:center;justify-content:center;z-index:50}
+          .rew-card{width:380px;background:#0f172a;color:#f8fafc;border-radius:16px;padding:20px;border:1px solid #334155;display:flex;flex-direction:column;gap:12px;position:relative}
+        </style></head><body>
+          <div id="game-stage">
+            <canvas id="game-canvas" width="1280" height="720"></canvas>
+            <div class="hud-top">
+              <div class="hud-pill" id="hud-hp">HP 92/100 · SCORE 18,450</div>
+              <button class="hud-pill" id="hud-pause-btn" type="button">⏸ Pause</button>
+            </div>
+            <div class="hud-bottom">
+              <button class="skill-btn" id="hud-skill-1" type="button">⚡ Nova Strike</button>
+              <button class="skill-btn" id="hud-skill-2" type="button">🛡 Aegis Shield</button>
+            </div>
+            <div id="cocos-banner-slot">${bannerHtml}</div>
+            <div id="cocos-rewarded-modal">
+              <div class="rew-card">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                  <span style="background:#f59e0b;color:#0f172a;font-weight:800;font-size:12px;padding:4px 10px;border-radius:999px">+500 Gems Unlocked ✓</span>
+                  <div style="display:flex;align-items:center;gap:8px">${svgRing}<button id="cocos-modal-close" type="button" style="width:44px;height:44px;border-radius:999px;border:0;background:#1e293b;color:#fff;font-size:18px;cursor:pointer">✕</button></div>
+                </div>
+                <div style="font-size:18px;font-weight:800">${escapeHtmlBasic(dec.title)}</div>
+                <div style="font-size:13px;color:#cbd5e1">${escapeHtmlBasic(dec.body)}</div>
+                <a href="${escapeHtmlBasic(dec.landingUrl)}" style="text-align:center;padding:12px;border-radius:10px;background:#2563eb;color:#fff;font-weight:700;text-decoration:none">${escapeHtmlBasic(dec.cta)}</a>
+              </div>
+            </div>
+          </div>
+          <script>
+            const c = document.getElementById('game-canvas').getContext('2d');
+            const g = c.createLinearGradient(0, 0, 1280, 720);
+            g.addColorStop(0, '#0f172a'); g.addColorStop(0.5, '#1e3a5f'); g.addColorStop(1, '#312e81');
+            c.fillStyle = g; c.fillRect(0, 0, 1280, 720);
+            for (let i = 0; i < 60; i++) { c.fillStyle = 'rgba(248,250,252,0.7)'; c.beginPath(); c.arc((i*97)%1280, (i*53)%540, (i%3)+1, 0, Math.PI*2); c.fill(); }
+            c.fillStyle = '#0ea5e9'; c.fillRect(0, 560, 1280, 160);
+            document.getElementById('cocos-modal-close').addEventListener('click', () => {
+              document.getElementById('cocos-rewarded-modal').style.display = 'none';
+            });
+          </script>
+        </body></html>`,
+      );
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 });
+      const p = await ctx.newPage();
+      try {
+        await p.goto(`${proxy.proxyOrigin}${route}`, { waitUntil: 'networkidle' });
+        const modalShot = await p.screenshot({ type: 'png' });
+        if (shotDir) fs.writeFileSync(path.join(shotDir, 'host_ui_cocos_game_rewarded_2x.png'), modalShot);
+        await p.locator('#cocos-modal-close').click();
+        await p.waitForTimeout(100);
+        const hudGeom = await p.evaluate(() => {
+          const hitId = (id) => {
+            const r = document.getElementById(id).getBoundingClientRect();
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return Boolean(el && (el.id === id || el.closest(`#${id}`)));
+          };
+          const banner = document.getElementById('cocos-banner-slot').getBoundingClientRect();
+          const skill1 = document.getElementById('hud-skill-1').getBoundingClientRect();
+          const hp = document.getElementById('hud-hp').getBoundingClientRect();
+          const overlap = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
+          return {
+            pauseClickable: hitId('hud-pause-btn'),
+            skill1Clickable: hitId('hud-skill-1'),
+            skill2Clickable: hitId('hud-skill-2'),
+            bannerOverlapsHud: overlap(banner, skill1) || overlap(banner, hp),
+          };
+        });
+        const hudShot = await p.screenshot({ type: 'png' });
+        const sd = pngLumaStddev(hudShot);
+        if (shotDir) fs.writeFileSync(path.join(shotDir, 'host_ui_cocos_game_hud_2x.png'), hudShot);
+        const ok = hudGeom.pauseClickable && hudGeom.skill1Clickable && hudGeom.skill2Clickable && !hudGeom.bannerOverlapsHud && sd > 5;
+        results.cocos_game_hud = { ok, stddev: sd, ...hudGeom };
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    // 4. Offerwall Mobile Task Hall (Light & Dark, 390x844 @2x)
+    for (const theme of ['light', 'dark']) {
+      const dec = pickDecision('offerwall');
+      const owHtml = renderOfferwallHtml(
+        [
+          {
+            id: 'ow_host_1',
+            taskId: 'task_host_1',
+            brandName: dec.sponsor,
+            title: dec.title,
+            subtitle: dec.body,
+            rewardAmount: dec.rewardPolicy?.rewardAmount || 500,
+            currency: dec.rewardPolicy?.rewardItem || 'Gems',
+            steps: ['1. Install App', '2. Open & Complete Tutorial'],
+            status: 'available',
+            promoCode: dec.promoCode,
+            landingUrl: dec.landingUrl,
+            compliance: dec.compliance,
+          },
+        ],
+        { balance: 1250, currency: dec.rewardPolicy?.rewardItem || 'Gems', theme },
+      );
+      const route = `/__runner/host-offerwall-${theme}.html`;
+      proxy.registerLocalPage(
+        route,
+        `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>body{margin:0;padding:12px;background:${theme === 'dark' ? '#020617' : '#f1f5f9'};font-family:system-ui,sans-serif}</style>
+        </head><body>${owHtml}</body></html>`,
+      );
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+      const p = await ctx.newPage();
+      try {
+        await p.goto(`${proxy.proxyOrigin}${route}`, { waitUntil: 'networkidle' });
+        const geom = await p.evaluate(() => ({
+          overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+          hasOfferwall: Boolean(document.querySelector('[data-adsos-offerwall="1"]')),
+        }));
+        const shotBuf = await p.screenshot({ type: 'png' });
+        const sd = pngLumaStddev(shotBuf);
+        if (shotDir) fs.writeFileSync(path.join(shotDir, `host_ui_offerwall_${theme}_2x.png`), shotBuf);
+        results[`offerwall_${theme}`] = { ok: geom.overflowPx === 0 && geom.hasOfferwall && sd > 5, stddev: sd, ...geom };
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    const allOk = Object.values(results).every((r) => r.ok);
+    record('realistic_multi_sdk_host_uis', allOk, results);
+  } catch (err) {
+    record('realistic_multi_sdk_host_uis', false, { error: String(err.message || err), partial: results });
+  } finally {
+    await browser.close();
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv);
   let fixture = null;
@@ -1215,13 +1631,15 @@ async function main() {
     report.budget_warmup = warm;
     // Reset proxy counters only? NO — keep warmup transactions audited too so nothing escapes inspection!
 
+    const capturedDecisions = {};
     await runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, record);
-    await runMiniProgramRealSdks(proxy.proxyOrigin, nativeFetch, args, record);
-    await runOfferwallRealSdk(proxy.proxyOrigin, nativeFetch, args, record);
-    await runUniAppRealSdk(proxy.proxyOrigin, nativeFetch, args, record);
-    await runReactNativeRealSdk(proxy.proxyOrigin, nativeFetch, args, record);
-    await runCocosRealSdks(proxy.proxyOrigin, nativeFetch, args, record);
+    await runMiniProgramRealSdks(proxy.proxyOrigin, nativeFetch, args, record, capturedDecisions);
+    await runOfferwallRealSdk(proxy.proxyOrigin, nativeFetch, args, record, capturedDecisions);
+    await runUniAppRealSdk(proxy.proxyOrigin, nativeFetch, args, record, capturedDecisions);
+    await runReactNativeRealSdk(proxy.proxyOrigin, nativeFetch, args, record, capturedDecisions);
+    await runCocosRealSdks(proxy.proxyOrigin, nativeFetch, args, record, capturedDecisions);
     await runCoppaAndLog01NegativeCheck(proxy.proxyOrigin, nativeFetch, args, record);
+    await runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, record);
 
     const proxyReport = proxy.getReport();
     report.proxy_contract_diff = {

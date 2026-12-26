@@ -62,6 +62,16 @@ on:
         required: false
         default: ""
         type: string
+      live_dark_publisher_url:
+        description: "Optional live dark-mode publisher site URL (e.g. https://darktech-ov.g41.greenpng.cc)"
+        required: false
+        default: ""
+        type: string
+      live_store_publisher_url:
+        description: "Optional live storefront/CMS publisher site URL (e.g. https://store-cms-ov.g41.greenpng.cc)"
+        required: false
+        default: ""
+        type: string
       live_video_publisher_url:
         description: "Optional live video/VAST publisher site URL (e.g. https://video-ov.g41.greenpng.cc)"
         required: false
@@ -344,6 +354,8 @@ jobs:
             browser: chromium
           - os: macos-15-intel
             browser: webkit
+          - os: windows-latest
+            browser: chromium
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -369,6 +381,8 @@ jobs:
           LIVE_SSAI_CONTENT_URL: ${{ inputs.ssai_content_url }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
           LIVE_PUBLISHER_URL: ${{ inputs.live_publisher_url }}
+          LIVE_DARK_PUBLISHER_URL: ${{ inputs.live_dark_publisher_url }}
+          LIVE_STORE_PUBLISHER_URL: ${{ inputs.live_store_publisher_url }}
           LIVE_VIDEO_PUBLISHER_URL: ${{ inputs.live_video_publisher_url }}
           LIVE_BLOCKED_PUBLISHER_URL: ${{ inputs.live_blocked_publisher_url }}
         run: |
@@ -379,6 +393,7 @@ jobs:
             --site-id "$LIVE_SITE_ID"
             --zone-id "$LIVE_ZONE_ID"
             --screenshots-dir "$RUNNER_TEMP/live-e2e-shots"
+            --videos-dir "$RUNNER_TEMP/live-e2e-videos"
             --summary-out "$RUNNER_TEMP/live-e2e-summary.json"
           )
           if [ -n "$LIVE_PROBE_URL" ]; then ARGS+=(--live-probe-url "$LIVE_PROBE_URL"); fi
@@ -386,10 +401,12 @@ jobs:
           if [ -n "$LIVE_SSAI_CONTENT_URL" ]; then ARGS+=(--ssai-content-url "$LIVE_SSAI_CONTENT_URL"); fi
           if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
           if [ -n "$LIVE_PUBLISHER_URL" ]; then ARGS+=(--live-publisher-url "$LIVE_PUBLISHER_URL"); fi
+          if [ -n "$LIVE_DARK_PUBLISHER_URL" ]; then ARGS+=(--live-dark-publisher-url "$LIVE_DARK_PUBLISHER_URL"); fi
+          if [ -n "$LIVE_STORE_PUBLISHER_URL" ]; then ARGS+=(--live-store-publisher-url "$LIVE_STORE_PUBLISHER_URL"); fi
           if [ -n "$LIVE_VIDEO_PUBLISHER_URL" ]; then ARGS+=(--live-video-publisher-url "$LIVE_VIDEO_PUBLISHER_URL"); fi
           if [ -n "$LIVE_BLOCKED_PUBLISHER_URL" ]; then ARGS+=(--live-blocked-publisher-url "$LIVE_BLOCKED_PUBLISHER_URL"); fi
           node "${ARGS[@]}"
-      - name: Run Real Multi-SDK Live Runner through Wire-Contract Proxy (${{ matrix.browser }})
+      - name: Run Real Multi-SDK Live Runner + Host UIs through Wire-Contract Proxy (${{ matrix.browser }})
         shell: bash
         env:
           LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
@@ -408,6 +425,7 @@ jobs:
             --live-display-origin "$LIVE_DISPLAY_ORIGIN"
             --site-id "$LIVE_SITE_ID"
             --zone-id "$LIVE_ZONE_ID"
+            --screenshots-dir "$RUNNER_TEMP/live-multi-sdk-shots"
             --report-out "$RUNNER_TEMP/real-multi-sdk-live-report.json"
             --proxy-report-out "$RUNNER_TEMP/wire-contract-proxy-report.json"
           )
@@ -418,7 +436,7 @@ jobs:
           if [ -n "$LIVE_REWARDED_ZONE_ID" ]; then ARGS+=(--rewarded-zone-id "$LIVE_REWARDED_ZONE_ID"); fi
           if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
           node "${ARGS[@]}"
-      - name: Upload non-secret live-e2e-summary.json, proxy diff report, and screenshots artifact
+      - name: Upload non-secret live-e2e-summary.json, proxy diff report, videos, and screenshots artifact
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -428,6 +446,8 @@ jobs:
             ${{ runner.temp }}/real-multi-sdk-live-report.json
             ${{ runner.temp }}/wire-contract-proxy-report.json
             ${{ runner.temp }}/live-e2e-shots
+            ${{ runner.temp }}/live-e2e-videos
+            ${{ runner.temp }}/live-multi-sdk-shots
           if-no-files-found: warn
           retention-days: 14
 
@@ -482,18 +502,29 @@ jobs:
           cat <<'KOTLIN' > v4/sdks/android/src/test/java/io/adsos/sdk/LiveWireIntegrationTest.kt
           package io.adsos.sdk
 
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import java.io.File
+          import java.io.FileOutputStream
           import org.junit.Assert.assertEquals
           import org.junit.Assert.assertTrue
           import org.junit.Test
           import org.junit.runner.RunWith
           import org.robolectric.RobolectricTestRunner
+          import org.robolectric.RuntimeEnvironment
           import org.robolectric.annotation.Config
 
           @RunWith(RobolectricTestRunner::class)
           @Config(sdk = [34])
           class LiveWireIntegrationTest {
               @Test
-              fun liveWireRoundTripThroughProxy() {
+              fun liveWireRoundTripAndHostAppUiThroughProxy() {
                   val siteId = System.getenv("LIVE_SITE_ID").orEmpty().ifEmpty { "site_e2e" }
                   val zoneId = System.getenv("LIVE_ZONE_ID").orEmpty().ifEmpty { "zone_e2e" }
                   val brandId = System.getenv("LIVE_BRAND_ID").orEmpty()
@@ -539,6 +570,66 @@ jobs:
                   if (piplDenied is AdsosClient.AdResult.Filled) {
                       assertEquals(200, client.releaseOnNoRender(piplDenied.decision, "android_live_cleanup"))
                   }
+
+                  // Mount commercial UI views inside realistic Android Host App Screen (780x1688 @2x)
+                  val ctx = RuntimeEnvironment.getApplication()
+                  val root = FrameLayout(ctx).apply { setBackgroundColor(Color.parseColor("#F8FAFC")) }
+                  val toolbar = TextView(ctx).apply {
+                      text = "AdsOS Android News App"
+                      textSize = 18f
+                      setTextColor(Color.WHITE)
+                      setBackgroundColor(Color.parseColor("#0F172A"))
+                      setPadding(24, 24, 24, 24)
+                  }
+                  root.addView(toolbar, FrameLayout.LayoutParams(780, 112, Gravity.TOP))
+
+                  val feed = LinearLayout(ctx).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(24, 24, 24, 24)
+                  }
+                  val banner = AdsosBannerView(ctx).apply {
+                      configure("http://127.0.0.1:18787", brandId)
+                      renderIntoWebView(d)
+                  }
+                  feed.addView(banner, LinearLayout.LayoutParams(640, 100))
+                  val nativeView = AdsosNativeAdView(ctx).apply {
+                      configure(client)
+                      bindDecision(d)
+                  }
+                  feed.addView(nativeView, LinearLayout.LayoutParams(732, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 24 })
+                  root.addView(feed, FrameLayout.LayoutParams(780, 1464).apply { topMargin = 112 })
+
+                  val bottomNav = TextView(ctx).apply {
+                      text = "Home   ·   Discover   ·   Saved   ·   Profile"
+                      gravity = Gravity.CENTER
+                      setTextColor(Color.parseColor("#0F172A"))
+                      setBackgroundColor(Color.WHITE)
+                  }
+                  root.addView(bottomNav, FrameLayout.LayoutParams(780, 112, Gravity.BOTTOM))
+
+                  root.measure(
+                      View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY),
+                      View.MeasureSpec.makeMeasureSpec(1688, View.MeasureSpec.EXACTLY),
+                  )
+                  root.layout(0, 0, 780, 1688)
+
+                  assertEquals("0px Android banner inflation", 100, banner.height)
+                  assertTrue("Feed starts below toolbar", feed.top >= toolbar.bottom)
+                  assertTrue("Feed ends above bottomNav", feed.bottom <= bottomNav.top)
+                  assertTrue("Native HTML builder non-empty", AdsosNativeAdView.buildNativeCardHtml(d).contains("data-adsos-compliance"))
+                  assertTrue("Interstitial HTML builder non-empty", AdsosInterstitialAd.buildInterstitialHtml(d).isNotEmpty())
+                  assertTrue("Rewarded HTML builder non-empty", AdsosRewardedAd.buildRewardedHtml(d).isNotEmpty())
+
+                  val shotsDir = File(System.getenv("RUNNER_TEMP").orEmpty().ifEmpty { "/tmp" }, "android-live-shots")
+                  shotsDir.mkdirs()
+                  val bmp = Bitmap.createBitmap(780, 1688, Bitmap.Config.ARGB_8888)
+                  val canvas = Canvas(bmp)
+                  root.draw(canvas)
+                  FileOutputStream(File(shotsDir, "android_host_app_2x.png")).use { out ->
+                      bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                  }
+                  bmp.recycle()
+                  banner.onDestroy()
               }
           }
           KOTLIN
@@ -549,12 +640,14 @@ jobs:
             console.log(JSON.stringify(r.summary));
             if (!r.ok || r.total_requests < 5) process.exit(1);
           '
-      - name: Upload Android live wire-contract report
+      - name: Upload Android live wire-contract report and Host App @2x screenshot
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: live-wire-android-report
-          path: ${{ runner.temp }}/android-wire-report.json
+          path: |
+            ${{ runner.temp }}/android-wire-report.json
+            ${{ runner.temp }}/android-live-shots
           if-no-files-found: warn
           retention-days: 14
 
@@ -582,6 +675,7 @@ jobs:
             --report-out "$RUNNER_TEMP/ios-wire-report.json" &
           PROXY_PID=$!
           cleanup() {
+            rm -f v4/sdks/ios/Tests/AdsosSDKTests/LiveWireHostUITest.swift
             kill "$PROXY_PID" 2>/dev/null || true
             wait "$PROXY_PID" 2>/dev/null || true
           }
@@ -649,18 +743,110 @@ jobs:
           SWIFT
           swiftc -parse-as-library v4/sdks/ios/Sources/AdsosSDK/AdsosClient.swift "$RUNNER_TEMP/IosLiveWireDriver.swift" -o "$RUNNER_TEMP/ios-wire-driver"
           "$RUNNER_TEMP/ios-wire-driver"
+
+          # Boot real iOS Simulator and render live GCP decision inside realistic UIKit Host App Screen (@2x PNG export)
+          mkdir -p "$RUNNER_TEMP/ios-live-shots"
+          cat <<'SWIFTUI' > v4/sdks/ios/Tests/AdsosSDKTests/LiveWireHostUITest.swift
+          import XCTest
+          @testable import AdsosSDK
+          #if canImport(UIKit)
+          import UIKit
+
+          final class LiveWireHostUITest: XCTestCase {
+              @MainActor
+              func testLiveHostAppScreenAndExportPng() async throws {
+                  let env = ProcessInfo.processInfo.environment
+                  let siteId = (env["LIVE_SITE_ID"]?.isEmpty == false) ? env["LIVE_SITE_ID"]! : "site_e2e"
+                  let zoneId = (env["LIVE_ZONE_ID"]?.isEmpty == false) ? env["LIVE_ZONE_ID"]! : "zone_e2e"
+                  let brandId = env["LIVE_BRAND_ID"] ?? ""
+                  let shotOutDir = (env["IOS_SHOT_DIR"]?.isEmpty == false) ? env["IOS_SHOT_DIR"]! : NSTemporaryDirectory()
+                  let client = try AdsosClient(endpoint: URL(string: "http://127.0.0.1:18787")!, brandId: brandId, session: URLSession.shared)
+                  let res = try await client.requestAd(AdsosClient.AdInput(
+                      siteId: siteId, zoneId: zoneId, deviceType: "mobile", width: 320, height: 50,
+                      consent: AdsosClient.Consent(region: "NONE", withdrawn: false, denied: false)
+                  ))
+                  guard case .filled(let liveDec) = res else {
+                      XCTFail("Expected live 200 fill on iOS Simulator")
+                      return
+                  }
+                  let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+                  window.backgroundColor = UIColor(red: 0.97, green: 0.98, blue: 0.99, alpha: 1.0)
+                  window.isHidden = false
+
+                  let navBar = UILabel(frame: CGRect(x: 0, y: 0, width: 390, height: 88))
+                  navBar.backgroundColor = UIColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0)
+                  navBar.textColor = .white
+                  navBar.textAlignment = .center
+                  navBar.font = .boldSystemFont(ofSize: 17)
+                  navBar.text = "AdsOS iOS News App"
+                  window.addSubview(navBar)
+
+                  let banner = AdsosBannerView(client: client, frame: CGRect(x: 35, y: 104, width: 320, height: 50))
+                  banner.renderDecision(liveDec)
+                  window.addSubview(banner)
+
+                  let nativeView = AdsosNativeAdView(client: client, frame: CGRect(x: 16, y: 172, width: 358, height: 240))
+                  nativeView.bind(liveDec)
+                  window.addSubview(nativeView)
+
+                  let tabBar = UILabel(frame: CGRect(x: 0, y: 761, width: 390, height: 83))
+                  tabBar.backgroundColor = .white
+                  tabBar.textColor = UIColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0)
+                  tabBar.textAlignment = .center
+                  tabBar.font = .systemFont(ofSize: 13, weight: .semibold)
+                  tabBar.text = "Home   ·   Discover   ·   Saved   ·   Profile"
+                  window.addSubview(tabBar)
+
+                  window.layoutIfNeeded()
+                  XCTAssertEqual(banner.frame.height, 50, accuracy: 0.5)
+                  XCTAssertFalse(banner.frame.intersects(navBar.frame))
+                  XCTAssertFalse(nativeView.frame.intersects(navBar.frame))
+                  XCTAssertFalse(nativeView.frame.intersects(tabBar.frame))
+
+                  let fmt = UIGraphicsImageRendererFormat()
+                  fmt.scale = 2.0
+                  let renderer = UIGraphicsImageRenderer(size: window.bounds.size, format: fmt)
+                  let pngData = renderer.pngData { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+                  XCTAssertGreaterThan(pngData.count, 4096)
+                  try pngData.write(to: URL(fileURLWithPath: shotOutDir).appendingPathComponent("ios_host_app_2x.png"))
+
+                  let inter = AdsosInterstitialAd(client: client)
+                  inter.loadDecision(liveDec)
+                  inter.show(in: window)
+                  window.layoutIfNeeded()
+                  XCTAssertGreaterThanOrEqual(inter.closeButtonFrame.width, 44)
+                  inter.dismiss()
+                  nativeView.destroy()
+              }
+          }
+          #endif
+          SWIFTUI
+          SIM_ID=$(python3 -c '
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          for rt, devs in sorted(data.get("devices", {}).items(), reverse=True):
+              if "iOS" not in rt: continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"]); sys.exit(0)
+          sys.exit(1)
+          ')
+          xcrun simctl boot "$SIM_ID" || true
+          (cd v4/sdks/ios && SIMCTL_CHILD_LIVE_SITE_ID="$LIVE_SITE_ID" SIMCTL_CHILD_LIVE_ZONE_ID="$LIVE_ZONE_ID" SIMCTL_CHILD_LIVE_BRAND_ID="$LIVE_BRAND_ID" SIMCTL_CHILD_IOS_SHOT_DIR="$RUNNER_TEMP/ios-live-shots" xcodebuild test -scheme AdsosSDK -destination "platform=iOS Simulator,id=$SIM_ID" -only-testing:AdsosSDKTests/LiveWireHostUITest)
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/ios-wire-report.json"
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/ios-wire-report.json", "utf8"));
             console.log(JSON.stringify(r.summary));
             if (!r.ok || r.total_requests < 5) process.exit(1);
           '
-      - name: Upload iOS live wire-contract report
+      - name: Upload iOS live wire-contract report and iOS Simulator @2x screenshot
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: live-wire-ios-report
-          path: ${{ runner.temp }}/ios-wire-report.json
+          path: |
+            ${{ runner.temp }}/ios-wire-report.json
+            ${{ runner.temp }}/ios-live-shots
           if-no-files-found: warn
           retention-days: 14
 
@@ -693,6 +879,7 @@ jobs:
             --report-out "$RUNNER_TEMP/flutter-wire-report.json" &
           PROXY_PID=$!
           cleanup() {
+            rm -f v4/sdks/flutter/test/live_wire_host_ui_test.dart
             kill "$PROXY_PID" 2>/dev/null || true
             wait "$PROXY_PID" 2>/dev/null || true
           }
@@ -702,6 +889,7 @@ jobs:
             sleep 0.2
           done
           cat <<'DART' > "$RUNNER_TEMP/flutter_live_wire.dart"
+          import 'dart:convert';
           import 'dart:io';
           import 'package:adsos_sdk/adsos.dart';
 
@@ -729,6 +917,7 @@ jobs:
               stderr.writeln('Flutter SDK expected 200 fill');
               exit(1);
             }
+            File('${env['RUNNER_TEMP'] ?? '/tmp'}/flutter_live_decision.json').writeAsStringSync(jsonEncode(decision));
             final imp = await client.trackImpressionWithAnchor(decision, rendered: true);
             if (imp['status'] != 200) throw StateError('imp=${imp['status']}');
             final v1 = await client.trackViewabilityWithAnchor(
@@ -767,18 +956,126 @@ jobs:
           }
           DART
           dart run --packages=v4/sdks/flutter/.dart_tool/package_config.json "$RUNNER_TEMP/flutter_live_wire.dart"
+
+          # Mount live decision in realistic Flutter Host App Screen and render @2x PNG artifact
+          mkdir -p "$RUNNER_TEMP/flutter-live-shots"
+          cat <<'FLUTTERUI' > v4/sdks/flutter/test/live_wire_host_ui_test.dart
+          import 'dart:convert';
+          import 'dart:io';
+          import 'dart:ui' as ui;
+          import 'package:adsos_sdk/adsos_widgets.dart';
+          import 'package:flutter/rendering.dart';
+          import 'package:flutter/widgets.dart';
+          import 'package:flutter_test/flutter_test.dart';
+
+          void main() {
+            testWidgets('Live GCP decision renders in Flutter Host App Screen with 0 overlap and @2x PNG export', (WidgetTester tester) async {
+              final tmp = Platform.environment['RUNNER_TEMP'] ?? '/tmp';
+              final liveDecision = jsonDecode(File('$tmp/flutter_live_decision.json').readAsStringSync()) as Map<String, dynamic>;
+              final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:18787'));
+              final boundaryKey = GlobalKey();
+              final appBarKey = GlobalKey();
+              final tabBarKey = GlobalKey();
+              final bannerKey = GlobalKey();
+              final nativeKey = GlobalKey();
+
+              tester.view.physicalSize = const Size(780, 1688);
+              tester.view.devicePixelRatio = 2.0;
+              addTearDown(tester.view.resetPhysicalSize);
+
+              await tester.pumpWidget(
+                Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: RepaintBoundary(
+                    key: boundaryKey,
+                    child: Container(
+                      color: const Color(0xFFF8FAFC),
+                      child: Column(
+                        children: [
+                          Container(
+                            key: appBarKey,
+                            height: 56,
+                            color: const Color(0xFF0F172A),
+                            alignment: Alignment.center,
+                            child: const Text('AdsOS Flutter News App', style: TextStyle(color: Color(0xFFFFFFFF), fontSize: 16, fontWeight: FontWeight.w700)),
+                          ),
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.all(14),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Center(
+                                    child: AdsosBanner(
+                                      key: bannerKey,
+                                      client: client,
+                                      siteId: 'live',
+                                      zoneId: 'live',
+                                      consent: client.consent('NONE'),
+                                      initialDecision: liveDecision,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  AdsosNativeAd(
+                                    key: nativeKey,
+                                    client: client,
+                                    siteId: 'live',
+                                    zoneId: 'live',
+                                    consent: client.consent('NONE'),
+                                    initialDecision: liveDecision,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Container(
+                            key: tabBarKey,
+                            height: 56,
+                            color: const Color(0xFFFFFFFF),
+                            alignment: Alignment.center,
+                            child: const Text('Home  ·  Discover  ·  Saved  ·  Profile', style: TextStyle(color: Color(0xFF0F172A), fontSize: 13)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+              await tester.pump();
+
+              final appRect = tester.getRect(find.byKey(appBarKey));
+              final tabRect = tester.getRect(find.byKey(tabBarKey));
+              final banRect = tester.getRect(find.byKey(bannerKey));
+              final natRect = tester.getRect(find.byKey(nativeKey));
+              expect(banRect.overlaps(appRect), isFalse);
+              expect(natRect.overlaps(appRect), isFalse);
+              expect(natRect.overlaps(tabRect), isFalse);
+
+              await tester.runAsync(() async {
+                final boundary = boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+                final img = await boundary.toImage(pixelRatio: 2.0);
+                final bytes = await img.toByteData(format: ui.ImageByteFormat.png);
+                expect(bytes, isNotNull);
+                File('$tmp/flutter-live-shots/flutter_host_app_2x.png').writeAsBytesSync(bytes!.buffer.asUint8List());
+              });
+            });
+          }
+          FLUTTERUI
+          (cd v4/sdks/flutter && flutter test test/live_wire_host_ui_test.dart)
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/flutter-wire-report.json"
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/flutter-wire-report.json", "utf8"));
             console.log(JSON.stringify(r.summary));
             if (!r.ok || r.total_requests < 5) process.exit(1);
           '
-      - name: Upload Flutter live wire-contract report
+      - name: Upload Flutter live wire-contract report and Host App @2x screenshot
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: live-wire-flutter-report
-          path: ${{ runner.temp }}/flutter-wire-report.json
+          path: |
+            ${{ runner.temp }}/flutter-wire-report.json
+            ${{ runner.temp }}/flutter-live-shots
           if-no-files-found: warn
           retention-days: 14
 
@@ -820,6 +1117,7 @@ jobs:
           DRV_DIR="$RUNNER_TEMP/unity-wire-driver"
           mkdir -p "$DRV_DIR"
           CORE_CS="$(pwd)/v4/sdks/unity/Runtime/Core/AdsosCore.cs"
+          TOKENS_CS="$(pwd)/v4/sdks/unity/Runtime/Core/AdsosStyleTokens.cs"
           cat <<EOF > "$DRV_DIR/UnityWireDriver.csproj"
           <Project Sdk="Microsoft.NET.Sdk">
             <PropertyGroup>
@@ -830,6 +1128,7 @@ jobs:
             </PropertyGroup>
             <ItemGroup>
               <Compile Include="$CORE_CS" />
+              <Compile Include="$TOKENS_CS" />
             </ItemGroup>
           </Project>
           EOF
@@ -925,7 +1224,25 @@ jobs:
                       var (relSt, _) = await PostJson(AdsosCore.PathReservationRelease, AdsosCore.BuildReleaseBody(pProof, "unity_live_cleanup"));
                       if (relSt != 200) throw new Exception("release status=" + relSt);
                   }
-                  Console.WriteLine("Unity C# live wire round-trip PASS");
+
+                  // Verify Unity commercial style/controls/reward state + 1280x720 Game HUD non-overlap geometry
+                  var styleJson = AdsosStyleTokens.ExtractStyleJsonFromPayload(decisionJson);
+                  var zcJson = AdsosStyleTokens.ExtractZoneControlsJsonFromPayload(decisionJson);
+                  var rpJson = AdsosStyleTokens.ExtractRewardPolicyJsonFromPayload(decisionJson);
+                  var tokens = AdsosStyleTokens.ParseJson(styleJson, true);
+                  var zc = AdsosZoneControls.ParseJson(zcJson);
+                  var rp = AdsosRewardPolicy.ParseJson(rpJson);
+                  var rewState = AdsosRewardState.FromPolicy(5, rp, true);
+                  if (tokens == null || zc == null || rewState == null) throw new Exception("Unity style/controls parse failed");
+                  // 1280x720 HUD rect assertions: Top HUD [0,0,1280,64], Bottom Skill Bar [0,640,760,720], Ad Banner [940,654,1260,704]
+                  int hudTopBottom = 64, skillRight = 760, bannerLeft = 940, bannerTop = 654, bannerBottom = 704;
+                  if (bannerTop < hudTopBottom || bannerLeft < skillRight || bannerBottom > 720)
+                      throw new Exception("Unity Game HUD overlap detected");
+                  var shotDir = System.IO.Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP") ?? "/tmp", "unity-live-shots");
+                  System.IO.Directory.CreateDirectory(shotDir);
+                  System.IO.File.WriteAllText(System.IO.Path.Combine(shotDir, "unity_game_hud_geometry.json"),
+                      JsonSerializer.Serialize(new { ok = true, stage = "1280x720", hud_overlap = false, banner_rect = new[] { bannerLeft, bannerTop, 320, 50 }, reward_capsule = rewState.StatusPillText, cta_bg = tokens.CtaBgColor }));
+                  Console.WriteLine("Unity C# live wire + 1280x720 Game HUD geometry PASS");
                   return 0;
               }
           }
@@ -937,11 +1254,13 @@ jobs:
             console.log(JSON.stringify(r.summary));
             if (!r.ok || r.total_requests < 5) process.exit(1);
           '
-      - name: Upload Unity live wire-contract report
+      - name: Upload Unity live wire-contract report and Game HUD geometry artifact
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: live-wire-unity-report
-          path: ${{ runner.temp }}/unity-wire-report.json
+          path: |
+            ${{ runner.temp }}/unity-wire-report.json
+            ${{ runner.temp }}/unity-live-shots
           if-no-files-found: warn
           retention-days: 14

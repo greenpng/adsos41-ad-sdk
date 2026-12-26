@@ -752,11 +752,14 @@ function parseArgs(argv) {
     ssaiContentUrl: '',
     brandId: '',
     livePublisherUrl: '',
+    liveDarkPublisherUrl: '',
+    liveStorePublisherUrl: '',
     liveVideoPublisherUrl: '',
     liveBlockedPublisherUrl: '',
     commercialMaterialsDir: '',
     headedXvfb: false,
     screenshotsDir: '',
+    videosDir: '',
     summaryOut: 'live-e2e-summary.json',
   };
   for (let i = 2; i < argv.length; i++) {
@@ -770,11 +773,14 @@ function parseArgs(argv) {
     else if (a === '--ssai-content-url' && argv[i + 1]) out.ssaiContentUrl = argv[++i].trim();
     else if (a === '--brand-id' && argv[i + 1]) out.brandId = argv[++i].trim();
     else if (a === '--live-publisher-url' && argv[i + 1]) out.livePublisherUrl = argv[++i].trim();
+    else if (a === '--live-dark-publisher-url' && argv[i + 1]) out.liveDarkPublisherUrl = argv[++i].trim();
+    else if (a === '--live-store-publisher-url' && argv[i + 1]) out.liveStorePublisherUrl = argv[++i].trim();
     else if (a === '--live-video-publisher-url' && argv[i + 1]) out.liveVideoPublisherUrl = argv[++i].trim();
     else if (a === '--live-blocked-publisher-url' && argv[i + 1]) out.liveBlockedPublisherUrl = argv[++i].trim();
     else if (a === '--commercial-materials-dir' && argv[i + 1]) out.commercialMaterialsDir = argv[++i].trim();
     else if (a === '--headed-xvfb') out.headedXvfb = true;
     else if (a === '--screenshots-dir' && argv[i + 1]) out.screenshotsDir = argv[++i].trim();
+    else if (a === '--videos-dir' && argv[i + 1]) out.videosDir = argv[++i].trim();
     else if (a === '--summary-out' && argv[i + 1]) out.summaryOut = argv[++i].trim();
   }
   if (!out.commercialMaterialsDir) {
@@ -2762,9 +2768,201 @@ async function runLiveClusterMode(args, pw) {
     });
 
     // 2. Open real browser on clean context and run live overseas commercial sites FIRST
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const shotDir = args.screenshotsDir;
+    const videoDir = args.videosDir;
     if (shotDir) fs.mkdirSync(shotDir, { recursive: true });
+    if (videoDir) fs.mkdirSync(videoDir, { recursive: true });
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: 2,
+      ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 1280, height: 720 } } } : {}),
+    });
+
+    // Helper: audit Desktop (1440x900 @2x) + Mobile (390x844 @3x) Visitor-UX, CLS < 0.05,
+    // dark-mode 0 FOUC, exact 0px IAB inflation, unoccluded host links, and Mute/Escape dismissal.
+    async function auditLiveHostPageUX({ url, slug, expectDark = false }) {
+      const clsInitScript = () => {
+        window.__ADSOS_E2E_CLS__ = 0;
+        window.__ADSOS_E2E_WHITE_FLASH_IFRAMES__ = 0;
+        try {
+          const po = new PerformanceObserver((list) => {
+            for (const e of list.getEntries()) {
+              if (!e.hadRecentInput) window.__ADSOS_E2E_CLS__ += Number(e.value || 0);
+            }
+          });
+          po.observe({ type: 'layout-shift', buffered: true });
+        } catch (_) {}
+      };
+
+      const checkName = `live_host_ux_${slug}`;
+      const desktopCtx = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        deviceScaleFactor: 2,
+        ...(expectDark ? { colorScheme: 'dark' } : {}),
+        ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 1280, height: 720 } } } : {}),
+      });
+      const mobileCtx = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 3,
+        isMobile: true,
+        ...(expectDark ? { colorScheme: 'dark' } : {}),
+        ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 390, height: 844 } } } : {}),
+      });
+
+      const dErrs = [];
+      const mErrs = [];
+      let desktopMetrics = {};
+      let mobileMetrics = {};
+      try {
+        await desktopCtx.addInitScript(clsInitScript);
+        const dp = await desktopCtx.newPage();
+        dp.on('pageerror', (e) => dErrs.push(String(e)));
+        await dp.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await dp.waitForFunction(
+          () => Boolean(window.__ADSOS_SITE_TELEMETRY?.ready || document.querySelectorAll('iframe, [data-adsos-format]').length > 0),
+          { timeout: 22000 },
+        ).catch(() => {});
+        await dp.waitForTimeout(2500);
+        if (shotDir) {
+          await dp.screenshot({ path: path.join(shotDir, `runner_${args.browser}_${slug}_desktop_2x.png`), fullPage: true }).catch(() => {});
+        }
+        desktopMetrics = await dp.evaluate((darkExpected) => {
+          const cls = Number(window.__ADSOS_E2E_CLS__ || 0);
+          const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+          const bodyBg = getComputedStyle(document.body).backgroundColor || '';
+          const rgb = bodyBg.match(/\d+/g)?.map(Number) || [255, 255, 255];
+          const bgLum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+          let darkFoucIframes = 0;
+          if (darkExpected) {
+            for (const f of document.querySelectorAll('iframe')) {
+              const fb = getComputedStyle(f).backgroundColor || '';
+              if (fb === 'rgb(255, 255, 255)') darkFoucIframes++;
+            }
+          }
+          // Verify standard IAB banner slots have 0px height/width inflation
+          const iabInflations = [];
+          const iabSizes = new Set(['728x90', '300x250', '160x600', '320x50', '300x600', '970x250']);
+          for (const slot of document.querySelectorAll('[data-adsos-zone], [id^="slot-"]')) {
+            const ifr = slot.querySelector('iframe');
+            if (!ifr) continue;
+            const fw = Math.round(ifr.getBoundingClientRect().width);
+            const fh = Math.round(ifr.getBoundingClientRect().height);
+            if (!iabSizes.has(`${fw}x${fh}`)) continue;
+            const sr = slot.getBoundingClientRect();
+            if (Math.abs(sr.width - fw) > 2 || Math.abs(sr.height - fh) > 2) {
+              iabInflations.push({ id: slot.id || '', slot: `${Math.round(sr.width)}x${Math.round(sr.height)}`, iframe: `${fw}x${fh}` });
+            }
+          }
+          // Verify visible host editorial links/buttons outside ad slots are NOT occluded by ad wrappers
+          const occludedLinks = [];
+          for (const link of Array.from(document.querySelectorAll('a[href], button')).slice(0, 40)) {
+            if (link.closest('[data-adsos-zone], [data-adsos-format], [data-adsos-compliance], [id^="slot-"]')) continue;
+            const r = link.getBoundingClientRect();
+            if (r.width < 12 || r.height < 12 || r.top < 0 || r.bottom > window.innerHeight || r.left < 0 || r.right > window.innerWidth) continue;
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            if (hit && hit.closest('[data-adsos-format], [data-adsos-zone], [data-adsos-compliance]')) {
+              occludedLinks.push((link.textContent || link.getAttribute('href') || '').trim().slice(0, 40));
+            }
+          }
+          // Exercise Mute/Close dismissal on one dismissible slot and confirm no immediate resurrection
+          let dismissChecked = false;
+          let dismissPersisted = true;
+          const fbTrigger = document.querySelector('[data-adsos-feedback="1"]');
+          if (fbTrigger) {
+            const hostSlot = fbTrigger.closest('[data-adsos-zone], [id^="slot-"]') || fbTrigger.parentElement;
+            fbTrigger.click();
+            const muteBtn = hostSlot && hostSlot.querySelector('[data-adsos-feedback-panel="1"] button');
+            if (muteBtn) {
+              muteBtn.click();
+              dismissChecked = true;
+              dismissPersisted = Boolean(
+                hostSlot.getAttribute('data-adsos-muted') === '1' ||
+                hostSlot.getAttribute('data-adsos-closed') === '1' ||
+                hostSlot.querySelector('[data-adsos-feedback-confirmed="1"]'),
+              );
+            }
+          }
+          return {
+            cls: Number(cls.toFixed(4)),
+            overflow_px: overflowPx,
+            bg_lum: Number(bgLum.toFixed(1)),
+            dark_fouc_iframes: darkFoucIframes,
+            iframe_count: document.querySelectorAll('iframe').length,
+            iab_inflations: iabInflations,
+            occluded_host_links: occludedLinks,
+            dismiss_checked: dismissChecked,
+            dismiss_persisted: dismissPersisted,
+          };
+        }, expectDark);
+        await dp.close();
+
+        await mobileCtx.addInitScript(clsInitScript);
+        const mp = await mobileCtx.newPage();
+        mp.on('pageerror', (e) => mErrs.push(String(e)));
+        await mp.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await mp.waitForFunction(
+          () => Boolean(window.__ADSOS_SITE_TELEMETRY?.ready || document.querySelectorAll('iframe, [data-adsos-format]').length > 0),
+          { timeout: 22000 },
+        ).catch(() => {});
+        await mp.waitForTimeout(2000);
+        if (shotDir) {
+          await mp.screenshot({ path: path.join(shotDir, `runner_${args.browser}_${slug}_mobile_3x.png`), fullPage: true }).catch(() => {});
+        }
+        mobileMetrics = await mp.evaluate(() => {
+          const cls = Number(window.__ADSOS_E2E_CLS__ || 0);
+          const overflowPx = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+          const maxStickyH = Math.min(90, Math.floor(window.innerHeight * 0.15));
+          let stickyHeightPx = 0;
+          const stickyEl = document.querySelector('[data-adsos-format="sticky_bar"]');
+          if (stickyEl) stickyHeightPx = Math.round(stickyEl.getBoundingClientRect().height);
+          const occludedLinks = [];
+          for (const link of Array.from(document.querySelectorAll('a[href], button')).slice(0, 30)) {
+            if (link.closest('[data-adsos-zone], [data-adsos-format], [data-adsos-compliance], [id^="slot-"]')) continue;
+            const r = link.getBoundingClientRect();
+            if (r.width < 12 || r.height < 12 || r.top < 0 || r.bottom > window.innerHeight - 100 || r.left < 0 || r.right > window.innerWidth) continue;
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            if (hit && hit.closest('[data-adsos-format], [data-adsos-zone], [data-adsos-compliance]')) {
+              occludedLinks.push((link.textContent || link.getAttribute('href') || '').trim().slice(0, 40));
+            }
+          }
+          return {
+            cls: Number(cls.toFixed(4)),
+            overflow_px: overflowPx,
+            sticky_height_px: stickyHeightPx,
+            sticky_cap_px: maxStickyH,
+            sticky_ok: stickyHeightPx === 0 || stickyHeightPx <= maxStickyH + 2,
+            occluded_host_links: occludedLinks,
+          };
+        });
+        await mp.close();
+      } finally {
+        await desktopCtx.close();
+        await mobileCtx.close();
+      }
+
+      const darkOk = !expectDark || (desktopMetrics.bg_lum < 55 && desktopMetrics.dark_fouc_iframes === 0);
+      const passed =
+        dErrs.length === 0 &&
+        mErrs.length === 0 &&
+        desktopMetrics.cls < 0.05 &&
+        mobileMetrics.cls < 0.05 &&
+        desktopMetrics.overflow_px <= 1 &&
+        mobileMetrics.overflow_px <= 1 &&
+        darkOk &&
+        (desktopMetrics.iab_inflations || []).length === 0 &&
+        (desktopMetrics.occluded_host_links || []).length === 0 &&
+        (mobileMetrics.occluded_host_links || []).length === 0 &&
+        Boolean(mobileMetrics.sticky_ok) &&
+        Boolean(desktopMetrics.dismiss_persisted);
+      record(checkName, passed, {
+        url,
+        expect_dark: expectDark,
+        desktop: desktopMetrics,
+        mobile: mobileMetrics,
+        desktop_errors: dErrs.length,
+        mobile_errors: mErrs.length,
+      });
+    }
 
     // 2a. Optional live overseas commercial publisher site + click -> landing -> S2S conversion postback + screenshots
     let discoveredVideoSiteId = '';
@@ -2895,7 +3093,16 @@ async function runLiveClusterMode(args, pw) {
         const landPage = await context.newPage();
         await landPage.goto(clickUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await landPage.waitForTimeout(1200);
-        const landHost = new URL(landPage.url()).hostname;
+        const finalLandUrl = landPage.url();
+        const landUrlMacroHits = scanResponseForUnexpandedMacros({
+          pathname: '/live-landing',
+          status: 200,
+          headers: { location: finalLandUrl },
+          rawText: '',
+          parsedJson: null,
+        });
+        if (landUrlMacroHits.length) summary.unexpanded_macros_detected.push(...landUrlMacroHits);
+        const landHost = new URL(finalLandUrl).hostname;
         if (shotDir) {
           await landPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_landing_before_conv.png`), fullPage: true }).catch(() => {});
         }
@@ -2937,6 +3144,18 @@ async function runLiveClusterMode(args, pw) {
           landing: landingDetail,
         },
       );
+      // Desktop @2x + Mobile @3x Visitor-UX, CLS < 0.05, 0px IAB inflation & unoccluded host link audit
+      await auditLiveHostPageUX({ url: args.livePublisherUrl, slug: 'news_light', expectDark: false });
+    }
+
+    // 2a-ii. Optional live Dark Tech Blog (auto_host 0 FOUC + live Cluster Panel custom style + CLS < 0.05)
+    if (args.liveDarkPublisherUrl) {
+      await auditLiveHostPageUX({ url: args.liveDarkPublisherUrl, slug: 'dark_tech', expectDark: true });
+    }
+
+    // 2a-iii. Optional live Storefront / CMS Forum Host (Emerald zoneControls + maxAdsPerPage + CLS < 0.05)
+    if (args.liveStorePublisherUrl) {
+      await auditLiveHostPageUX({ url: args.liveStorePublisherUrl, slug: 'store_cms', expectDark: false });
     }
 
     // 2b. Optional live overseas video / VAST / offerwall publisher site (strict 200 VAST fill required!)
@@ -3210,6 +3429,55 @@ async function runLiveClusterMode(args, pw) {
         unexpanded_macros: adMacroHits.length,
       },
     );
+
+    // 4b. Verify publisher onFilled callback strict public-field allowlist (zero internal antifraud leakage)
+    if (adDecision) {
+      const onFilledAudit = await page.evaluate(async ({ ep, siteId, zoneId, brandId }) => {
+        const PUBLIC_ALLOWLIST = new Set([
+          'ok', 'requestId', 'auctionId', 'campaignId', 'creativeId', 'billingModel',
+          'format', 'presentation', 'width', 'height', 'kind', 'html', 'imageUrl',
+          'image2xUrl', 'iconUrl', 'videoUrl', 'title', 'body', 'cta', 'sponsor',
+          'adomain', 'landingUrl', 'resolvedLandingUrl', 'clickRedirectUrl',
+          'clickNavigationMode', 'clickId', 'viewAnchorToken', 'products',
+          'durationSec', 'skipOffsetSec', 'rewardPolicy', 'promoCode',
+          'hideAfterClickSec', 'responsive', 'sandbox', 'structuredTemplate',
+          'style', 'zoneControls', 'compliance', 'trackers', 'passback',
+          'passbackHtml', 'reason', 'decision', 'items', 'deepLinkUrl',
+          'resolvedDeepLinkUrl', 'bundleUrl', 'videoPosterUrl', 'advertiserId',
+          'siteId', 'zoneId', 'brandId', 'currency', 'ecpmMicros', 'meta',
+        ]);
+        const host = document.createElement('div');
+        host.style.cssText = 'width:300px;height:250px;position:relative';
+        document.body.appendChild(host);
+        let received = null;
+        await window.AdsOS.init({
+          endpoint: ep,
+          brandId,
+          siteId,
+          zoneId,
+          slot: host,
+          onFilled: (payload) => { received = payload; },
+        }).catch(() => {});
+        const unexpectedKeys = [];
+        const inspect = (obj, prefix) => {
+          if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+          for (const k of Object.keys(obj)) {
+            const full = prefix ? `${prefix}.${k}` : k;
+            const low = k.toLowerCase();
+            if (low.startsWith('__gr') || low.startsWith('af_') || low.startsWith('antifraud') || low.startsWith('fraud_') || low.includes('sealed') || low.includes('probe_')) {
+              unexpectedKeys.push(full);
+            } else if (!prefix && !PUBLIC_ALLOWLIST.has(k)) {
+              unexpectedKeys.push(full);
+            }
+          }
+        };
+        if (received) inspect(received, '');
+        if (received && received.decision) inspect(received.decision, 'decision');
+        host.remove();
+        return { callback_fired: Boolean(received), unexpected_keys: unexpectedKeys };
+      }, { ep: origin, siteId: args.siteId, zoneId: args.zoneId, brandId: args.brandId });
+      record('live_onfilled_zero_antifraud_leakage', onFilledAudit.unexpected_keys.length === 0, onFilledAudit);
+    }
 
     // 5. Live VAST <video> quartiles (strict 200 VAST fill required!)
     const vastSiteId = discoveredVideoSiteId || (args.vastZoneId && args.vastZoneId.includes('video') && args.siteId.includes('news') ? args.siteId.replace('news', 'video') : args.siteId);
