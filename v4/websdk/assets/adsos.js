@@ -1160,10 +1160,21 @@
       if (typeof cfg.probeProvider === 'function') {
         supplied = await cfg.probeProvider(c);
       } else if (typeof globalThis !== 'undefined') {
-        var defaultBudgetMs = cfg.probeScriptUrl ? 2500 : 1500;
-        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : defaultBudgetMs, 4000);
+        var hasDomProbeScript = false;
+        try {
+          if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+            var domProbeEl = document.querySelector('script[src*="gr.js"], script[src*="gr.loader"], script[data-gw-base], script[data-endpoint]');
+            if (domProbeEl && String(domProbeEl.tagName || '').toUpperCase() === 'SCRIPT') {
+              var domSrc = String((typeof domProbeEl.getAttribute === 'function' ? domProbeEl.getAttribute('src') : '') || domProbeEl.src || '');
+              var domGw = typeof domProbeEl.getAttribute === 'function' ? (domProbeEl.getAttribute('data-gw-base') || domProbeEl.getAttribute('data-endpoint') || '') : '';
+              hasDomProbeScript = Boolean(/gr\.(?:js|loader)/i.test(domSrc) || domGw);
+            }
+          }
+        } catch (_) {}
+        var bootExpected = Boolean(cfg.probeScriptUrl || globalThis.__GR_BOOT__ || globalThis.GRSeal || globalThis.GR || hasDomProbeScript);
+        var defaultBudgetMs = bootExpected ? 4500 : 1500;
+        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : defaultBudgetMs, 8000);
         var deadline = Date.now() + waitBudgetMs;
-        var bootExpected = Boolean(cfg.probeScriptUrl || globalThis.__GR_BOOT__);
         var grSeal = globalThis.GRSeal || null;
         var gr = globalThis.GR || null;
         var bridge = grSeal || gr || globalThis.__gvDetect || globalThis.gvDetect || globalThis.AdsOSProbe || null;
@@ -1177,7 +1188,7 @@
           grSeal = globalThis.GRSeal || null;
           gr = globalThis.GR || null;
         }
-        // Wait briefly within probeTimeoutMs while gr.loader / __GR_BOOT__ finishes defining GRSeal.
+        // Wait within probeTimeoutMs while gr.loader / __GR_BOOT__ finishes defining GRSeal.
         while (!grSeal && bootExpected && Date.now() < deadline) {
           await new Promise(function (resolve) { setTimeout(resolve, Math.min(25, Math.max(1, deadline - Date.now()))); });
           grSeal = globalThis.GRSeal || null;
@@ -1205,11 +1216,11 @@
           };
           var sid = resolveCurrentSid('');
           if (grSeal && typeof grSeal.waitForGrant === 'function') {
-            var grantWaitMs = Math.min(Math.max(1, deadline - Date.now()), 2000);
+            var grantWaitMs = Math.max(1, deadline - Date.now());
             var granted = false;
             try { granted = Boolean(await grSeal.waitForGrant(sid || '', grantWaitMs)); } catch (_) {}
             // gr.js waitForGrant('', ms) returns false immediately when require_sealed is not yet set
-            // and session_id is not yet issued by /v1/open; poll briefly within probeTimeoutMs while booting.
+            // and session_id is not yet issued by /v1/open; poll within probeTimeoutMs while booting.
             while (!granted && bootExpected && Date.now() < deadline) {
               await new Promise(function (resolve) { setTimeout(resolve, Math.min(35, Math.max(1, deadline - Date.now()))); });
               if (typeof grSeal.adoptFromGlobals === 'function') {
@@ -1222,11 +1233,11 @@
                 granted = true;
                 break;
               }
-              if (sid) {
+              if (sid && Date.now() < deadline) {
                 try {
-                  granted = Boolean(await grSeal.waitForGrant(sid, Math.min(Math.max(1, deadline - Date.now()), 2000)));
+                  granted = Boolean(await grSeal.waitForGrant(sid, Math.max(1, deadline - Date.now())));
                 } catch (_) {}
-                break;
+                if (granted) break;
               }
             }
           }
