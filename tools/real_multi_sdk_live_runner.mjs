@@ -52,6 +52,8 @@ function parseArgs(argv) {
     liveDisplayOrigin: '',
     liveProbeUrl: '',
     upstreamCa: '',
+    expectCdnOrigin: '',
+    expectClickOrigin: '',
     siteId: 'site_e2e',
     zoneId: 'zone_e2e',
     vastZoneId: '',
@@ -75,6 +77,8 @@ function parseArgs(argv) {
     if (a === '--live-display-origin' && argv[i + 1]) out.liveDisplayOrigin = argv[++i].replace(/\/+$/, '');
     else if (a === '--live-probe-url' && argv[i + 1]) out.liveProbeUrl = argv[++i].trim();
     else if (a === '--upstream-ca' && argv[i + 1]) out.upstreamCa = argv[++i].trim();
+    else if (a === '--expect-cdn-origin' && argv[i + 1]) out.expectCdnOrigin = argv[++i].replace(/\/+$/, '');
+    else if (a === '--expect-click-origin' && argv[i + 1]) out.expectClickOrigin = argv[++i].replace(/\/+$/, '');
     else if (a === '--site-id' && argv[i + 1]) out.siteId = argv[++i].trim();
     else if (a === '--zone-id' && argv[i + 1]) out.zoneId = argv[++i].trim();
     else if (a === '--vast-zone-id' && argv[i + 1]) out.vastZoneId = argv[++i].trim();
@@ -1234,6 +1238,12 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
     assert.equal(webRes.pbStatus, 200, `Prebid expected 200, got ${webRes.pbStatus}`);
     assert.equal(webRes.vastStatus, 200, `VAST expected 200, got ${webRes.vastStatus}`);
     assert.ok(clickRedirectStatus === 302 || clickRedirectStatus === 200, `Click redirect unexpected status ${clickRedirectStatus}`);
+    if (args.expectClickOrigin && webRes.clickRedirectUrl) {
+      assert.ok(
+        webRes.clickRedirectUrl.startsWith(`${args.expectClickOrigin}/`),
+        `Web SDK clickRedirectUrl expected origin ${args.expectClickOrigin}, got ${webRes.clickRedirectUrl}`,
+      );
+    }
     assert.equal(pageErrors.length, 0, `Web SDK page errors: ${pageErrors.join('; ')}`);
 
     record('websdk_playwright_through_proxy', true, {
@@ -1685,6 +1695,8 @@ async function main() {
   const proxy = await startWireContractProxy({
     upstreamOrigin,
     upstreamCaFile: args.upstreamCa || undefined,
+    expectCdnOrigin: args.expectCdnOrigin || undefined,
+    expectClickOrigin: args.expectClickOrigin || undefined,
     rewriteOrigin: true,
   });
 
@@ -1694,6 +1706,8 @@ async function main() {
     mode: args.offlineFixture ? 'offline-fixture' : 'live-display',
     upstream_origin: upstreamOrigin,
     proxy_origin: proxy.proxyOrigin,
+    expect_cdn_origin: args.expectCdnOrigin,
+    expect_click_origin: args.expectClickOrigin,
     site_id: args.siteId,
     zone_id: args.zoneId,
     vast_zone_id: args.vastZoneId,
@@ -1733,6 +1747,7 @@ async function main() {
       unexpanded_macros: proxyReport.unexpanded_macros,
       leaked_internal_reasons: proxyReport.leaked_internal_reasons,
       pipl_consent_violations: proxyReport.pipl_consent_violations,
+      domain_origin_violations: proxyReport.domain_origin_violations,
       server_5xx_errors: proxyReport.server_5xx_errors,
       routes_exercised: proxyReport.routes_exercised,
       violations: proxyReport.violations,
@@ -1742,7 +1757,7 @@ async function main() {
       console.error('[FAIL] Wire-contract proxy violations:', JSON.stringify(proxyReport.violations, null, 2));
     } else {
       console.log(
-        `[PASS] [wire-proxy] requests=${proxyReport.total_requests} unknown_client_fields=0 unexpanded_macros=0 leaked_internal_reasons=0 pipl_consent_violations=0`,
+        `[PASS] [wire-proxy] requests=${proxyReport.total_requests} unknown_client_fields=0 unexpanded_macros=0 leaked_internal_reasons=0 pipl_consent_violations=0 domain_origin_violations=0`,
       );
     }
 
@@ -1760,7 +1775,8 @@ async function main() {
       throw new Error(
         `Real Multi-SDK Live Runner failed (sdks=[${failedSdks.join(',')}], proxy_ok=${proxyReport.ok}, ` +
           `unknown_fields=${proxyReport.unknown_client_fields}, unexpanded_macros=${proxyReport.unexpanded_macros}, ` +
-          `leaked_reasons=${proxyReport.leaked_internal_reasons}, pipl_violations=${proxyReport.pipl_consent_violations})`,
+          `leaked_reasons=${proxyReport.leaked_internal_reasons}, pipl_violations=${proxyReport.pipl_consent_violations}, ` +
+          `domain_origin_violations=${proxyReport.domain_origin_violations})`,
       );
     }
   } finally {

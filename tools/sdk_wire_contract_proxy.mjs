@@ -203,6 +203,10 @@ const SPC_SLOT_SCHEMA = {
     'format',
     'width',
     'height',
+    'allowedSizes',
+    'allowed_sizes',
+    'containerWidth',
+    'container_width',
     'companionGroup',
     'sandbox',
   ]),
@@ -278,6 +282,10 @@ export const WIRE_CONTRACTS = {
       'format',
       'width',
       'height',
+      'allowedSizes',
+      'allowed_sizes',
+      'containerWidth',
+      'container_width',
       'test',
       'retail_context',
       'retailContext',
@@ -960,6 +968,134 @@ export function validateNoFillAllowlist({ pathname, status, headers, parsedJson 
   return violations;
 }
 
+function normalizeOrigin(originStr) {
+  const s = String(originStr || '').trim().replace(/\/+$/, '');
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    return `${u.protocol}//${u.host}`;
+  } catch (_) {
+    return s;
+  }
+}
+
+const PLATFORM_ASSET_PATH_RE = /^(?:https?:\/\/[^/\s"'<>]+)?\/(?:media|bundle|hls)\//i;
+const PLATFORM_CLICK_PATH_RE = /^(?:https?:\/\/[^/\s"'<>]+)?\/v1\/click(?:\?|$)/i;
+const ASSET_URL_KEY_RE = /^(?:imageUrl|image_url|image2xUrl|image_2x_url|iconUrl|icon_url|videoUrl|video_url|audioUrl|audio_url|bundleUrl|bundle_url|videoPosterUrl|video_poster_url|posterUrl|poster_url)$/i;
+const CLICK_URL_KEY_RE = /^(?:click|clickUrl|click_url|clickRedirectUrl|click_redirect_url)$/i;
+
+/**
+ * Enforce Wave 4A/4B Multi-Domain origin separation when `--expect-cdn-origin`
+ * and/or `--expect-click-origin` are configured:
+ *   - Every platform media asset URL (`/media/`, `/bundle/`, `/hls/` across imageUrl,
+ *     image2xUrl, iconUrl, products[].imageUrl, videoUrl, bundleUrl, srcset, HTML src,
+ *     and VAST MediaFile/StaticResource) MUST resolve to `expectCdnOrigin`.
+ *   - Every platform click redirect/tracker URL (`/v1/click` across trackers.click,
+ *     clickUrl, clickRedirectUrl, HTML href, and VAST ClickThrough/CompanionClickThrough)
+ *     MUST resolve to `expectClickOrigin`.
+ */
+export function validateMultiDomainOrigins({
+  pathname,
+  status,
+  parsedJson,
+  rawText,
+  expectCdnOrigin = '',
+  expectClickOrigin = '',
+}) {
+  const cdnOrigin = normalizeOrigin(expectCdnOrigin);
+  const clickOrigin = normalizeOrigin(expectClickOrigin);
+  if (!cdnOrigin && !clickOrigin) return [];
+  if (![200, 201, 202].includes(status)) return [];
+  if (pathname.startsWith('/sdk/') || pathname.endsWith('.js') || pathname.endsWith('.wasm') || pathname.endsWith('.png')) {
+    return [];
+  }
+
+  const violations = [];
+  const checkAssetUrl = (urlVal, fieldPath) => {
+    if (!cdnOrigin) return;
+    const u = String(urlVal || '').trim();
+    if (!u || !PLATFORM_ASSET_PATH_RE.test(u)) return;
+    if (!u.startsWith(`${cdnOrigin}/`)) {
+      violations.push({
+        kind: 'cdn_origin',
+        route: pathname,
+        field: fieldPath,
+        expected_origin: cdnOrigin,
+        actual_url: u.slice(0, 200),
+      });
+    }
+  };
+  const checkClickUrl = (urlVal, fieldPath) => {
+    if (!clickOrigin) return;
+    const u = String(urlVal || '').trim();
+    if (!u || !PLATFORM_CLICK_PATH_RE.test(u)) return;
+    if (!u.startsWith(`${clickOrigin}/`)) {
+      violations.push({
+        kind: 'click_origin',
+        route: pathname,
+        field: fieldPath,
+        expected_origin: clickOrigin,
+        actual_url: u.slice(0, 200),
+      });
+    }
+  };
+  const inspectSrcset = (val, fieldPath) => {
+    if (!cdnOrigin) return;
+    for (const part of String(val || '').split(',')) {
+      const urlTok = part.trim().split(/\s+/)[0];
+      if (urlTok) checkAssetUrl(urlTok, fieldPath);
+    }
+  };
+  const inspectMarkup = (markup, fieldPath) => {
+    const s = String(markup || '');
+    if (!s || !s.includes('<')) return;
+    if (cdnOrigin) {
+      const srcRe = /\bsrc\s*=\s*["']([^"']+)["']/gi;
+      let m;
+      while ((m = srcRe.exec(s)) !== null) checkAssetUrl(m[1], `${fieldPath}@src`);
+      const srcsetRe = /\bsrcset\s*=\s*["']([^"']+)["']/gi;
+      while ((m = srcsetRe.exec(s)) !== null) inspectSrcset(m[1], `${fieldPath}@srcset`);
+    }
+    if (clickOrigin) {
+      const hrefRe = /\bhref\s*=\s*["']([^"']+)["']/gi;
+      let m;
+      while ((m = hrefRe.exec(s)) !== null) checkClickUrl(m[1], `${fieldPath}@href`);
+    }
+  };
+
+  if (parsedJson !== null && parsedJson !== undefined) {
+    const walk = (val, key, p) => {
+      if (typeof val === 'string') {
+        if (ASSET_URL_KEY_RE.test(key)) checkAssetUrl(val, p);
+        else if (key === 'srcset') inspectSrcset(val, p);
+        else if (CLICK_URL_KEY_RE.test(key)) checkClickUrl(val, p);
+        else if (key === 'html' || key === 'markup' || key === 'adm') inspectMarkup(val, p);
+      } else if (Array.isArray(val)) {
+        val.forEach((item, idx) => walk(item, key, `${p}[${idx}]`));
+      } else if (isPlainObject(val)) {
+        for (const [k, v] of Object.entries(val)) {
+          walk(v, k, p ? `${p}.${k}` : k);
+        }
+      }
+    };
+    walk(parsedJson, '', '');
+  } else if (rawText && (rawText.includes('<VAST') || rawText.includes('<VMAP'))) {
+    const tagExtract = (tagName, cb) => {
+      const re = new RegExp(`<${tagName}\\b[^>]*>(?:\\s*<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>\\s*)?<\\/${tagName}>`, 'gi');
+      let m;
+      while ((m = re.exec(rawText)) !== null) cb(m[1].trim(), `vast:${tagName}`);
+    };
+    if (cdnOrigin) {
+      for (const t of ['MediaFile', 'StaticResource', 'IFrameResource']) tagExtract(t, checkAssetUrl);
+    }
+    if (clickOrigin) {
+      for (const t of ['ClickThrough', 'ClickTracking', 'CompanionClickThrough']) tagExtract(t, checkClickUrl);
+    }
+  }
+
+  return violations;
+}
+
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -980,17 +1116,22 @@ export async function startWireContractProxy(opts) {
   const bindPort = typeof opts.port === 'number' ? opts.port : 0;
   const rewriteOrigin = opts.rewriteOrigin !== false;
   const extraCa = opts.upstreamCaFile ? fs.readFileSync(opts.upstreamCaFile) : undefined;
+  const expectCdnOrigin = normalizeOrigin(opts.expectCdnOrigin || '');
+  const expectClickOrigin = normalizeOrigin(opts.expectClickOrigin || '');
 
   const state = {
     startedAt: new Date().toISOString(),
     upstreamOrigin,
     proxyOrigin: '',
+    expectCdnOrigin,
+    expectClickOrigin,
     localPages: new Map(),
     transactions: [],
     unknownFields: [],
     unexpandedMacros: [],
     leakedInternalReasons: [],
     piplConsentViolations: [],
+    domainOriginViolations: [],
     routesExercised: {},
     server5xxErrors: 0,
   };
@@ -1000,24 +1141,29 @@ export async function startWireContractProxy(opts) {
     const macroCount = state.unexpandedMacros.length;
     const leakedCount = state.leakedInternalReasons.length;
     const piplCount = state.piplConsentViolations.length;
+    const domainOriginCount = state.domainOriginViolations.length;
     return {
       schema_version: 'sdk-wire-contract-proxy/v1',
-      ok: unknownCount === 0 && macroCount === 0 && leakedCount === 0 && piplCount === 0,
+      ok: unknownCount === 0 && macroCount === 0 && leakedCount === 0 && piplCount === 0 && domainOriginCount === 0,
       started_at: state.startedAt,
       generated_at: new Date().toISOString(),
       upstream_origin: state.upstreamOrigin,
       proxy_origin: state.proxyOrigin,
+      expect_cdn_origin: state.expectCdnOrigin,
+      expect_click_origin: state.expectClickOrigin,
       total_requests: state.transactions.length,
       unknown_client_fields: unknownCount,
       unexpanded_macros: macroCount,
       leaked_internal_reasons: leakedCount,
       pipl_consent_violations: piplCount,
+      domain_origin_violations: domainOriginCount,
       server_5xx_errors: state.server5xxErrors,
       summary: {
         unknown_client_fields: unknownCount,
         unexpanded_macros: macroCount,
         leaked_internal_reasons: leakedCount,
         pipl_consent_violations: piplCount,
+        domain_origin_violations: domainOriginCount,
         server_5xx_errors: state.server5xxErrors,
       },
       routes_exercised: state.routesExercised,
@@ -1026,6 +1172,7 @@ export async function startWireContractProxy(opts) {
         unexpanded_macros: state.unexpandedMacros,
         leaked_internal_reasons: state.leakedInternalReasons,
         pipl_consent: state.piplConsentViolations,
+        domain_origins: state.domainOriginViolations,
       },
       transactions: state.transactions,
     };
@@ -1037,6 +1184,7 @@ export async function startWireContractProxy(opts) {
     state.unexpandedMacros = [];
     state.leakedInternalReasons = [];
     state.piplConsentViolations = [];
+    state.domainOriginViolations = [];
     state.routesExercised = {};
     state.server5xxErrors = 0;
   }
@@ -1162,8 +1310,17 @@ export async function startWireContractProxy(opts) {
             headers: upRes.headers,
             parsedJson,
           });
+          const respDomainOrigins = validateMultiDomainOrigins({
+            pathname,
+            status,
+            parsedJson,
+            rawText,
+            expectCdnOrigin: state.expectCdnOrigin,
+            expectClickOrigin: state.expectClickOrigin,
+          });
           state.unexpandedMacros.push(...respMacros);
           state.leakedInternalReasons.push(...respNoFill);
+          state.domainOriginViolations.push(...respDomainOrigins);
 
           state.routesExercised[pathname] = (state.routesExercised[pathname] || 0) + 1;
           state.transactions.push({
@@ -1177,6 +1334,7 @@ export async function startWireContractProxy(opts) {
             pipl_violations: reqPipl.length,
             unexpanded_macros: respMacros.length,
             leaked_reasons: respNoFill.length,
+            domain_origin_violations: respDomainOrigins.length,
           });
 
           // Prepare downstream response headers & optional proxy-origin rewriting for trackers/SDK scripts
@@ -1267,6 +1425,8 @@ export async function runSelfTest() {
     siteId: 's1',
     zoneId: 'z1',
     appId: 'com.example.app',
+    containerWidth: 360,
+    allowedSizes: [[320, 50], [320, 100], [300, 250]],
     device: { type: 'mobile', os: 'android', width: 320, height: 50 },
     geo: { country: 'US' },
     consent: { region: 'NONE', denied: false, withdrawn: false },
@@ -1334,6 +1494,58 @@ export async function runSelfTest() {
     parsedJson: null,
   });
   assert.equal(cleanReason.length, 0, 'LOG-01 allowlisted NOT_ELIGIBLE must pass');
+
+  // Multi-domain CDN + Click origin enforcement self-checks (Wave 4A/4B)
+  const goodMultiDomain = validateMultiDomainOrigins({
+    pathname: '/v1/ad/request',
+    status: 200,
+    expectCdnOrigin: 'https://cdn-media.example.test',
+    expectClickOrigin: 'https://clk.example.test',
+    parsedJson: {
+      decision: {
+        imageUrl: 'https://cdn-media.example.test/media/b1.png',
+        image2xUrl: 'https://cdn-media.example.test/media/b1_2x.png',
+        iconUrl: 'https://cdn-media.example.test/media/icon.png',
+        bundleUrl: 'https://cdn-media.example.test/bundle/h5/index.html',
+        products: [{ skuId: 'S1', imageUrl: 'https://cdn-media.example.test/media/sku1.png' }],
+        clickRedirectUrl: 'https://clk.example.test/v1/click?rid=r1&redirect=1',
+        trackers: { click: 'https://clk.example.test/v1/click?rid=r1' },
+        html: '<a href="https://clk.example.test/v1/click?rid=r1"><img src="https://cdn-media.example.test/media/b1.png" srcset="https://cdn-media.example.test/media/b1_2x.png 2x"/></a>',
+      },
+    },
+    rawText: '',
+  });
+  assert.equal(goodMultiDomain.length, 0, `valid multi-domain CDN+Click payload must pass: ${JSON.stringify(goodMultiDomain)}`);
+
+  const badMultiDomain = validateMultiDomainOrigins({
+    pathname: '/v1/ad/request',
+    status: 200,
+    expectCdnOrigin: 'https://cdn-media.example.test',
+    expectClickOrigin: 'https://clk.example.test',
+    parsedJson: {
+      decision: {
+        imageUrl: 'https://cdn-media.example.test/media/b1.png',
+        image2xUrl: 'https://display.example.test/media/b1_2x.png',
+        iconUrl: '/media/icon.png',
+        products: [{ skuId: 'S1', imageUrl: 'https://display.example.test/media/sku1.png' }],
+        clickRedirectUrl: 'https://display.example.test/v1/click?rid=r1&redirect=1',
+      },
+    },
+    rawText: '',
+  });
+  assert.equal(badMultiDomain.length, 4, `must catch 3 CDN origin leaks + 1 click origin leak, got ${JSON.stringify(badMultiDomain)}`);
+  assert.equal(badMultiDomain.filter((v) => v.kind === 'cdn_origin').length, 3);
+  assert.equal(badMultiDomain.filter((v) => v.kind === 'click_origin').length, 1);
+
+  const badVastDomain = validateMultiDomainOrigins({
+    pathname: '/v1/vast',
+    status: 200,
+    expectCdnOrigin: 'https://cdn-media.example.test',
+    expectClickOrigin: 'https://clk.example.test',
+    parsedJson: null,
+    rawText: '<VAST version="4.2"><Ad><InLine><Creatives><Creative><Linear><VideoClicks><ClickThrough><![CDATA[https://display.example.test/v1/click?rid=v1]]></ClickThrough></VideoClicks><MediaFiles><MediaFile><![CDATA[https://display.example.test/media/spot.mp4]]></MediaFile></MediaFiles></Linear></Creative></Creatives></InLine></Ad></VAST>',
+  });
+  assert.equal(badVastDomain.length, 2, `must catch VAST MediaFile CDN leak + ClickThrough click leak, got ${JSON.stringify(badVastDomain)}`);
 
   // 2. End-to-end live proxy round-trip (clean + fault-injected upstream)
   const upstream = http.createServer((req, res) => {
@@ -1541,6 +1753,8 @@ function parseArgs(argv) {
     upstreamCa: '',
     tlsCert: '',
     tlsKey: '',
+    expectCdnOrigin: '',
+    expectClickOrigin: '',
     reportOut: '',
     rewriteOrigin: true,
     selfTest: false,
@@ -1553,6 +1767,8 @@ function parseArgs(argv) {
     else if (a === '--upstream-ca' && argv[i + 1]) out.upstreamCa = argv[++i];
     else if (a === '--tls-cert' && argv[i + 1]) out.tlsCert = argv[++i];
     else if (a === '--tls-key' && argv[i + 1]) out.tlsKey = argv[++i];
+    else if (a === '--expect-cdn-origin' && argv[i + 1]) out.expectCdnOrigin = argv[++i].replace(/\/+$/, '');
+    else if (a === '--expect-click-origin' && argv[i + 1]) out.expectClickOrigin = argv[++i].replace(/\/+$/, '');
     else if (a === '--report-out' && argv[i + 1]) out.reportOut = argv[++i];
     else if (a === '--no-rewrite-origin') out.rewriteOrigin = false;
     else if (a === '--self-test') out.selfTest = true;
@@ -1580,6 +1796,8 @@ if (isMain) {
       upstreamCaFile: args.upstreamCa || undefined,
       tlsCert: args.tlsCert || undefined,
       tlsKey: args.tlsKey || undefined,
+      expectCdnOrigin: args.expectCdnOrigin || undefined,
+      expectClickOrigin: args.expectClickOrigin || undefined,
       rewriteOrigin: args.rewriteOrigin,
     });
     console.log(JSON.stringify({ listening: proxy.proxyOrigin, upstream: args.upstream }));

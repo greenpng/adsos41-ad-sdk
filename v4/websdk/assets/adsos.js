@@ -121,7 +121,21 @@
       position: 'bottom-right',
       dismissible: true,
       defaultAspect: '300/250',
-      css: 'position:fixed;right:16px;bottom:16px;z-index:2147483100;box-shadow:0 12px 32px rgba(15,23,42,.28);border-radius:12px;overflow:hidden;',
+      css: 'position:fixed;right:16px;bottom:16px;z-index:2147483100;max-width:calc(100vw - 32px);background:rgba(15,23,42,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.36);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;',
+    },
+    floating: {
+      role: 'complementary',
+      position: 'bottom-right',
+      dismissible: true,
+      defaultAspect: '300/250',
+      css: 'position:fixed;right:16px;bottom:16px;z-index:2147483100;max-width:calc(100vw - 32px);background:rgba(15,23,42,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.36);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;',
+    },
+    layer: {
+      role: 'complementary',
+      position: 'bottom-right',
+      dismissible: true,
+      defaultAspect: '300/250',
+      css: 'position:fixed;right:16px;bottom:16px;z-index:2147483100;max-width:calc(100vw - 32px);background:rgba(15,23,42,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.36);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;',
     },
     out_stream: {
       role: 'region',
@@ -230,6 +244,76 @@
       css: 'position:relative;width:100%;background-size:cover;background-position:center;',
     },
   };
+
+  var STANDARD_RESPONSIVE_IAB_SIZES = [
+    [970, 250], [970, 90], [728, 90], [468, 60],
+    [336, 280], [320, 100], [320, 50],
+    [300, 250], [300, 100], [300, 50],
+    [250, 250], [200, 200], [160, 600],
+  ];
+
+  function computeResponsiveAllowedSizes(containerWidth) {
+    var w = Number(containerWidth);
+    if (!Number.isFinite(w) || w <= 0) return [];
+    var out = [];
+    for (var i = 0; i < STANDARD_RESPONSIVE_IAB_SIZES.length; i++) {
+      if (STANDARD_RESPONSIVE_IAB_SIZES[i][0] <= w) {
+        out.push(STANDARD_RESPONSIVE_IAB_SIZES[i].slice());
+      }
+    }
+    return out;
+  }
+
+  function measureSlotContainerWidth(slot) {
+    var w = 0;
+    try {
+      var cur = slot;
+      var hops = 0;
+      while (cur && hops < 4 && w <= 0) {
+        hops++;
+        if (typeof cur.clientWidth === 'number' && cur.clientWidth > 0) w = Math.floor(cur.clientWidth);
+        else if (typeof cur.offsetWidth === 'number' && cur.offsetWidth > 0) w = Math.floor(cur.offsetWidth);
+        else if (typeof cur.getBoundingClientRect === 'function') {
+          var r = cur.getBoundingClientRect();
+          if (r && r.width > 0) w = Math.floor(r.width);
+        }
+        cur = cur.parentElement;
+      }
+      if (w <= 0 && typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth > 0) {
+        w = Math.floor(window.innerWidth);
+      }
+    } catch (_) {}
+    return w > 0 ? w : 0;
+  }
+
+  function resolveFluidSlotParams(slot, cfg) {
+    var c = cfg || {};
+    var attrMode = slot && typeof slot.getAttribute === 'function'
+      ? String(slot.getAttribute('data-adsos-size-mode') || slot.getAttribute('data-size-mode') || '').toLowerCase().trim()
+      : '';
+    var attrResp = slot && typeof slot.getAttribute === 'function'
+      ? String(slot.getAttribute('data-adsos-responsive') || '').toLowerCase().trim() === 'true'
+      : false;
+    var cfgMode = String(c.sizeMode || c.size_mode || '').toLowerCase().trim();
+    var isFluidReq = cfgMode === 'fluid' || cfgMode === 'responsive' || attrMode === 'fluid' || attrMode === 'responsive' || attrResp || c.width === 0;
+    var out = {};
+    if (Array.isArray(c.allowedSizes) && c.allowedSizes.length > 0) {
+      out.allowedSizes = c.allowedSizes;
+    }
+    if (typeof c.containerWidth === 'number' && c.containerWidth > 0) {
+      out.containerWidth = Math.floor(c.containerWidth);
+    }
+    if (!isFluidReq) return out;
+    var cw = out.containerWidth || measureSlotContainerWidth(slot);
+    if (cw > 0) {
+      out.containerWidth = cw;
+      if (!out.allowedSizes) {
+        var fitted = computeResponsiveAllowedSizes(cw);
+        if (fitted.length > 0) out.allowedSizes = fitted;
+      }
+    }
+    return out;
+  }
 
   function escapeAttr(val) {
     return String(val || '')
@@ -3463,8 +3547,8 @@
         }
         if (typeof opts.onClose === 'function') opts.onClose();
       };
-      // UX-2: Support Escape key dismissal on overlay/interstitial/rewarded/modal formats (honoring active closeDelaySec).
-      if (isOverlayBar && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      // UX-2: Support Escape key dismissal on overlay/interstitial/rewarded/floating/slider formats (honoring active closeDelaySec).
+      if ((isOverlayBar || opts.enableEscapeDismiss === true) && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
         escapeKeyListener = function (ev) {
           if (!ev || (ev.key !== 'Escape' && ev.keyCode !== 27)) return;
           if (closeBtn.disabled) return;
@@ -3615,19 +3699,24 @@
     var rawKindPre = String(d.kind || '').toLowerCase();
     var isFluidPre = Boolean(fmtTpl && fmtTpl.fluidHeight) || rawKindPre === 'native_assets' || rawKindPre === 'dpa' || String(d.format || '').toLowerCase() === 'dpa' || String(d.format || '').toLowerCase() === 'native';
     var isRespPre = Boolean(fmtTpl && fmtTpl.responsiveFrame);
-    var isFixedChromePre = Boolean(fmtTpl && (fmtTpl.isFullViewportOverlay || fmtTpl.format === 'sticky_bar' || fmtTpl.format === 'slider' || fmtTpl.format === 'in_page_push'));
-    var isInPagePush = Boolean(fmtTpl && fmtTpl.format === 'in_page_push');
+    var isFloatingCorner = Boolean(fmtTpl && (fmtTpl.format === 'in_page_push' || fmtTpl.format === 'floating' || fmtTpl.format === 'layer' || fmtTpl.format === 'slider'));
+    var isFixedChromePre = Boolean(fmtTpl && (fmtTpl.isFullViewportOverlay || fmtTpl.format === 'sticky_bar' || isFloatingCorner));
     var frameInitBg = themeCtx.tokens.bg_color || (themeCtx.darkMode ? '#0f172a' : 'transparent');
     var frameColorScheme = themeCtx.darkMode ? 'dark' : 'light';
-    var wantResponsiveScale = Boolean(zc.responsiveScale === true || d.responsive === true);
+    var attrFluidMode = typeof container.getAttribute === 'function'
+      ? String(container.getAttribute('data-adsos-size-mode') || container.getAttribute('data-size-mode') || '').toLowerCase().trim()
+      : '';
+    var cfgFluidMode = String((opts.config && (opts.config.sizeMode || opts.config.size_mode)) || opts.sizeMode || '').toLowerCase().trim();
+    var isFluidContainer = attrFluidMode === 'fluid' || attrFluidMode === 'responsive' || cfgFluidMode === 'fluid' || cfgFluidMode === 'responsive';
+    var wantResponsiveScale = Boolean(zc.responsiveScale === true || d.responsive === true || isFluidContainer);
     // Exact width x height (0px inflation) with position:relative;overflow:hidden on standard IAB slots;
-    // fluid height on native/DPA/carousel; clean unset on full-viewport overlays & non-blocking in_page_push.
+    // fluid height on native/DPA/carousel; clean unset on full-viewport overlays & non-blocking corner floats.
     if (container.style) {
       container.style.aspectRatio = '';
       if (fmtTpl && fmtTpl.isFullViewportOverlay) {
         container.style.minHeight = '';
-      } else if (isInPagePush) {
-        // UX-4: Fixed push placeholder takes 0px flow and never intercepts clicks on host links.
+      } else if (isFloatingCorner) {
+        // UX-4: Fixed corner push/floating/slider placeholder takes 0px flow and never intercepts clicks on host links.
         container.style.minHeight = '0px';
         container.style.pointerEvents = 'none';
       } else if (isFluidPre) {
@@ -3645,6 +3734,10 @@
           container.style.maxWidth = '100%';
           container.style.height = height + 'px';
           container.style.minHeight = '';
+          if (isFluidContainer) {
+            container.style.marginLeft = 'auto';
+            container.style.marginRight = 'auto';
+          }
         } else {
           container.style.width = width + 'px';
           container.style.height = height + 'px';
@@ -3685,7 +3778,7 @@
 
     var mount = container;
     var isOverlay = Boolean(fmtTpl && (fmtTpl.format === 'interstitial' || fmtTpl.format === 'interstitial_countdown' || fmtTpl.format === 'rewarded_card' || fmtTpl.format === 'takeover'));
-    var isFixedChrome = Boolean(fmtTpl && (isOverlay || fmtTpl.format === 'sticky_bar' || fmtTpl.format === 'slider' || fmtTpl.format === 'in_page_push'));
+    var isFixedChrome = Boolean(fmtTpl && (isOverlay || fmtTpl.format === 'sticky_bar' || isFloatingCorner));
     var overlayCardWidth = isOverlay ? Math.max(width, 320) : width;
     var needsEndCardFrame = Boolean(isOverlay && fmtTpl && fmtTpl.format !== 'takeover' && (width < 320 || height < 320));
     var countdownTimer = null;
@@ -3735,6 +3828,7 @@
         compBarEl = renderComplianceChrome(wrapper, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, {
           isOverlay: isOverlay,
           isFixedChrome: true,
+          enableEscapeDismiss: isFloatingCorner,
           cardWidth: isOverlay ? overlayCardWidth : 0,
           isDismissible: Boolean(fmtTpl.dismissible),
           dismissTarget: container,
@@ -3966,7 +4060,7 @@
       var isFluidBox = Boolean(fmtTpl && fmtTpl.fluidHeight);
       var isRespBox = Boolean(fmtTpl && fmtTpl.responsiveFrame);
       var boxOverlayCss = isOverlay ? 'max-width:calc(100vw - 24px);border-radius:0 0 10px 10px;box-shadow:0 18px 48px rgba(0,0,0,.45);' : '';
-      var boxPointerCss = isInPagePush ? 'pointer-events:auto;' : '';
+      var boxPointerCss = isFloatingCorner ? 'pointer-events:auto;' : '';
       box.style.cssText = isFluidBox
         ? ('width:100%;max-width:100%;min-height:' + height + 'px;box-sizing:border-box;overflow:visible;' + boxPointerCss)
         : isRespBox
@@ -5186,8 +5280,12 @@
         sessionId: c.sessionId || '',
         probe_session_id: probe.probe_session_id || undefined,
         sealed_evidence: probe.sealed_evidence || undefined,
-        presentation: c.presentation || '',
-        format: c.format || '',
+        presentation: c.presentation || config.presentation || '',
+        format: c.format || config.format || '',
+        width: (typeof c.width === 'number' && c.width > 0) ? Math.floor(c.width) : (typeof config.width === 'number' && config.width > 0 ? Math.floor(config.width) : undefined),
+        height: (typeof c.height === 'number' && c.height > 0) ? Math.floor(c.height) : (typeof config.height === 'number' && config.height > 0 ? Math.floor(config.height) : undefined),
+        allowedSizes: Array.isArray(c.allowedSizes) && c.allowedSizes.length > 0 ? c.allowedSizes : (Array.isArray(config.allowedSizes) && config.allowedSizes.length > 0 ? config.allowedSizes : undefined),
+        containerWidth: (typeof c.containerWidth === 'number' && c.containerWidth > 0) ? Math.floor(c.containerWidth) : (typeof config.containerWidth === 'number' && config.containerWidth > 0 ? Math.floor(config.containerWidth) : undefined),
       };
       var reqHeaders = {};
       if (brandId) reqHeaders['X-AdsOS-Brand-ID'] = brandId;
@@ -5853,7 +5951,8 @@
         attrMaxAds || 0
       ) || 0;
       var sdk = createPublisherSdk(effectiveConfig);
-      return sdk.requestAd().then(function (res) {
+      var fluidReqParams = resolveFluidSlotParams(slot, effectiveConfig);
+      return sdk.requestAd(fluidReqParams).then(function (res) {
         var topGam = Boolean(res && res.ok && res.data && (res.data.passback_type === 'gam_passback' || res.data.passbackType === 'gam_passback' || res.data.gam_passback || res.data.gamPassback));
         var topPassback = Boolean(res && res.ok && res.data && (res.data.passback === true || res.data.passback_html || topGam));
         var d = res && res.data && res.data.decision ? res.data.decision : null;
@@ -5883,7 +5982,8 @@
         var presKeyInit = String(d.presentation || '').toLowerCase();
         var isFloatingCooldownFmt = Boolean(
           presKeyInit === 'interstitial' || presKeyInit === 'interstitial_countdown' || presKeyInit === 'rewarded_card' ||
-          presKeyInit === 'takeover' || presKeyInit === 'sticky_bar' || presKeyInit === 'slider' || presKeyInit === 'in_page_push'
+          presKeyInit === 'takeover' || presKeyInit === 'sticky_bar' || presKeyInit === 'slider' ||
+          presKeyInit === 'floating' || presKeyInit === 'layer' || presKeyInit === 'in_page_push'
         );
         if (cooldownZid && isFloatingCooldownFmt && effectiveConfig.ignoreDismissCooldown !== true && isZoneDismissedInSession(cooldownZid)) {
           slot.setAttribute('data-filled', '0');
@@ -6067,12 +6167,19 @@
           var found = document.querySelector('[data-adsos-slot="' + sid + '"], [data-adsos-zone="' + zid + '"]');
           if (found) slotMap[sid] = found;
         }
-        return {
+        var slotEl = slotMap[sid] || null;
+        var slotFluid = resolveFluidSlotParams(slotEl, s || {});
+        var entry = {
           slotId: sid,
           zoneId: zid,
           format: (s && s.format) || '',
           presentation: (s && s.presentation) || '',
         };
+        if (s && typeof s.width === 'number' && s.width > 0) entry.width = Math.floor(s.width);
+        if (s && typeof s.height === 'number' && s.height > 0) entry.height = Math.floor(s.height);
+        if (slotFluid.allowedSizes && slotFluid.allowedSizes.length > 0) entry.allowedSizes = slotFluid.allowedSizes;
+        if (slotFluid.containerWidth > 0) entry.containerWidth = slotFluid.containerWidth;
+        return entry;
       });
       return sdk.requestSpc(apiSlots, cfg).then(function (res) {
         if (res && res.ok && res.data && Array.isArray(res.data.results)) {
@@ -6119,7 +6226,8 @@
             var spcPresKey = String(d.presentation || '').toLowerCase();
             var spcIsFloating = Boolean(
               spcPresKey === 'interstitial' || spcPresKey === 'interstitial_countdown' || spcPresKey === 'rewarded_card' ||
-              spcPresKey === 'takeover' || spcPresKey === 'sticky_bar' || spcPresKey === 'slider' || spcPresKey === 'in_page_push'
+              spcPresKey === 'takeover' || spcPresKey === 'sticky_bar' || spcPresKey === 'slider' ||
+              spcPresKey === 'floating' || spcPresKey === 'layer' || spcPresKey === 'in_page_push'
             );
             if (slotZoneId && spcIsFloating && cfg.ignoreDismissCooldown !== true && isZoneDismissedInSession(slotZoneId)) {
               if (typeof el.setAttribute === 'function') {
@@ -6325,6 +6433,7 @@
         var bid = String(node.getAttribute('data-adsos-brand') || node.getAttribute('data-brand') || o.brandId || '').trim();
         var fmt = String(node.getAttribute('data-adsos-format') || node.getAttribute('data-format') || '').trim();
         var pres = String(node.getAttribute('data-adsos-presentation') || node.getAttribute('data-presentation') || '').trim();
+        var smode = String(node.getAttribute('data-adsos-size-mode') || node.getAttribute('data-size-mode') || '').trim();
         var slotId = String(node.getAttribute('data-adsos-slot') || node.id || ('ins_' + i + '_' + zid)).trim();
         node.setAttribute('data-adsos-mounted', '1');
         var gk = ep + '|' + sid + '|' + bid;
@@ -6342,6 +6451,7 @@
           zoneId: zid,
           format: fmt,
           presentation: pres,
+          sizeMode: smode,
           slot: node,
         });
       }
@@ -6479,6 +6589,8 @@
     extractVerificationFromHtml: extractVerificationFromHtml,
     resolveVerificationConfig: resolveVerificationConfig,
     buildFormatTemplate: buildFormatTemplate,
+    computeResponsiveAllowedSizes: computeResponsiveAllowedSizes,
+    resolveFluidSlotParams: resolveFluidSlotParams,
     normalizeZoneControls: normalizeZoneControls,
     detectHostThemeContext: detectHostThemeContext,
     detectHostDarkMode: detectHostDarkMode,

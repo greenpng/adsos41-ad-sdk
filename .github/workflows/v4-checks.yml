@@ -82,6 +82,16 @@ on:
         required: false
         default: ""
         type: string
+      expect_cdn_origin:
+        description: "Optional dedicated CDN media origin (e.g. https://cdn-media.g41.greenpng.cc) enforced on all /media/, /bundle/, /hls/ URLs"
+        required: false
+        default: ""
+        type: string
+      expect_click_origin:
+        description: "Optional dedicated click redirect origin (e.g. https://clk.g41.greenpng.cc) enforced on all /v1/click URLs"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -385,6 +395,8 @@ jobs:
           LIVE_STORE_PUBLISHER_URL: ${{ inputs.live_store_publisher_url }}
           LIVE_VIDEO_PUBLISHER_URL: ${{ inputs.live_video_publisher_url }}
           LIVE_BLOCKED_PUBLISHER_URL: ${{ inputs.live_blocked_publisher_url }}
+          EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
+          EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
         run: |
           ARGS=(
             tools/websdk_browser_e2e.mjs
@@ -405,6 +417,8 @@ jobs:
           if [ -n "$LIVE_STORE_PUBLISHER_URL" ]; then ARGS+=(--live-store-publisher-url "$LIVE_STORE_PUBLISHER_URL"); fi
           if [ -n "$LIVE_VIDEO_PUBLISHER_URL" ]; then ARGS+=(--live-video-publisher-url "$LIVE_VIDEO_PUBLISHER_URL"); fi
           if [ -n "$LIVE_BLOCKED_PUBLISHER_URL" ]; then ARGS+=(--live-blocked-publisher-url "$LIVE_BLOCKED_PUBLISHER_URL"); fi
+          if [ -n "$EXPECT_CDN_ORIGIN" ]; then ARGS+=(--expect-cdn-origin "$EXPECT_CDN_ORIGIN"); fi
+          if [ -n "$EXPECT_CLICK_ORIGIN" ]; then ARGS+=(--expect-click-origin "$EXPECT_CLICK_ORIGIN"); fi
           node "${ARGS[@]}"
       - name: Run Real Multi-SDK Live Runner + Host UIs through Wire-Contract Proxy (${{ matrix.browser }})
         shell: bash
@@ -418,6 +432,8 @@ jobs:
           LIVE_OFFERWALL_ZONE_ID: ${{ inputs.offerwall_zone_id }}
           LIVE_REWARDED_ZONE_ID: ${{ inputs.rewarded_zone_id }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
+          EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
+          EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
         run: |
           ARGS=(
             tools/real_multi_sdk_live_runner.mjs
@@ -435,6 +451,8 @@ jobs:
           if [ -n "$LIVE_OFFERWALL_ZONE_ID" ]; then ARGS+=(--offerwall-zone-id "$LIVE_OFFERWALL_ZONE_ID"); fi
           if [ -n "$LIVE_REWARDED_ZONE_ID" ]; then ARGS+=(--rewarded-zone-id "$LIVE_REWARDED_ZONE_ID"); fi
           if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
+          if [ -n "$EXPECT_CDN_ORIGIN" ]; then ARGS+=(--expect-cdn-origin "$EXPECT_CDN_ORIGIN"); fi
+          if [ -n "$EXPECT_CLICK_ORIGIN" ]; then ARGS+=(--expect-click-origin "$EXPECT_CLICK_ORIGIN"); fi
           node "${ARGS[@]}"
       - name: Upload non-secret live-e2e-summary.json, proxy diff report, videos, and screenshots artifact
         if: always()
@@ -483,11 +501,13 @@ jobs:
           LIVE_SITE_ID: ${{ inputs.site_id }}
           LIVE_ZONE_ID: ${{ inputs.zone_id }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
+          EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
+          EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
         run: |
-          node tools/sdk_wire_contract_proxy.mjs \
-            --upstream "$LIVE_DISPLAY_ORIGIN" \
-            --port 18787 \
-            --report-out "$RUNNER_TEMP/android-wire-report.json" &
+          PROXY_ARGS=(tools/sdk_wire_contract_proxy.mjs --upstream "$LIVE_DISPLAY_ORIGIN" --port 18787 --report-out "$RUNNER_TEMP/android-wire-report.json")
+          if [ -n "$EXPECT_CDN_ORIGIN" ]; then PROXY_ARGS+=(--expect-cdn-origin "$EXPECT_CDN_ORIGIN"); fi
+          if [ -n "$EXPECT_CLICK_ORIGIN" ]; then PROXY_ARGS+=(--expect-click-origin "$EXPECT_CLICK_ORIGIN"); fi
+          node "${PROXY_ARGS[@]}" &
           PROXY_PID=$!
           cleanup() {
             rm -f v4/sdks/android/src/test/java/io/adsos/sdk/LiveWireIntegrationTest.kt
@@ -668,11 +688,13 @@ jobs:
           LIVE_SITE_ID: ${{ inputs.site_id }}
           LIVE_ZONE_ID: ${{ inputs.zone_id }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
+          EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
+          EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
         run: |
-          node tools/sdk_wire_contract_proxy.mjs \
-            --upstream "$LIVE_DISPLAY_ORIGIN" \
-            --port 18787 \
-            --report-out "$RUNNER_TEMP/ios-wire-report.json" &
+          PROXY_ARGS=(tools/sdk_wire_contract_proxy.mjs --upstream "$LIVE_DISPLAY_ORIGIN" --port 18787 --report-out "$RUNNER_TEMP/ios-wire-report.json")
+          if [ -n "$EXPECT_CDN_ORIGIN" ]; then PROXY_ARGS+=(--expect-cdn-origin "$EXPECT_CDN_ORIGIN"); fi
+          if [ -n "$EXPECT_CLICK_ORIGIN" ]; then PROXY_ARGS+=(--expect-click-origin "$EXPECT_CLICK_ORIGIN"); fi
+          node "${PROXY_ARGS[@]}" &
           PROXY_PID=$!
           cleanup() {
             rm -f v4/sdks/ios/Tests/AdsosSDKTests/LiveWireHostUITest.swift
@@ -871,12 +893,14 @@ jobs:
           LIVE_SITE_ID: ${{ inputs.site_id }}
           LIVE_ZONE_ID: ${{ inputs.zone_id }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
+          EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
+          EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
         run: |
           (cd v4/sdks/flutter && flutter pub get)
-          node tools/sdk_wire_contract_proxy.mjs \
-            --upstream "$LIVE_DISPLAY_ORIGIN" \
-            --port 18787 \
-            --report-out "$RUNNER_TEMP/flutter-wire-report.json" &
+          PROXY_ARGS=(tools/sdk_wire_contract_proxy.mjs --upstream "$LIVE_DISPLAY_ORIGIN" --port 18787 --report-out "$RUNNER_TEMP/flutter-wire-report.json")
+          if [ -n "$EXPECT_CDN_ORIGIN" ]; then PROXY_ARGS+=(--expect-cdn-origin "$EXPECT_CDN_ORIGIN"); fi
+          if [ -n "$EXPECT_CLICK_ORIGIN" ]; then PROXY_ARGS+=(--expect-click-origin "$EXPECT_CLICK_ORIGIN"); fi
+          node "${PROXY_ARGS[@]}" &
           PROXY_PID=$!
           cleanup() {
             rm -f v4/sdks/flutter/test/live_wire_host_ui_test.dart
@@ -1099,11 +1123,13 @@ jobs:
           LIVE_SITE_ID: ${{ inputs.site_id }}
           LIVE_ZONE_ID: ${{ inputs.zone_id }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
+          EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
+          EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
         run: |
-          node tools/sdk_wire_contract_proxy.mjs \
-            --upstream "$LIVE_DISPLAY_ORIGIN" \
-            --port 18787 \
-            --report-out "$RUNNER_TEMP/unity-wire-report.json" &
+          PROXY_ARGS=(tools/sdk_wire_contract_proxy.mjs --upstream "$LIVE_DISPLAY_ORIGIN" --port 18787 --report-out "$RUNNER_TEMP/unity-wire-report.json")
+          if [ -n "$EXPECT_CDN_ORIGIN" ]; then PROXY_ARGS+=(--expect-cdn-origin "$EXPECT_CDN_ORIGIN"); fi
+          if [ -n "$EXPECT_CLICK_ORIGIN" ]; then PROXY_ARGS+=(--expect-click-origin "$EXPECT_CLICK_ORIGIN"); fi
+          node "${PROXY_ARGS[@]}" &
           PROXY_PID=$!
           cleanup() {
             kill "$PROXY_PID" 2>/dev/null || true

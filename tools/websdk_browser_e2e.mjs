@@ -43,6 +43,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   PUBLIC_NO_FILL_ALLOWLIST,
   scanResponseForUnexpandedMacros,
+  validateMultiDomainOrigins,
 } from './sdk_wire_contract_proxy.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -746,6 +747,8 @@ function parseArgs(argv) {
     browser: 'chromium',
     liveDisplayOrigin: '',
     liveProbeUrl: '',
+    expectCdnOrigin: '',
+    expectClickOrigin: '',
     siteId: 'site_e2e',
     zoneId: 'zone_e2e',
     vastZoneId: '',
@@ -767,6 +770,8 @@ function parseArgs(argv) {
     if (a === '--browser' && argv[i + 1]) out.browser = argv[++i].toLowerCase();
     else if (a === '--live-display-origin' && argv[i + 1]) out.liveDisplayOrigin = argv[++i].replace(/\/+$/, '');
     else if (a === '--live-probe-url' && argv[i + 1]) out.liveProbeUrl = argv[++i].trim();
+    else if (a === '--expect-cdn-origin' && argv[i + 1]) out.expectCdnOrigin = argv[++i].replace(/\/+$/, '');
+    else if (a === '--expect-click-origin' && argv[i + 1]) out.expectClickOrigin = argv[++i].replace(/\/+$/, '');
     else if (a === '--site-id' && argv[i + 1]) out.siteId = argv[++i].trim();
     else if (a === '--zone-id' && argv[i + 1]) out.zoneId = argv[++i].trim();
     else if (a === '--vast-zone-id' && argv[i + 1]) out.vastZoneId = argv[++i].trim();
@@ -2426,6 +2431,96 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
       await ctx.close();
     }
   }
+
+  // 15. Wave 4A Floating (`slider`/`floating`) non-blocking overlay & Responsive `fluid` Mobile fit check
+  {
+    const deskCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true });
+    const dPage = await deskCtx.newPage();
+    const mPage = await mobCtx.newPage();
+    const errs = [];
+    dPage.on('pageerror', (e) => errs.push(String(e)));
+    mPage.on('pageerror', (e) => errs.push(String(e)));
+    try {
+      await dPage.goto(`${pubOrigin}/formats.html`, { waitUntil: 'domcontentloaded' });
+      await dPage.waitForFunction(() => Boolean(window.AdsOS && window.AdsOSSdk), { timeout: 10000 });
+      const floatAudit = await dPage.evaluate((ep) => {
+        const hostLink = document.createElement('a');
+        hostLink.id = 'wave4a-editorial-link';
+        hostLink.href = '#editorial';
+        hostLink.textContent = 'Read Full Editorial Story';
+        hostLink.style.cssText = 'display:inline-block;margin:24px;padding:12px 18px;background:#0f172a;color:#fff;font-weight:700';
+        document.body.prepend(hostLink);
+
+        const wrap = document.createElement('div');
+        wrap.id = 'wave4a-floating-wrap';
+        document.body.appendChild(wrap);
+        const tpl = window.AdsOSSdk.buildFormatTemplate('floating', {
+          width: 300,
+          height: 250,
+          title: 'Aurora Floating Offer',
+          body: '45dB ANC Wireless Headphones',
+          cta: 'Shop Now',
+          imageUrl: `${ep}/assets/banner_300x250.png`,
+          trackers: { click: `${ep}/v1/click?rid=float_1` },
+        }, `<img src="${ep}/assets/banner_300x250.png" width="300" height="250" alt="Ad"/>`);
+        wrap.innerHTML = tpl.html;
+        const floatRoot = wrap.querySelector('[data-adsos-format="floating"], [data-adsos-format="layer"]');
+        const lr = hostLink.getBoundingClientRect();
+        const hit = document.elementFromPoint(lr.left + lr.width / 2, lr.top + lr.height / 2);
+        return {
+          hasFormat: Boolean(floatRoot),
+          outerPointerEvents: floatRoot ? getComputedStyle(floatRoot).pointerEvents : '',
+          hasClose: Boolean(wrap.querySelector('[data-adsos-close="1"]')),
+          hostLinkClickable: Boolean(hit && (hit.id === 'wave4a-editorial-link' || hit.closest('#wave4a-editorial-link'))),
+          overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+        };
+      }, adOrigin);
+      assert.equal(floatAudit.hasFormat, true, 'floating corner template did not mount');
+      assert.equal(floatAudit.outerPointerEvents, 'none', `floating outer wrapper must use pointer-events:none, got ${floatAudit.outerPointerEvents}`);
+      assert.equal(floatAudit.hasClose, true, 'floating corner template missing close control');
+      assert.equal(floatAudit.hostLinkClickable, true, 'floating wrapper occluded host editorial link');
+      assert.equal(floatAudit.overflowPx, 0, `floating caused desktop overflow: ${floatAudit.overflowPx}px`);
+      const floatShot = await dPage.locator('[data-adsos-format="floating"], [data-adsos-format="layer"]').first().screenshot({ type: 'png' });
+      assert.ok(analyzePngPixels(floatShot).stddev > 5, 'floating rendered blank pixels');
+
+      const prevAdReqCount = recorded.adRequests.length;
+      await mPage.goto(`${pubOrigin}/formats.html`, { waitUntil: 'domcontentloaded' });
+      await mPage.waitForFunction(() => Boolean(window.AdsOS && window.AdsOSSdk), { timeout: 10000 });
+      const mobAudit = await mPage.evaluate(async (ep) => {
+        const fluidSlot = document.createElement('div');
+        fluidSlot.id = 'wave4a-fluid-mobile-slot';
+        fluidSlot.setAttribute('data-adsos-size-mode', 'fluid');
+        fluidSlot.style.cssText = 'width:100%;max-width:360px;margin:12px auto;min-height:50px;position:relative';
+        document.body.appendChild(fluidSlot);
+        await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_good', sizeMode: 'fluid', slot: fluidSlot });
+        const sr = fluidSlot.getBoundingClientRect();
+        const ifr = fluidSlot.querySelector('iframe');
+        const ir = ifr ? ifr.getBoundingClientRect() : sr;
+        return {
+          overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+          slotWidth: Math.round(sr.width),
+          iframeWidth: Math.round(ir.width),
+          viewportWidth: window.innerWidth,
+        };
+      }, adOrigin);
+      const fluidReqs = recorded.adRequests.slice(prevAdReqCount);
+      const fluidReq = fluidReqs[fluidReqs.length - 1] || {};
+      assert.equal(errs.length, 0, `[wave4a-float-fluid] page errors: ${errs.join('; ')}`);
+      assert.equal(mobAudit.overflowPx, 0, `fluid mobile slot caused horizontal overflow: ${JSON.stringify(mobAudit)}`);
+      assert.ok(mobAudit.slotWidth <= mobAudit.viewportWidth, `fluid slot exceeded mobile viewport: ${JSON.stringify(mobAudit)}`);
+      assert.ok(mobAudit.iframeWidth <= mobAudit.viewportWidth, `fluid iframe exceeded mobile viewport: ${JSON.stringify(mobAudit)}`);
+      assert.ok(Number(fluidReq.containerWidth || 0) > 0 && Number(fluidReq.containerWidth) <= 390, `fluid mobile request missing bounded containerWidth: ${JSON.stringify(fluidReq)}`);
+      assert.ok(
+        Array.isArray(fluidReq.allowedSizes) && fluidReq.allowedSizes.length >= 1 && fluidReq.allowedSizes.every((s) => Array.isArray(s) && Number(s[0]) <= 390),
+        `fluid mobile request allowedSizes exceeded 390px: ${JSON.stringify(fluidReq.allowedSizes)}`,
+      );
+      console.log(`[PASS] [${args.browser}] Wave 4A floating corner (PE=none) + responsive fluid mobile fit (containerWidth=${fluidReq.containerWidth}, allowedSizes=${JSON.stringify(fluidReq.allowedSizes)}, 0px overflow)`);
+    } finally {
+      await deskCtx.close();
+      await mobCtx.close();
+    }
+  }
 }
 
 async function runOfflineMode(args, pw) {
@@ -2690,6 +2785,8 @@ async function runLiveClusterMode(args, pw) {
     mode: 'live-cluster',
     browser: args.browser,
     display_origin: origin,
+    expect_cdn_origin: args.expectCdnOrigin,
+    expect_click_origin: args.expectClickOrigin,
     site_id: args.siteId,
     zone_id: args.zoneId,
     vast_zone_id: args.vastZoneId,
@@ -2698,6 +2795,7 @@ async function runLiveClusterMode(args, pw) {
     checks: {},
     unexpanded_macros_detected: [],
     leaked_no_fill_reasons: [],
+    domain_origin_violations: [],
     ok: true,
   };
 
@@ -2724,6 +2822,20 @@ async function runLiveClusterMode(args, pw) {
       parsedJson,
     });
     if (hits.length) summary.unexpanded_macros_detected.push(...hits);
+    return hits;
+  }
+
+  function auditMultiDomainOrigins(pathname, status, parsedJson = null, rawText = '') {
+    if (!args.expectCdnOrigin && !args.expectClickOrigin) return [];
+    const hits = validateMultiDomainOrigins({
+      pathname,
+      status,
+      parsedJson,
+      rawText,
+      expectCdnOrigin: args.expectCdnOrigin,
+      expectClickOrigin: args.expectClickOrigin,
+    });
+    if (hits.length) summary.domain_origin_violations.push(...hits);
     return hits;
   }
 
@@ -2915,6 +3027,18 @@ async function runLiveClusterMode(args, pw) {
           let stickyHeightPx = 0;
           const stickyEl = document.querySelector('[data-adsos-format="sticky_bar"]');
           if (stickyEl) stickyHeightPx = Math.round(stickyEl.getBoundingClientRect().height);
+          const fluidOverflowSlots = [];
+          for (const fs of document.querySelectorAll('[data-adsos-size-mode="fluid"], [data-adsos-size-mode="responsive"]')) {
+            const sr = fs.getBoundingClientRect();
+            const ifr = fs.querySelector('iframe');
+            const ir = ifr ? ifr.getBoundingClientRect() : sr;
+            if (sr.width > window.innerWidth + 1 || ir.width > window.innerWidth + 1) {
+              fluidOverflowSlots.push({ id: fs.id || '', slotW: Math.round(sr.width), iframeW: Math.round(ir.width), vw: window.innerWidth });
+            }
+          }
+          const floatingFormatsPresent = Array.from(
+            document.querySelectorAll('[data-adsos-format="floating"], [data-adsos-format="slider"], [data-adsos-format="in_page_push"]'),
+          ).map((el) => el.getAttribute('data-adsos-format'));
           const occludedLinks = [];
           for (const link of Array.from(document.querySelectorAll('a[href], button')).slice(0, 30)) {
             if (link.closest('[data-adsos-zone], [data-adsos-format], [data-adsos-compliance], [id^="slot-"]')) continue;
@@ -2931,6 +3055,8 @@ async function runLiveClusterMode(args, pw) {
             sticky_height_px: stickyHeightPx,
             sticky_cap_px: maxStickyH,
             sticky_ok: stickyHeightPx === 0 || stickyHeightPx <= maxStickyH + 2,
+            fluid_overflow_slots: fluidOverflowSlots,
+            floating_formats_present: floatingFormatsPresent,
             occluded_host_links: occludedLinks,
           };
         });
@@ -2952,6 +3078,7 @@ async function runLiveClusterMode(args, pw) {
         (desktopMetrics.iab_inflations || []).length === 0 &&
         (desktopMetrics.occluded_host_links || []).length === 0 &&
         (mobileMetrics.occluded_host_links || []).length === 0 &&
+        (mobileMetrics.fluid_overflow_slots || []).length === 0 &&
         Boolean(mobileMetrics.sticky_ok) &&
         Boolean(desktopMetrics.dismiss_persisted);
       record(checkName, passed, {
@@ -3075,6 +3202,13 @@ async function runLiveClusterMode(args, pw) {
 
       let landingOk = false;
       let landingDetail = {};
+      if (pubTel.telemetry && pubTel.telemetry.slots) {
+        for (const [slotKey, slotVal] of Object.entries(pubTel.telemetry.slots)) {
+          if (slotVal && slotVal.decision) {
+            auditMultiDomainOrigins(`/live-publisher/${slotKey}`, 200, slotVal.decision, '');
+          }
+        }
+      }
       const clickUrl = await pubPage.evaluate(() => {
         const tel = window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.slots || {};
         for (const k of ['rect_300x250', 'top_banner', 'native_widget', 'html5_bundle', 'sticky_bar', 'skyscraper']) {
@@ -3090,6 +3224,15 @@ async function runLiveClusterMode(args, pw) {
         return '';
       });
       if (clickUrl) {
+        if (args.expectClickOrigin && !clickUrl.startsWith(`${args.expectClickOrigin}/`)) {
+          summary.domain_origin_violations.push({
+            kind: 'click_origin',
+            route: '/live-publisher/click',
+            field: 'clickRedirectUrl',
+            expected_origin: args.expectClickOrigin,
+            actual_url: clickUrl.slice(0, 200),
+          });
+        }
         const landPage = await context.newPage();
         await landPage.goto(clickUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await landPage.waitForTimeout(1200);
@@ -3383,6 +3526,7 @@ async function runLiveClusterMode(args, pw) {
       const parsed = await adRes.json().catch(() => null);
       adDecision = parsed?.decision || null;
       adMacroHits = auditResponseMacros('/v1/ad/request', adRes, parsed);
+      auditMultiDomainOrigins('/v1/ad/request', adRes.status, parsed, adRes.rawText || '');
     }
     let safeframeRendered = false;
     let ioViewableFired = false;
@@ -3487,6 +3631,7 @@ async function runLiveClusterMode(args, pw) {
     const vastResp = vastWarm.res;
     const vastText = vastResp.status === 200 ? vastResp.rawText : '';
     const vastMacroHits = vastResp.status === 200 ? auditResponseMacros('/v1/vast', vastResp, null) : [];
+    if (vastResp.status === 200) auditMultiDomainOrigins('/v1/vast', vastResp.status, null, vastText);
     let vastQuartilesOk = false;
     if (vastResp.status === 200 && vastText.includes('<VAST')) {
       const vRes = await page.evaluate(async (xml) => {
@@ -3551,6 +3696,7 @@ async function runLiveClusterMode(args, pw) {
     const adUrlResp = adUrlWarm.res;
     const adUrlJson = adUrlResp.status === 200 ? await adUrlResp.json().catch(() => null) : null;
     const adUrlMacros = adUrlResp.status === 200 ? auditResponseMacros('/v1/ad/url', adUrlResp, adUrlJson) : [];
+    if (adUrlResp.status === 200) auditMultiDomainOrigins('/v1/ad/url', adUrlResp.status, adUrlJson, adUrlResp.rawText || '');
     record('direct_ad_url', adUrlResp.status === 200 && Boolean(adUrlJson && adUrlJson.ok) && adUrlMacros.length === 0, {
       http_status: adUrlResp.status,
       warming_attempts: adUrlWarm.attempts,
@@ -3665,6 +3811,12 @@ async function runLiveClusterMode(args, pw) {
     record('wire_log01_no_fill_allowlist', summary.leaked_no_fill_reasons.length === 0, {
       leaked_count: summary.leaked_no_fill_reasons.length,
       leaked: summary.leaked_no_fill_reasons.slice(0, 5),
+    });
+    record('wire_multidomain_cdn_and_click_origins', summary.domain_origin_violations.length === 0, {
+      expect_cdn_origin: args.expectCdnOrigin,
+      expect_click_origin: args.expectClickOrigin,
+      violations_count: summary.domain_origin_violations.length,
+      samples: summary.domain_origin_violations.slice(0, 5),
     });
     record('browser_zero_page_errors', pageErrors.length === 0, {
       count: pageErrors.length,
