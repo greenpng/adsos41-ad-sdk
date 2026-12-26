@@ -869,7 +869,7 @@ jobs:
                           AdsosCore.NewRequestId("unity"), siteId, zoneId, "",
                           "mobile", "en", 320, 50, "US",
                           new ConsentData { region = "NONE", withdrawn = false, denied = false },
-                          null, "unity_live_u1", brandId);
+                          null, "unity_live_" + Guid.NewGuid().ToString("N").Substring(0, 8), brandId);
                       var (st, txt) = await PostJson(AdsosCore.PathAdRequest, body);
                       if (st == 200) { decisionJson = txt; break; }
                       await Task.Delay(1200);
@@ -916,7 +916,7 @@ jobs:
                       AdsosCore.NewRequestId("unity_pipl"), siteId, zoneId, "",
                       "mobile", "zh-CN", 320, 50, "CN",
                       new ConsentData { region = "PIPL", denied = true, piplConsent = false },
-                      null, "unity_pipl_u1", brandId);
+                      null, "unity_pipl_" + Guid.NewGuid().ToString("N").Substring(0, 8), brandId);
                   var (pSt, pTxt) = await PostJson(AdsosCore.PathAdRequest, piplBody);
                   if (pSt == 200)
                   {

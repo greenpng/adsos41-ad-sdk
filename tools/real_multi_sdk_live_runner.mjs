@@ -44,6 +44,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 const sdksRoot = path.join(repoRoot, 'v4', 'sdks');
 const assetsRoot = path.join(repoRoot, 'v4', 'websdk', 'assets');
+const runNonce = `${process.pid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 
 function parseArgs(argv) {
   const out = {
@@ -493,7 +494,7 @@ async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record) {
             siteId: args.siteId,
             zoneId: args.zoneId,
             ...pubOpt,
-            openId: `open_${sp.name}_1`,
+            openId: `open_${sp.name}_${runNonce}`,
             consent: { region: 'NONE', withdrawn: false, denied: false },
           }),
         (r) => r && r.status === 200,
@@ -527,7 +528,7 @@ async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record) {
         siteId: args.siteId,
         zoneId: args.zoneId,
         ...pubOpt,
-        openId: `open_${sp.name}_denied`,
+        openId: `open_${sp.name}_denied_${runNonce}`,
         consent: { region: 'PIPL', denied: true, piplConsent: false, piplCrossBorderConsent: false },
       });
       assert.ok([200, 204].includes(piplDenied.status), `${sp.name} PIPL denied unexpected HTTP ${piplDenied.status}`);
@@ -567,7 +568,7 @@ async function runOfferwallRealSdk(proxyOrigin, nativeFetch, args, record) {
           siteId: owSite,
           zoneId: owZone,
           ...pubOpt,
-          userId: 'ow_live_user_1',
+          userId: `ow_live_user_${runNonce}`,
         }),
       (r) => r && r.status === 200,
       args.offlineFixture,
@@ -620,7 +621,7 @@ async function runUniAppRealSdk(proxyOrigin, nativeFetch, args, record) {
           siteId: args.siteId,
           zoneId: args.zoneId,
           ...pubOpt,
-          userKey: 'uni_live_u1',
+          userKey: `uni_live_${runNonce}`,
           consent: { region: 'NONE', withdrawn: false, denied: false },
         }),
       (r) => Boolean(r && r.filled),
@@ -740,7 +741,7 @@ async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record) {
           siteId: rewSite,
           zoneId: rewZone,
           ...pubOpt,
-          userKey: 'cocos_u1',
+          userKey: `cocos_${runNonce}`,
         }),
       (r) => r && r.status === 200,
       args.offlineFixture,

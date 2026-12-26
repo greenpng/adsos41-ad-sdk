@@ -1384,14 +1384,20 @@ async function runLiveClusterMode(args, pw) {
     let discoveredVideoSiteId = '';
     let pubProbeLoaded = false;
     if (args.livePublisherUrl) {
-      const pubPage = await context.newPage();
-      const pubErrors = [];
-      const pubFailedReqs = [];
-      pubPage.on('pageerror', (e) => pubErrors.push(String(e)));
-      pubPage.on('requestfailed', (req) => {
-        if (pubFailedReqs.length < 8) pubFailedReqs.push({ url: req.url().slice(0, 120), err: req.failure()?.errorText || 'unknown' });
-      });
-      await pubPage.goto(args.livePublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      let pubErrors = [];
+      let pubFailedReqs = [];
+      const openPubPage = async () => {
+        pubErrors = [];
+        pubFailedReqs = [];
+        const p = await context.newPage();
+        p.on('pageerror', (e) => pubErrors.push(String(e)));
+        p.on('requestfailed', (req) => {
+          if (pubFailedReqs.length < 8) pubFailedReqs.push({ url: req.url().slice(0, 120), err: req.failure()?.errorText || 'unknown' });
+        });
+        await p.goto(args.livePublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        return p;
+      };
+      let pubPage = await openPubPage();
       await pubPage.waitForFunction(() => Boolean(window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
       await pubPage.waitForTimeout(3000);
       const readPubTel = () => pubPage.evaluate(() => {
@@ -1416,10 +1422,11 @@ async function runLiveClusterMode(args, pw) {
       let pubTel = await readPubTel();
       if (pubTel.gr_seal_ready) pubProbeLoaded = true;
       // Cold regional budget grants reconcile when idle and trigger async lease on first request;
-      // wait 2.5s and reload once so warmed leases fill all commercial slots.
+      // wait 2.5s and reopen in a clean tab (avoiding WebKit stalled-tab reload hangs) so warmed leases fill all commercial slots.
       if (pubTel.filled_slots.length < 6) {
         await pubPage.waitForTimeout(2500);
-        await pubPage.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+        await pubPage.close().catch(() => {});
+        pubPage = await openPubPage();
         await pubPage.waitForFunction(() => Boolean(window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
         await pubPage.waitForTimeout(3000);
         pubTel = await readPubTel();
@@ -1499,14 +1506,20 @@ async function runLiveClusterMode(args, pw) {
 
     // 2b. Optional live overseas video / VAST / offerwall publisher site (strict 200 VAST fill required!)
     if (args.liveVideoPublisherUrl) {
-      const vidPage = await context.newPage();
-      const vidErrors = [];
-      const vidFailedReqs = [];
-      vidPage.on('pageerror', (e) => vidErrors.push(String(e)));
-      vidPage.on('requestfailed', (req) => {
-        if (vidFailedReqs.length < 8) vidFailedReqs.push({ url: req.url().slice(0, 120), err: req.failure()?.errorText || 'unknown' });
-      });
-      await vidPage.goto(args.liveVideoPublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      let vidErrors = [];
+      let vidFailedReqs = [];
+      const openVidPage = async () => {
+        vidErrors = [];
+        vidFailedReqs = [];
+        const p = await context.newPage();
+        p.on('pageerror', (e) => vidErrors.push(String(e)));
+        p.on('requestfailed', (req) => {
+          if (vidFailedReqs.length < 8) vidFailedReqs.push({ url: req.url().slice(0, 120), err: req.failure()?.errorText || 'unknown' });
+        });
+        await p.goto(args.liveVideoPublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        return p;
+      };
+      let vidPage = await openVidPage();
       await vidPage.waitForFunction(() => Boolean(window.__ADSOS_VIDEO_TELEMETRY && window.__ADSOS_VIDEO_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
       await vidPage.waitForTimeout(2000);
       const readVidTel = () => vidPage.evaluate(() => {
@@ -1517,7 +1530,8 @@ async function runLiveClusterMode(args, pw) {
       let vtel = await readVidTel();
       if (Number(vtel.vastStatus) !== 200) {
         await vidPage.waitForTimeout(2500);
-        await vidPage.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
+        await vidPage.close().catch(() => {});
+        vidPage = await openVidPage();
         await vidPage.waitForFunction(() => Boolean(window.__ADSOS_VIDEO_TELEMETRY && window.__ADSOS_VIDEO_TELEMETRY.ready), { timeout: 25000 }).catch(() => {});
         await vidPage.waitForTimeout(2000);
         vtel = await readVidTel();
