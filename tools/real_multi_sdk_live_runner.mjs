@@ -250,11 +250,72 @@ async function warmBudgetLease(fetchFn, proxyOrigin, args) {
  * Clean offline ad-display fixture server for `--offline-fixture` CI mode.
  * Implements strict LOG-01 coarsened no-fill reasons and fully-expanded macros.
  */
+function buildRichFixturePng(width = 300, height = 250) {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const t = Buffer.from(type, 'ascii');
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, crc]);
+  };
+  const raw = Buffer.alloc(height * (1 + width * 4));
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + width * 4);
+    raw[rowOff] = 0;
+    const ty = y / Math.max(1, height - 1);
+    for (let x = 0; x < width; x++) {
+      const tx = x / Math.max(1, width - 1);
+      let r = Math.round(15 + tx * 28);
+      let g = Math.round(23 + ty * 95);
+      let b = Math.round(62 + tx * 115 + ty * 45);
+      // Geometric commercial accent ribbon & highlight badge
+      if (y >= Math.floor(height * 0.14) && y <= Math.floor(height * 0.34) && x >= 16 && x <= width - 16) {
+        r = 14; g = 165; b = 233;
+      }
+      if (y >= Math.floor(height * 0.62) && y <= Math.floor(height * 0.84) && x >= 24 && x <= Math.floor(width * 0.56)) {
+        r = 250; g = 204; b = 21;
+      }
+      const p = rowOff + 1 + x * 4;
+      raw[p] = r; raw[p + 1] = g; raw[p + 2] = b; raw[p + 3] = 255;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
 function startOfflineDisplayFixture() {
-  const PNG_1X1 = Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
-    'base64',
-  );
+  const cachedCommercial = '/tmp/adsos41_commercial_materials_v2/aurora_300x250.png';
+  const cachedBanner320x50 = '/tmp/adsos41_commercial_materials_v2/nova_320x50.png';
+  const cachedIcon = '/tmp/adsos41_commercial_materials_v2/icon_aurora.png';
+  const RICH_AD_PNG = fs.existsSync(cachedCommercial)
+    ? fs.readFileSync(cachedCommercial)
+    : buildRichFixturePng(300, 250);
+  const RICH_AD_320X50_PNG = fs.existsSync(cachedBanner320x50)
+    ? fs.readFileSync(cachedBanner320x50)
+    : buildRichFixturePng(320, 50);
+  const RICH_ICON_PNG = fs.existsSync(cachedIcon)
+    ? fs.readFileSync(cachedIcon)
+    : buildRichFixturePng(96, 96);
   const srv = http.createServer((req, res) => {
     const origin = req.headers.origin;
     if (origin) {
@@ -290,7 +351,19 @@ function startOfflineDisplayFixture() {
 
     if (req.method === 'GET' && p === '/assets/ad.png') {
       res.writeHead(200, { 'Content-Type': 'image/png' });
-      res.end(PNG_1X1);
+      res.end(RICH_AD_PNG);
+      return;
+    }
+
+    if (req.method === 'GET' && p === '/assets/ad_320x50.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(RICH_AD_320X50_PNG);
+      return;
+    }
+
+    if (req.method === 'GET' && p === '/assets/icon.png') {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.end(RICH_ICON_PNG);
       return;
     }
 
@@ -415,7 +488,7 @@ function startOfflineDisplayFixture() {
             html: `<a id="creative-cta" href="${clickHref}" target="_blank" rel="noopener noreferrer" style="display:block;width:300px;height:250px;background:#0f172a"><img src="${base}/assets/ad.png" width="300" height="250" alt="Ad"/></a>`,
             imageUrl: `${base}/assets/ad.png`,
             image2xUrl: `${base}/assets/ad.png`,
-            iconUrl: `${base}/assets/ad.png`,
+            iconUrl: `${base}/assets/icon.png`,
             sponsor: 'Aurora Audio',
             adomain: ['advertiser.example.test'],
             durationSec: 15,
@@ -1336,7 +1409,7 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           <header class="mp-nav" id="host-nav"><span style="font-weight:700;font-size:15px">${escapeHtmlBasic(mp.title)}</span><div class="mp-capsule" id="host-capsule">••• | ◎</div></header>
           <main class="mp-feed">
             <article class="article-card"><h3 style="margin:0 0 6px;font-size:15px">实时热点：开源多端渲染引擎性能跃升 2.4x</h3><p style="margin:0;font-size:13px;color:#4b5563;line-height:1.5">真实内容信息流卡片，验证广告不遮挡导航胶囊与底部导航栏。</p></article>
-            <div id="mp-ad-slot" class="adsos-mp-wrap" style="position:relative;width:100%;height:120px;border-radius:12px;overflow:hidden;background:#0f172a;${escapeHtmlBasic(styleVars)}">
+            <div id="mp-ad-slot" class="adsos-mp-wrap" style="position:relative;width:300px;height:250px;margin:0 auto;border-radius:12px;overflow:hidden;background:#0f172a;${escapeHtmlBasic(styleVars)}">
               <img src="${escapeHtmlBasic(dec.imageUrl)}" alt="ad" style="width:100%;height:100%;object-fit:cover;display:block"/>
               <div class="adsos-mp-corner-pill" style="position:absolute;top:4px;right:4px;background:rgba(15,23,42,0.72);color:#f8fafc;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:600">广告 · ⓘ</div>
             </div>
@@ -1370,10 +1443,12 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           };
         });
         const shotBuf = await p.screenshot({ type: 'png' });
+        const slotBuf = await p.locator('#mp-ad-slot').screenshot({ type: 'png' });
         const sd = pngLumaStddev(shotBuf);
+        const slotSd = pngLumaStddev(slotBuf);
         if (shotDir) fs.writeFileSync(path.join(shotDir, `host_ui_miniprogram_${mp.id}_2x.png`), shotBuf);
-        const ok = geom.overflowPx === 0 && !geom.imgClipped && !geom.capsuleOccluded && !geom.navOccluded && !geom.tabOccluded && sd > 5;
-        results[`miniprogram_${mp.id}`] = { ok, stddev: sd, ...geom };
+        const ok = geom.overflowPx === 0 && !geom.imgClipped && !geom.capsuleOccluded && !geom.navOccluded && !geom.tabOccluded && sd > 5 && slotSd > 5;
+        results[`miniprogram_${mp.id}`] = { ok, stddev: sd, adSlotStddev: slotSd, ...geom };
       } finally {
         await ctx.close();
       }
@@ -1398,7 +1473,7 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           <header class="app-bar" id="app-header"><span>${escapeHtmlBasic(appSpec.name)}</span><span style="font-size:12px;color:#38bdf8">${escapeHtmlBasic(appSpec.rew?.unlockedLabel || '+500 Gems')}</span></header>
           <main class="app-body">
             <div id="ad-banner" style="position:relative;width:320px;height:50px;margin:0 auto;border-radius:${Number(appSpec.tokens.borderRadiusPx || 10)}px;overflow:hidden;background:#0f172a">
-              <img src="${escapeHtmlBasic(dec.imageUrl)}" style="width:100%;height:100%;object-fit:cover;display:block" alt="banner"/>
+              <img src="${escapeHtmlBasic(args.offlineFixture ? `${proxy.proxyOrigin}/assets/ad_320x50.png` : dec.imageUrl)}" style="width:100%;height:100%;object-fit:cover;display:block" alt="banner"/>
               <span style="position:absolute;top:4px;right:4px;background:rgba(15,23,42,0.75);color:#fff;font-size:10px;padding:1px 6px;border-radius:999px">Ad · ⓘ</span>
             </div>
             <section id="ad-native" style="background:${escapeHtmlBasic(appSpec.tokens.bgColor || '#ffffff')};color:${escapeHtmlBasic(appSpec.tokens.textColor || '#0f172a')};border:1px solid #e2e8f0;border-radius:${Number(appSpec.tokens.borderRadiusPx || 12)}px;padding:14px;display:flex;flex-direction:column;gap:8px">
@@ -1433,10 +1508,12 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           };
         });
         const shotBuf = await p.screenshot({ type: 'png' });
+        const banBuf = await p.locator('#ad-banner').screenshot({ type: 'png' });
         const sd = pngLumaStddev(shotBuf);
+        const banSd = pngLumaStddev(banBuf);
         if (shotDir) fs.writeFileSync(path.join(shotDir, `host_ui_${appSpec.id}_2x.png`), shotBuf);
-        const ok = geom.overflowPx === 0 && geom.bannerHeight === 50 && geom.closeW >= 44 && geom.closeH >= 44 && !geom.headerOccluded && !geom.tabOccluded && sd > 5;
-        results[appSpec.id] = { ok, stddev: sd, ...geom };
+        const ok = geom.overflowPx === 0 && geom.bannerHeight === 50 && geom.closeW >= 44 && geom.closeH >= 44 && !geom.headerOccluded && !geom.tabOccluded && sd > 5 && banSd > 5;
+        results[appSpec.id] = { ok, stddev: sd, adBannerStddev: banSd, ...geom };
       } finally {
         await ctx.close();
       }
@@ -1445,7 +1522,12 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
     // 3. Cocos Creator 1280x720 @2x Game HUD <canvas> + Banner + Rewarded Modal Restoration
     {
       const dec = pickDecision('cocos');
-      const bannerHtml = cocosBanner.renderCocosBannerHtml(dec);
+      const bannerHtml = cocosBanner.renderCocosBannerHtml({
+        ...dec,
+        width: 320,
+        height: 50,
+        imageUrl: args.offlineFixture ? `${proxy.proxyOrigin}/assets/ad_320x50.png` : dec.imageUrl,
+      });
       const svgRing = cocosCli.buildCircularProgressRingSvg(5, 3, '#f59e0b');
       const route = '/__runner/host-cocos-hud.html';
       proxy.registerLocalPage(
@@ -1525,10 +1607,12 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           };
         });
         const hudShot = await p.screenshot({ type: 'png' });
+        const hudBanShot = await p.locator('#cocos-banner-slot').screenshot({ type: 'png' });
         const sd = pngLumaStddev(hudShot);
+        const banSd = pngLumaStddev(hudBanShot);
         if (shotDir) fs.writeFileSync(path.join(shotDir, 'host_ui_cocos_game_hud_2x.png'), hudShot);
-        const ok = hudGeom.pauseClickable && hudGeom.skill1Clickable && hudGeom.skill2Clickable && !hudGeom.bannerOverlapsHud && sd > 5;
-        results.cocos_game_hud = { ok, stddev: sd, ...hudGeom };
+        const ok = hudGeom.pauseClickable && hudGeom.skill1Clickable && hudGeom.skill2Clickable && !hudGeom.bannerOverlapsHud && sd > 5 && banSd > 5;
+        results.cocos_game_hud = { ok, stddev: sd, adBannerStddev: banSd, ...hudGeom };
       } finally {
         await ctx.close();
       }

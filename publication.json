@@ -49,7 +49,7 @@
     {
       "path": "tools/real_multi_sdk_live_runner.mjs",
       "type": "distribution",
-      "sha256": "4bbf0d8a5fb0e44fc286f432c6eece5b45f2d9125bcf2b38221a5d6ea7a4ac57"
+      "sha256": "ea94e3f634c05380d6ba6d45fb5904bf2c1c6e22dce046e20c4f8f51224f4289"
     },
     {
       "path": "tools/sdk_wire_contract_proxy.mjs",
