@@ -55,6 +55,7 @@ class AdsosRewardedAd(
     private var rewardPhase: RewardPhase = RewardPhase.WATCHING
     private var rewardUnlocked: Boolean = false
     private var rewardDispatched: Boolean = false
+    private val rewardVerifyInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private var foreground: Boolean = true
     private var mediaFailed: Boolean = false
     private var muted: Boolean = true
@@ -65,7 +66,7 @@ class AdsosRewardedAd(
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     var allowRichMediaMraid: Boolean = true
-    var verifyRewardWithServer: Boolean = false
+    var verifyRewardWithServer: Boolean = true
     var rewardItem: RewardItem = RewardItem(type = "coins", amount = 100)
     private var hasDecisionRewardPolicy: Boolean = false
     var countdownSecondsOverride: Int? = null
@@ -412,15 +413,21 @@ class AdsosRewardedAd(
     }
 
     fun completeReward() {
-        if (mediaFailed || rewardUnlocked) return
+        if (mediaFailed || rewardUnlocked || rewardPhase == RewardPhase.VERIFYING || rewardPhase == RewardPhase.GRANTED) return
+        if (!rewardVerifyInFlight.compareAndSet(false, true)) return
         remainingSeconds = 0
         val d = loadedDecision
         if (verifyRewardWithServer && d != null) {
+            val activeReqId = d.requestId
             rewardPhase = RewardPhase.VERIFYING
             updateRewardPillVisual()
             ioExecutor.execute {
                 val res = runCatching { client.trackRewardComplete(d) }.getOrNull()
                 mainHandler.post {
+                    rewardVerifyInFlight.set(false)
+                    if (!isShowing || mediaFailed || loadedDecision?.requestId != activeReqId) {
+                        return@post
+                    }
                     if (res != null && res.rewardClaimed) {
                         rewardPhase = RewardPhase.GRANTED
                         rewardUnlocked = true
@@ -439,6 +446,8 @@ class AdsosRewardedAd(
             }
             return
         }
+        rewardVerifyInFlight.set(false)
+        if (!isShowing || mediaFailed) return
         rewardPhase = RewardPhase.GRANTED
         rewardUnlocked = true
         updateRewardPillVisual()

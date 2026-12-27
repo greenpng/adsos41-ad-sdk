@@ -52,7 +52,7 @@ class AdsosRewardedAd extends StatefulWidget {
     this.rewardItem,
     this.initiallyMuted,
     this.darkMode = true,
-    this.verifyRewardWithServer = false,
+    this.verifyRewardWithServer = true,
     this.onUserEarnedReward,
     this.onRewardRejected,
     this.onOpenLanding,
@@ -160,10 +160,15 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> with WidgetsBindingOb
     widget.onRewardRejected?.call(posterOnly ? 'poster_only' : 'media_error');
   }
 
+  bool _verifying = false;
+
   Future<void> _verifyAndGrantReward() async {
+    if (_verifying || _dismissed || _mediaFailed || _rewardEarned) return;
+    _verifying = true;
+    final activeReqId = widget.decision.requestId;
     try {
       final res = await widget.client.trackRewardComplete(widget.decision);
-      if (!mounted) return;
+      if (!mounted || _dismissed || _mediaFailed || _rewardEarned || widget.decision.requestId != activeReqId) return;
       if (res['rewardClaimed'] == true) {
         setState(() {
           _rewardState = AdsosRewardState.granted;
@@ -177,11 +182,13 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> with WidgetsBindingOb
         widget.onRewardRejected?.call((res['rewardStatus'] as String?) ?? 'server_rejected');
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _dismissed || _mediaFailed || widget.decision.requestId != activeReqId) return;
       setState(() {
         _rewardState = AdsosRewardState.rejected;
       });
       widget.onRewardRejected?.call('network_error');
+    } finally {
+      _verifying = false;
     }
   }
 

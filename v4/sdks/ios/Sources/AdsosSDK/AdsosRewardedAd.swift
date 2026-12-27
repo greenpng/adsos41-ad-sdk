@@ -504,7 +504,7 @@ public final class AdsosRewardedAd {
     public private(set) var isShowing: Bool = false
     public private(set) var isForeground: Bool = true
     public private(set) var mediaFailed: Bool = false
-    public var verifyRewardWithServer: Bool = false
+    public var verifyRewardWithServer: Bool = true
     private var resignObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
 
@@ -665,12 +665,17 @@ public final class AdsosRewardedAd {
         if finished {
             cleanupBox.invalidate()
             if verifyRewardWithServer, let dec = decision {
+                guard rewardPhase == .watching && !hasEarnedReward else { return }
+                let activeReqId = dec.requestId
                 rewardPhase = .verifying
                 Task { [weak self, client] in
                     guard let self else { return }
                     do {
                         let res = try await client.trackRewardComplete(dec)
                         await MainActor.run {
+                            guard self.isShowing && !self.mediaFailed && !self.hasEarnedReward && self.decision?.requestId == activeReqId else {
+                                return
+                            }
                             if res.rewardClaimed {
                                 self.rewardPhase = .granted
                                 self.hasEarnedReward = true
@@ -683,6 +688,9 @@ public final class AdsosRewardedAd {
                         }
                     } catch {
                         await MainActor.run {
+                            guard self.isShowing && !self.mediaFailed && self.decision?.requestId == activeReqId else {
+                                return
+                            }
                             self.rewardPhase = .rejected
                             self.onRewardRejected?("network_error")
                         }

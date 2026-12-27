@@ -56,7 +56,12 @@ after_initialize do
       return if cfg.empty?
 
       mapping = [
-        [:adsos4_display_origin, %w[display_origin sdk_origin]],
+        [:adsos4_display_origin, %w[display_origin sdk_origin cdn_origin]],
+        [:adsos4_sdk_origin, %w[sdk_origin cdn_origin]],
+        [:adsos4_sdk_url, %w[sdk_url]],
+        [:adsos4_universal_sdk_url, %w[universal_sdk_url]],
+        [:adsos4_sri_sha384, %w[sri_sha384 sdk_sri]],
+        [:adsos4_universal_sri_sha384, %w[universal_sri_sha384]],
         [:adsos4_publisher_api_origin, %w[publisher_api_origin]],
         [:adsos4_brand_id, %w[brand_id]],
         [:adsos4_site_id, %w[site_id]],
@@ -91,7 +96,13 @@ after_initialize do
         proxy_secret:,
         site_id: (SiteSetting.adsos4_site_id.presence || cfg['site_id']).to_s,
         default_zone_id: default_zone.to_s,
-        display_origin: (SiteSetting.adsos4_display_origin.presence || cfg['display_origin'].presence || cfg['sdk_origin']).to_s.sub(%r{/+$}, ''),
+        display_origin: (SiteSetting.adsos4_display_origin.presence || cfg['display_origin'].presence || cfg['sdk_origin'].presence || cfg['cdn_origin']).to_s.sub(%r{/+$}, ''),
+        sdk_origin: ((SiteSetting.respond_to?(:adsos4_sdk_origin) ? SiteSetting.adsos4_sdk_origin.presence : nil) || cfg['sdk_origin'].presence || cfg['cdn_origin']).to_s.sub(%r{/+$}, ''),
+        cdn_origin: cfg['cdn_origin'].to_s.sub(%r{/+$}, ''),
+        sdk_url: ((SiteSetting.respond_to?(:adsos4_sdk_url) ? SiteSetting.adsos4_sdk_url.presence : nil) || cfg['sdk_url']).to_s.strip,
+        universal_sdk_url: ((SiteSetting.respond_to?(:adsos4_universal_sdk_url) ? SiteSetting.adsos4_universal_sdk_url.presence : nil) || cfg['universal_sdk_url']).to_s.strip,
+        sri_sha384: ((SiteSetting.respond_to?(:adsos4_sri_sha384) ? SiteSetting.adsos4_sri_sha384.presence : nil) || cfg['sri_sha384'].presence || cfg['sdk_sri']).to_s.strip,
+        universal_sri_sha384: ((SiteSetting.respond_to?(:adsos4_universal_sri_sha384) ? SiteSetting.adsos4_universal_sri_sha384.presence : nil) || cfg['universal_sri_sha384']).to_s.strip,
         publisher_api_origin: (SiteSetting.adsos4_publisher_api_origin.presence || cfg['publisher_api_origin']).to_s.sub(%r{/+$}, ''),
         placements: SiteSetting.adsos4_placements.to_s,
         format: SiteSetting.adsos4_format.presence || 'banner',

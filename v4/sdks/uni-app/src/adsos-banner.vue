@@ -550,7 +550,10 @@ export default {
       }
     },
     async unlockReward() {
-      if (!this.decision || this.rewardUnlocked || this.rewardState === 'verifying' || this.renderFailed) return;
+      if (!this.decision || this.closed || this.rewardUnlocked || this._verifying || this.rewardState === 'verifying' || this.renderFailed) return;
+      this._verifying = true;
+      const activeDec = this.decision;
+      const activeReqId = activeDec.requestId;
       if (this.countdownTimer) {
         clearInterval(this.countdownTimer);
         this.countdownTimer = null;
@@ -558,27 +561,35 @@ export default {
       this.countdownRemaining = 0;
       this.rewardState = 'verifying';
       const cfg = this.buildConfig();
-      const eventType = this.decision.videoUrl ? 'vast_complete' : 'reward_complete';
+      const eventType = activeDec.videoUrl ? 'vast_complete' : 'reward_complete';
       try {
-        const res = await adsos.trackVastComplete(cfg, this.decision, 10000, eventType);
-        if (res && res.rewardClaimed === false) {
+        const res = await adsos.trackVastComplete(cfg, activeDec, 10000, eventType);
+        if (this.closed || this.renderFailed || this.rewardUnlocked || !this.decision || this.decision.requestId !== activeReqId) {
+          return;
+        }
+        if (!res || res.rewardClaimed !== true) {
           this.rewardState = 'rejected';
           this.canCloseModal = true;
-          this.$emit('reward-rejected', this.decision, res.rewardStatus || ('http_' + (res.status || 0)));
+          this.$emit('reward-rejected', activeDec, (res && res.rewardStatus) || ('http_' + ((res && res.status) || 0)));
           return;
         }
       } catch (err) {
-        this.rewardState = 'rejected';
-        this.canCloseModal = true;
-        this.$emit('reward-rejected', this.decision, 'network_error');
+        if (!this.closed && this.decision && this.decision.requestId === activeReqId) {
+          this.rewardState = 'rejected';
+          this.canCloseModal = true;
+          this.$emit('reward-rejected', activeDec, 'network_error');
+        }
         return;
+      } finally {
+        this._verifying = false;
       }
+      if (this.closed || this.renderFailed || this.rewardUnlocked || !this.decision || this.decision.requestId !== activeReqId) return;
       this.canCloseModal = true;
       this.rewardState = 'granted';
       this.rewardUnlocked = true;
       this.showEndCard = true;
-      const rp = adsos.resolveRewardDisplay(this.decision, this.locale);
-      this.$emit('reward-earned', this.decision, {
+      const rp = adsos.resolveRewardDisplay(activeDec, this.locale);
+      this.$emit('reward-earned', activeDec, {
         rewardAmount: rp.rewardAmount,
         rewardItem: rp.rewardItem,
         rewardLabel: rp.rewardLabel,
@@ -599,6 +610,7 @@ export default {
         this.intersectionObserver = null;
       }
       this.closed = false;
+      this._verifying = false;
       this.showFeedback = false;
       this.passbackHtml = '';
       this.assetLoaded = false;
@@ -665,6 +677,7 @@ export default {
       if (!this.decision) return;
       const d = this.decision;
       this.closed = true;
+      this._verifying = false;
       this.showFeedback = false;
       await adsos.reportAdFeedback(this.buildConfig(), {
         decision: d,
@@ -681,6 +694,7 @@ export default {
         return;
       }
       this.closed = true;
+      this._verifying = false;
       this.showFeedback = false;
       if (this.countdownTimer) {
         clearInterval(this.countdownTimer);
@@ -831,6 +845,8 @@ export default {
       }
     },
     cleanup() {
+      this.closed = true;
+      this._verifying = false;
       if (this.viewTimer) {
         clearInterval(this.viewTimer);
         this.viewTimer = null;

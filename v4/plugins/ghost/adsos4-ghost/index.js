@@ -65,7 +65,13 @@ function loadBundledConfig() {
 function normalizeConfig(cfg) {
   const bundled = loadBundledConfig();
   const raw = Object.assign({}, bundled, cfg || {});
-  const displayOrigin = String(raw.display_origin || raw.displayOrigin || raw.sdk_origin || '').replace(/\/+$/, '');
+  const displayOrigin = String(raw.display_origin || raw.displayOrigin || raw.sdk_origin || raw.cdn_origin || '').replace(/\/+$/, '');
+  const sdkOrigin = String(raw.sdk_origin || raw.sdkOrigin || raw.cdn_origin || raw.cdnOrigin || '').replace(/\/+$/, '');
+  const cdnOrigin = String(raw.cdn_origin || raw.cdnOrigin || '').replace(/\/+$/, '');
+  const sdkUrl = String(raw.sdk_url || raw.sdkUrl || '').trim();
+  const universalSdkUrl = String(raw.universal_sdk_url || raw.universalSdkUrl || '').trim();
+  const sriSha384 = String(raw.sri_sha384 || raw.sriSha384 || raw.sdk_sri || raw.sdkSri || '').trim();
+  const universalSriSha384 = String(raw.universal_sri_sha384 || raw.universalSriSha384 || '').trim();
   const publisherApiOrigin = String(raw.publisher_api_origin || raw.publisherApiOrigin || displayOrigin).replace(/\/+$/, '');
   const brandId = String(raw.brand_id || raw.brandId || '');
   const proxySecret = String(raw.proxy_secret || raw.proxySecret || bundled.proxy_secret || '');
@@ -78,6 +84,12 @@ function normalizeConfig(cfg) {
   const antiAdblockProxy = raw.anti_adblock_proxy !== undefined ? Boolean(raw.anti_adblock_proxy) : (raw.antiAdblockProxy !== undefined ? Boolean(raw.antiAdblockProxy) : true);
   return {
     displayOrigin,
+    sdkOrigin,
+    cdnOrigin,
+    sdkUrl,
+    universalSdkUrl,
+    sriSha384,
+    universalSriSha384,
     publisherApiOrigin,
     brandId,
     proxySecret,
@@ -119,8 +131,26 @@ function renderHeadSnippet(cfg) {
   if (!norm.displayOrigin || !norm.zoneId) return '';
   if (!norm.antiAdblockProxy && !isSecureOrigin(norm.displayOrigin)) return '';
   const srcBase = norm.antiAdblockProxy ? '/adsos4-proxy' : norm.displayOrigin;
+  const scriptOrigin = norm.sdkOrigin || norm.cdnOrigin || norm.displayOrigin;
+  const resolvedUrl = norm.universalSdkUrl || norm.sdkUrl;
+  const resolvedSri = norm.universalSdkUrl
+    ? (norm.universalSriSha384 || norm.sriSha384)
+    : (norm.sriSha384 || norm.universalSriSha384);
+  let sdkPath = '/sdk/adsos4-universal.js';
+  if (resolvedUrl) {
+    try {
+      const pu = new URL(resolvedUrl, scriptOrigin + '/');
+      if (pu.pathname && pu.pathname.startsWith('/sdk/') && !pu.pathname.includes('..')) {
+        sdkPath = pu.pathname;
+      }
+    } catch (_) {}
+  }
+  const scriptSrc = norm.antiAdblockProxy
+    ? `${srcBase}${sdkPath}`
+    : (resolvedUrl && isSecureOrigin(resolvedUrl) ? resolvedUrl : `${isSecureOrigin(scriptOrigin) ? scriptOrigin : norm.displayOrigin}/sdk/adsos4-universal.js`);
   const brandAttr = norm.brandId ? ` data-brand="${escapeAttr(norm.brandId)}"` : '';
-  return `<script async src="${escapeAttr(srcBase)}/sdk/adsos4-universal.js" data-endpoint="${escapeAttr(srcBase)}"${brandAttr} data-site="${escapeAttr(norm.siteId)}" data-zone="${escapeAttr(norm.zoneId)}" data-cmp="${escapeAttr(norm.cmpMode)}" data-locale="${escapeAttr(norm.locale)}" data-format="${escapeAttr(norm.format)}"></script>`;
+  const sriAttr = resolvedSri ? ` integrity="${escapeAttr(resolvedSri)}" crossorigin="anonymous"` : '';
+  return `<script async src="${escapeAttr(scriptSrc)}"${sriAttr} data-endpoint="${escapeAttr(srcBase)}"${brandAttr} data-site="${escapeAttr(norm.siteId)}" data-zone="${escapeAttr(norm.zoneId)}" data-cmp="${escapeAttr(norm.cmpMode)}" data-locale="${escapeAttr(norm.locale)}" data-format="${escapeAttr(norm.format)}"></script>`;
 }
 
 function adsos4ZoneHelper(options) {

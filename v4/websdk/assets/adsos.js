@@ -1780,6 +1780,18 @@
     }
     clearHideAfterClick();
     clearDismissCooldowns();
+    if (typeof clickOutboxRetryTimers === 'object' && clickOutboxRetryTimers) {
+      Object.keys(clickOutboxRetryTimers).forEach(function (k) {
+        clearTimeout(clickOutboxRetryTimers[k]);
+        delete clickOutboxRetryTimers[k];
+      });
+    }
+    if (typeof clickOutboxInFlight === 'object' && clickOutboxInFlight) {
+      clickOutboxInFlight = {};
+    }
+    if (Array.isArray(memClickOutbox)) {
+      memClickOutbox = [];
+    }
   }
 
   function buildProductClickHref(baseClickHref, prod) {
@@ -4152,10 +4164,10 @@
     try {
       if (typeof sessionStorage !== 'undefined' && typeof sessionStorage.getItem === 'function') {
         var raw = sessionStorage.getItem(CLICK_OUTBOX_STORAGE_KEY);
-        if (raw) {
-          var parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) return parsed;
-        }
+        if (!raw) return [];
+        var parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+        return [];
       }
     } catch (_) {}
     return memClickOutbox.slice();
@@ -4196,8 +4208,86 @@
     writeClickOutbox(list);
   }
 
+  var clickOutboxInFlight = {};
+
+  function classifyBatchClickDelivery(status, rawOrParsed, eid) {
+    var st = typeof status === 'number' ? status : 0;
+    var is2xx = st >= 200 && st < 300;
+    if (!is2xx) {
+      var retryHttp = st === 0 || st === 408 || st === 429 || st >= 500;
+      return { ok: false, delivered: false, terminal: !retryHttp, retryable: retryHttp, status: st, error: 'http_' + st };
+    }
+    var parsed = null;
+    if (rawOrParsed && typeof rawOrParsed === 'object') {
+      parsed = rawOrParsed;
+    } else if (typeof rawOrParsed === 'string') {
+      var trimmed = rawOrParsed.trim();
+      if (!trimmed) {
+        return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'empty_batch_response' };
+      }
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (_) {
+        return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'malformed_batch_response' };
+      }
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'malformed_batch_response' };
+    }
+    var results = Array.isArray(parsed.results) ? parsed.results : null;
+    if (!results) {
+      return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'missing_batch_results' };
+    }
+    var match = null;
+    for (var i = 0; i < results.length; i++) {
+      var it = results[i];
+      if (!it || typeof it !== 'object') continue;
+      if (eid && it.event_id && String(it.event_id) === String(eid)) {
+        match = it;
+        break;
+      }
+    }
+    if (!match && results.length === 1 && results[0] && typeof results[0] === 'object' && !results[0].event_id) {
+      match = results[0];
+    }
+    var accepted = typeof parsed.accepted === 'number' ? parsed.accepted : (match && match.ok === true ? 1 : 0);
+    if (accepted >= 1 && match && match.ok === true) {
+      return { ok: true, delivered: true, terminal: false, retryable: false, status: st, item: match };
+    }
+    if (match && match.ok === false) {
+      var errStr = String(match.error || '').toLowerCase();
+      var itemRetryable = false;
+      if (typeof match.retryable === 'boolean') {
+        itemRetryable = match.retryable;
+      } else if (errStr === 'unavailable' || errStr === 'timeout' || errStr === 'rate_limited' || errStr === 'internal_error') {
+        itemRetryable = true;
+      } else if (
+        errStr === 'invalid_request' || errStr === 'brand_mismatch' || errStr === 'unauthorized' ||
+        errStr === 'forbidden' || errStr === 'not_found' || errStr === 'not_acceptable' ||
+        errStr === 'conflict' || errStr === 'payload_too_large'
+      ) {
+        itemRetryable = false;
+      } else {
+        itemRetryable = true;
+      }
+      return {
+        ok: false,
+        delivered: false,
+        terminal: !itemRetryable,
+        retryable: itemRetryable,
+        status: st,
+        error: errStr || 'item_rejected',
+        item: match,
+      };
+    }
+    return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'missing_click_receipt' };
+  }
+
   function sendClickOutboxEntry(entry, fetchFn, maxRetries, baseDelayMs) {
-    if (!entry || !entry.url || !entry.body || !fetchFn) return Promise.resolve({ ok: false, status: 0 });
+    if (!entry || !entry.url || !entry.body || !fetchFn) return Promise.resolve({ ok: false, status: 0, retryable: false });
+    if (entry.eid && clickOutboxInFlight[entry.eid]) {
+      return clickOutboxInFlight[entry.eid];
+    }
     var maxR = typeof maxRetries === 'number' ? Math.max(0, Math.min(4, Math.floor(maxRetries))) : 3;
     var delay0 = typeof baseDelayMs === 'number' && baseDelayMs >= 0 ? Math.min(3000, baseDelayMs) : 250;
     var attemptSend = function () {
@@ -4218,35 +4308,24 @@
       }
       return reqPromise.then(function (resp) {
         var st = resp && typeof resp.status === 'number' ? resp.status : (resp && resp.ok ? 200 : 0);
-        var is2xx = Boolean((resp && resp.ok === true) || (st >= 200 && st < 300));
-        if (is2xx) {
-          var parseCheck = (resp && typeof resp.text === 'function')
-            ? resp.text().then(function (txt) {
-                try {
-                  var parsed = txt ? JSON.parse(txt) : null;
-                  if (parsed && Array.isArray(parsed.results) && parsed.results[0] && parsed.results[0].ok === false) {
-                    return { ok: false, status: st, retryable: false };
-                  }
-                } catch (_) {}
-                return { ok: true, status: st };
-              }, function () { return { ok: true, status: st }; })
-            : Promise.resolve({ ok: true, status: st });
-          return parseCheck.then(function (r) {
+        var readText = (resp && typeof resp.text === 'function')
+          ? resp.text().then(function (t) { return t; }, function () { return ''; })
+          : Promise.resolve('');
+        return readText.then(function (txt) {
+          var cls = classifyBatchClickDelivery(st, txt, entry.eid);
+          if (cls.delivered || cls.terminal) {
             removeClickOutboxEntry(entry.eid);
-            return r;
-          });
-        }
-        var retryable = st === 0 || st === 408 || st === 429 || st >= 500;
-        if (retryable && curAttempts <= maxR) {
-          var waitMs = delay0 * Math.pow(2, curAttempts - 1);
-          clickOutboxRetryTimers[entry.eid] = setTimeout(function () {
-            delete clickOutboxRetryTimers[entry.eid];
-            void attemptSend();
-          }, waitMs);
-        } else if (!retryable) {
-          removeClickOutboxEntry(entry.eid);
-        }
-        return { ok: false, status: st, retryable: retryable };
+            return { ok: cls.ok, status: st, retryable: false, error: cls.error || undefined };
+          }
+          if (cls.retryable && curAttempts <= maxR) {
+            var waitMs = delay0 * Math.pow(2, curAttempts - 1);
+            clickOutboxRetryTimers[entry.eid] = setTimeout(function () {
+              delete clickOutboxRetryTimers[entry.eid];
+              void attemptSend();
+            }, waitMs);
+          }
+          return { ok: false, queued: true, status: st, retryable: cls.retryable, error: cls.error || undefined };
+        });
       }, function () {
         if (curAttempts <= maxR) {
           var waitMs = delay0 * Math.pow(2, curAttempts - 1);
@@ -4255,10 +4334,18 @@
             void attemptSend();
           }, waitMs);
         }
-        return { ok: false, status: 0, retryable: true };
+        return { ok: false, queued: true, status: 0, retryable: true };
       });
     };
-    return attemptSend();
+    var p = attemptSend().then(function (res) {
+      if (entry.eid && clickOutboxInFlight[entry.eid] === p) delete clickOutboxInFlight[entry.eid];
+      return res;
+    }, function (err) {
+      if (entry.eid && clickOutboxInFlight[entry.eid] === p) delete clickOutboxInFlight[entry.eid];
+      throw err;
+    });
+    if (entry.eid) clickOutboxInFlight[entry.eid] = p;
+    return p;
   }
 
   function flushClickOutbox(fetchFnOverride) {
@@ -5075,6 +5162,12 @@
       try { container.__adsosCleanupCompliance__(); } catch (_) {}
       container.__adsosCleanupCompliance__ = null;
     }
+    if (typeof container.__adsosSandboxBridge__ === 'function') {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('message', container.__adsosSandboxBridge__);
+      }
+      container.__adsosSandboxBridge__ = null;
+    }
     container.__adsosRevealCompliance__ = null;
     container.innerHTML = '';
     // STY-04: restore container visibility on re-render after prior AdsOS close,
@@ -5310,7 +5403,10 @@
         activeCompBar.__adsosCleanup__();
       }
     }
+    var overlayClosed = false;
     var wrappedOnClose = function () {
+      overlayClosed = true;
+      nextSlotGeneration(container);
       clearFormatTimers();
       unregisterFixedEdgeOverlay(container);
       if (isOverlay) releaseFullscreenModalMutex(container);
@@ -5501,17 +5597,23 @@
             document.addEventListener('visibilitychange', rewardVisListener);
           }
           var rewardGen = typeof container.__adsosGen__ === 'number' ? container.__adsosGen__ : null;
+          var rewardVerifyState = 'idle';
           var verifyAndGrantReward = function () {
+            if (rewardVerifyState === 'verifying' || rewardVerifyState === 'granted') return;
+            if (overlayClosed || container.isConnected === false) return;
             if (rewardGen !== null && container.__adsosGen__ !== rewardGen) return;
             var renderModeAttr = typeof container.getAttribute === 'function' ? container.getAttribute('data-adsos-render-mode') : '';
             if (fmtTpl.format === 'rewarded' && renderModeAttr === 'poster_only') {
+              rewardVerifyState = 'rejected';
               setRewardState('rejected', 'Reward unavailable');
               return;
             }
             if (!isRewardedFmt) {
+              rewardVerifyState = 'granted';
               if (typeof opts.onCountdownComplete === 'function') opts.onCountdownComplete(rpObj || { rewardLabel: rewardLabel });
               return;
             }
+            rewardVerifyState = 'verifying';
             setRewardState('verifying', 'Verifying ' + rewardLabel + '...');
             var verifyFn = typeof opts.verifyRewardCompletion === 'function' ? opts.verifyRewardCompletion : null;
             if (verifyFn) {
@@ -5522,20 +5624,30 @@
                   watchPct: 100,
                 });
               }).then(function (vres) {
-                if (rewardGen !== null && container.__adsosGen__ !== rewardGen) return;
+                if (overlayClosed || container.isConnected === false || (rewardGen !== null && container.__adsosGen__ !== rewardGen)) {
+                  rewardVerifyState = 'cancelled';
+                  return;
+                }
                 var granted = Boolean(vres && (vres.reward_claimed === true || vres.reward_status === 'claimed' || vres.reward_status === 'replay' || vres.granted === true));
                 if (granted) {
+                  rewardVerifyState = 'granted';
                   setRewardState('granted', rewardLabel + ' Unlocked ✓');
                   if (typeof opts.onCountdownComplete === 'function') opts.onCountdownComplete(Object.assign({}, rpObj || { rewardLabel: rewardLabel }, vres));
                 } else {
+                  rewardVerifyState = 'rejected';
                   setRewardState('rejected', 'Reward verification rejected');
                 }
               }, function () {
-                if (rewardGen !== null && container.__adsosGen__ !== rewardGen) return;
+                if (overlayClosed || container.isConnected === false || (rewardGen !== null && container.__adsosGen__ !== rewardGen)) {
+                  rewardVerifyState = 'cancelled';
+                  return;
+                }
+                rewardVerifyState = 'rejected';
                 setRewardState('rejected', 'Reward verification failed');
               });
             } else {
               // Offline / synthetic unit test without live server reward endpoint
+              rewardVerifyState = 'granted';
               setRewardState('granted', rewardLabel + ' Unlocked ✓');
               if (typeof opts.onCountdownComplete === 'function') opts.onCountdownComplete(rpObj || { rewardLabel: rewardLabel });
             }
@@ -5894,6 +6006,13 @@
     iframe.setAttribute('data-testid', 'adsos-sandbox-frame');
     if (d && d.requestId) {
       iframe.setAttribute('data-request-id', String(d.requestId));
+    }
+    if (
+      opts.allowLegacyNoBridge === true ||
+      (opts.config && opts.config.allowLegacyNoBridge === true) ||
+      (d && (d.allowLegacyNoBridge === true || d.allow_legacy_no_bridge === true))
+    ) {
+      iframe.setAttribute('data-adsos-allow-legacy-no-bridge', '1');
     }
 
     var externalDsp = isExternalDspDecision(d, opts);
@@ -7065,16 +7184,20 @@
                 frameSettled = true;
                 markOneLoaded(isoType);
               } else if (isoType === 'html5-bundle' && !frameSettled && !settled) {
-                // 500ms post-load grace fallback for legacy/third-party HTML5 bundles without
-                // /bundle-bridge.js; bundles emitting adsos-sandbox-render (ok:true/false) settle
-                // immediately on postMessage and still fail closed on ok:false.
-                var bundleGrace = setTimeout(function () {
-                  if (!frameSettled && !settled) {
-                    frameSettled = true;
-                    markOneLoaded('html5-bundle');
-                  }
-                }, 500);
-                cleanups.push(function () { clearTimeout(bundleGrace); });
+                // Wave 41 §4: Managed html5-bundle MUST fail closed unless explicit adsos-sandbox-render ok:true arrives.
+                // ONLY explicit opt-in (allowLegacyNoBridge: true) enables a degraded legacy_unverified fallback.
+                var allowLegacy =
+                  (typeof el.getAttribute === 'function' && el.getAttribute('data-adsos-allow-legacy-no-bridge') === '1') ||
+                  Boolean(cb && cb.allowLegacyNoBridge === true);
+                if (allowLegacy) {
+                  var legacyTimer = setTimeout(function () {
+                    if (!frameSettled && !settled) {
+                      frameSettled = true;
+                      markOneLoaded('legacy_unverified');
+                    }
+                  }, 500);
+                  cleanups.push(function () { clearTimeout(legacyTimer); });
+                }
               }
             }, { once: true });
             el.addEventListener('error', function () {
@@ -7548,7 +7671,12 @@
       } else if (!liveSeal && lastProbe && lastProbe.sealed_evidence) {
         reqHeaders['X-Adsos-Sealed-Evidence'] = lastProbe.sealed_evidence;
       }
-      return send(batchOverride || SDK_PATHS.eventsBatch, { events: events }, 'POST', { headers: reqHeaders });
+      var batchRes = await send(batchOverride || SDK_PATHS.eventsBatch, { events: events }, 'POST', { headers: reqHeaders });
+      if (batchRes && typeof batchRes === 'object') {
+        batchRes.__sentEvents = events;
+        batchRes.__sentHeaders = reqHeaders;
+      }
+      return batchRes;
     }
 
     async function trackImpression(extra) {
@@ -7800,19 +7928,37 @@
         body.visible_ratio_bps = Math.round(session.lastVisibleRatioBps);
       }
       var res = await trackBatch([body]);
-      if (!res || (!res.ok && (!res.status || res.status === 408 || res.status === 429 || res.status >= 500))) {
-        var outboxUrl = resolveEventsBatchUrl(config, session.sdkConfig);
-        if (outboxUrl) {
-          var outboxHdrs = { 'Content-Type': 'application/json' };
-          if (config.brandId) outboxHdrs['X-AdsOS-Brand-ID'] = config.brandId;
-          upsertClickOutboxEntry({
-            eid: eid,
-            url: outboxUrl,
-            headers: outboxHdrs,
-            body: JSON.stringify({ events: [body] }),
-            ts: Date.now(),
-            attempts: 1,
-          });
+      var sentEvent = (res && Array.isArray(res.__sentEvents) && res.__sentEvents[0]) ? res.__sentEvents[0] : body;
+      var sentHeaders = (res && res.__sentHeaders && typeof res.__sentHeaders === 'object') ? res.__sentHeaders : {};
+      var delivery = classifyBatchClickDelivery(
+        res && typeof res.status === 'number' ? res.status : 0,
+        res ? (res.data !== undefined && res.data !== null ? res.data : res.raw) : null,
+        eid
+      );
+      var outRes = res && typeof res === 'object' ? Object.assign({}, res) : { ok: false, status: 0 };
+      delete outRes.__sentEvents;
+      delete outRes.__sentHeaders;
+      if (!delivery.ok) {
+        outRes.ok = false;
+        outRes.retryable = delivery.retryable;
+        if (delivery.error && !outRes.error) outRes.error = delivery.error;
+        if (delivery.retryable) {
+          var outboxUrl = resolveEventsBatchUrl(config, session.sdkConfig);
+          if (outboxUrl) {
+            var outboxHdrs = Object.assign({ 'Content-Type': 'application/json' }, sentHeaders);
+            if (config.brandId && !outboxHdrs['X-AdsOS-Brand-ID']) outboxHdrs['X-AdsOS-Brand-ID'] = config.brandId;
+            if (sentEvent.probe_session_id && !outboxHdrs['X-Adsos-Probe-Session']) outboxHdrs['X-Adsos-Probe-Session'] = sentEvent.probe_session_id;
+            if (sentEvent.sealed_evidence && !outboxHdrs['X-Adsos-Sealed-Evidence']) outboxHdrs['X-Adsos-Sealed-Evidence'] = sentEvent.sealed_evidence;
+            upsertClickOutboxEntry({
+              eid: eid,
+              url: outboxUrl,
+              headers: outboxHdrs,
+              body: JSON.stringify({ events: [sentEvent] }),
+              ts: Date.now(),
+              attempts: 1,
+            });
+            outRes.queued = true;
+          }
         }
       }
       // Non-billable redirect trace: record redirect telemetry if requested without double-charging.
@@ -7820,10 +7966,10 @@
         var clickUrl = (session.decision && (session.decision.clickRedirectUrl || (session.decision.trackers && session.decision.trackers.click))) || '';
         if (clickUrl) {
           var traceRes = dispatchTrackedClick(clickUrl, session, config, Object.assign({ eid: eid }, ex));
-          return Object.assign({ redirectTrace: traceRes }, res);
+          return Object.assign({ redirectTrace: traceRes }, outRes);
         }
       }
-      return res;
+      return outRes;
     }
 
     async function trackRewardComplete(extra) {
@@ -8092,7 +8238,7 @@
 
   function markSlotMountState(slot, res, filled) {
     if (!slot || typeof slot.setAttribute !== 'function') return;
-    if (isRetryableHttpResult(res)) {
+    if (isRetryableHttpResult(res) || (res && res.status === 404)) {
       if (typeof slot.removeAttribute === 'function') slot.removeAttribute('data-adsos-mounted');
       slot.setAttribute('data-adsos-mount-state', 'retryable_error');
       return;
@@ -8416,7 +8562,7 @@
         var attachRenderLifecycle = function (targetNode, activeDecision, fallbackAttempted) {
           renderObserver = observeAdRender(targetNode, {
             onStyleFallback: function (fbReason) {
-              if (fallbackAttempted || closedByUser || slot.__adsosGen__ !== gen) return;
+              if (fallbackAttempted || closedByUser || slot.isConnected === false || slot.__adsosGen__ !== gen) return;
               var strippedDec = Object.assign({}, activeDecision, { style: null });
               var fbNode = sdk.renderAd(slot, strippedDec, renderOpts);
               if (typeof slot.setAttribute === 'function') {
@@ -8827,7 +8973,7 @@
               var attachSpcLifecycle = function (targetNode, activeDec, fbAttempted) {
                 rObs = observeAdRender(targetNode, {
                   onStyleFallback: function (fbReason) {
-                    if (fbAttempted || closedByUser || el.__adsosGen__ !== gen) return;
+                    if (fbAttempted || closedByUser || el.isConnected === false || el.__adsosGen__ !== gen) return;
                     var stripped = Object.assign({}, activeDec, { style: null });
                     var fbNode = slotSdk.renderAd(el, stripped, spcRenderOpts);
                     if (typeof el.setAttribute === 'function') el.setAttribute('data-adsos-style-fallback', fbReason || 'l3_ready_timeout');
@@ -8950,9 +9096,11 @@
         });
       };
 
-      // Schedule lazy slots independently once within lazyLoadMarginPx of viewport.
+      // Schedule lazy slots independently once within lazyLoadMarginPx of viewport, fenced by slot generation.
       lazyDefs.forEach(function (ld) {
+        var lazyGen = ld.el ? (typeof ld.el.__adsosGen__ === 'number' ? ld.el.__adsosGen__ : nextSlotGeneration(ld.el)) : null;
         void waitForLazyLoadMargin(ld.el, ld.lazyPx).then(function () {
+          if (ld.el && (ld.el.isConnected === false || (lazyGen !== null && ld.el.__adsosGen__ !== lazyGen))) return;
           return AdsOS.spc(Object.assign({}, cfg, {
             __lazyResolved: true,
             slots: [Object.assign({}, ld.raw, { slotId: ld.sid, zoneId: ld.zid, slot: ld.el })],
@@ -9006,6 +9154,7 @@
       var defaultLazyMargin = Number(o.lazyLoadMarginPx || o.lazy_load_margin_px || 0) || 0;
       try {
         var scs = document.querySelectorAll('script[src*="adsos.js"], script[src*="adsos4-universal.js"], script[src*="adsos4-embed.js"], script[data-adsos-endpoint], script[data-adsos-sdk-url]');
+        var fallbackSrcEp = '';
         for (var si = scs.length - 1; si >= 0; si--) {
           var sc = scs[si];
           if (!defaultEp) {
@@ -9032,16 +9181,18 @@
             var lmAttr = parseInt(readAttrFirst(sc, ['data-adsos-lazy-margin']) || '0', 10) || 0;
             if (lmAttr > 0) defaultLazyMargin = lmAttr;
           }
-          if (!defaultEp) {
+          if (!fallbackSrcEp) {
             var srcVal = (sc.getAttribute && sc.getAttribute('src')) || sc.src || '';
             if (srcVal) {
               var u = new URL(srcVal, typeof location !== 'undefined' ? location.href : 'https://localhost');
               var p = u.pathname || '';
               var idx = p.lastIndexOf('/sdk/');
-              defaultEp = (u.origin + (idx >= 0 ? p.slice(0, idx) : '')).replace(/\/+$/, '');
+              fallbackSrcEp = (u.origin + (idx >= 0 ? p.slice(0, idx) : '')).replace(/\/+$/, '');
             }
           }
-          if (defaultEp) break;
+        }
+        if (!defaultEp && fallbackSrcEp) {
+          defaultEp = fallbackSrcEp;
         }
       } catch (_) {}
       var insNodes = document.querySelectorAll('ins.adsos-slot, ins[data-adsos-zone], ins[data-revive-zoneid]');

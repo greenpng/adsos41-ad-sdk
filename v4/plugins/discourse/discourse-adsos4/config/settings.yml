@@ -5,6 +5,21 @@ adsos4:
   adsos4_display_origin:
     default: ""
     client: true
+  adsos4_sdk_origin:
+    default: ""
+    client: true
+  adsos4_sdk_url:
+    default: ""
+    client: true
+  adsos4_universal_sdk_url:
+    default: ""
+    client: true
+  adsos4_sri_sha384:
+    default: ""
+    client: true
+  adsos4_universal_sri_sha384:
+    default: ""
+    client: true
   adsos4_publisher_api_origin:
     default: ""
     client: true

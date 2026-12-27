@@ -72,16 +72,20 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
   const appActiveRef = useRef(true);
   const mediaFailedRef = useRef(false);
   const mediaReadyRef = useRef(Boolean(!decision?.imageUrl && !decision?.videoUrl));
+  const activeEffectRef = useRef(true);
+  const activeRequestIdRef = useRef<string | undefined>(decision?.requestId);
 
   const verifyAndGrantReward = async (current: Decision) => {
-    if (rewardSentRef.current || mediaFailedRef.current) return;
+    if (rewardSentRef.current || mediaFailedRef.current || !activeEffectRef.current) return;
     rewardSentRef.current = true;
+    const reqId = current.requestId;
     setRemaining(0);
     if (config) {
       setRewardState('verifying');
       try {
         const eventType = current.videoUrl ? 'vast_complete' : 'reward_complete';
         const res = await trackVastCompleteWithResult(config, current, 10000, eventType);
+        if (!activeEffectRef.current || mediaFailedRef.current || activeRequestIdRef.current !== reqId) return;
         if (!res.rewardClaimed) {
           setRewardState('rejected');
           setUnlocked(false);
@@ -89,12 +93,14 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
           return;
         }
       } catch (_) {
+        if (!activeEffectRef.current || mediaFailedRef.current || activeRequestIdRef.current !== reqId) return;
         setRewardState('rejected');
         setUnlocked(false);
         onRewardRejected?.(current, 'network_error');
         return;
       }
     }
+    if (!activeEffectRef.current || mediaFailedRef.current || activeRequestIdRef.current !== reqId) return;
     setRewardState('granted');
     setUnlocked(true);
     const rp = resolveRewardDisplay(current, locale);
@@ -105,7 +111,12 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
   };
 
   useEffect(() => {
-    if (!visible || !decision) return;
+    if (!visible || !decision) {
+      activeEffectRef.current = false;
+      return;
+    }
+    activeEffectRef.current = true;
+    activeRequestIdRef.current = decision.requestId;
     rewardSentRef.current = false;
     mediaFailedRef.current = false;
     mediaReadyRef.current = Boolean(!decision.imageUrl && !decision.videoUrl);
@@ -116,7 +127,9 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
     }
     if (initialCompleted) {
       void verifyAndGrantReward(decision);
-      return;
+      return () => {
+        activeEffectRef.current = false;
+      };
     }
     const sec = Math.max(1, Math.floor(decision.durationSec ?? durationSec));
     setRemaining(sec);
@@ -128,7 +141,7 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
         })
       : null;
     const id = setInterval(() => {
-      if (!appActiveRef.current || mediaFailedRef.current || !mediaReadyRef.current) return;
+      if (!activeEffectRef.current || !appActiveRef.current || mediaFailedRef.current || !mediaReadyRef.current) return;
       setRemaining((prev) => {
         if (prev <= 1) {
           clearInterval(id);
@@ -139,6 +152,7 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
       });
     }, 1000);
     return () => {
+      activeEffectRef.current = false;
       clearInterval(id);
       sub?.remove?.();
     };

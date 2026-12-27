@@ -282,8 +282,9 @@
     var bundled = loadBundledConfig();
     var cfg = Object.assign({}, bundled, root.__ADSOS4_SHOPIFY_CONFIG__ || {}, config || {});
     var ctx = extractShopifyContext();
-    var displayOrigin = String(cfg.display_origin || cfg.displayOrigin || cfg.endpoint || cfg.sdk_origin || cfg.sdkOrigin || '').replace(/\/$/, '');
-    var sdkOrigin = String(cfg.sdk_origin || cfg.sdkOrigin || displayOrigin).replace(/\/$/, '');
+    var displayOrigin = String(cfg.display_origin || cfg.displayOrigin || cfg.endpoint || cfg.sdk_origin || cfg.sdkOrigin || cfg.cdn_origin || cfg.cdnOrigin || '').replace(/\/$/, '');
+    var sdkOrigin = String(cfg.sdk_origin || cfg.sdkOrigin || cfg.cdn_origin || cfg.cdnOrigin || displayOrigin).replace(/\/$/, '');
+    var cdnOrigin = String(cfg.cdn_origin || cfg.cdnOrigin || sdkOrigin).replace(/\/$/, '');
     var publisherApiOrigin = String(cfg.publisher_api_origin || cfg.publisherApiOrigin || displayOrigin).replace(/\/$/, '');
     var brandId = String(cfg.brand_id || cfg.brandId || '');
     var siteId = String(cfg.site_id || cfg.siteId || ctx.shopDomain || '');
@@ -295,10 +296,17 @@
     var antiAdblockProxy = cfg.anti_adblock_proxy !== undefined ? Boolean(cfg.anti_adblock_proxy) : Boolean(cfg.antiAdblockProxy);
     var trackerId = String(cfg.tracker_id || cfg.trackerId || '');
     var commissionAmountBasis = normalizeCommissionBasis(cfg.commission_amount_basis || cfg.commissionAmountBasis);
+    var explicitSdkUrl = String(cfg.sdk_url || cfg.sdkUrl || '').trim();
+    var universalSdkUrl = String(cfg.universal_sdk_url || cfg.universalSdkUrl || '').trim();
+    var sriSha384 = String(cfg.sri_sha384 || cfg.sriSha384 || cfg.sdk_sri || cfg.sdkSri || '').trim();
+    var universalSriSha384 = String(cfg.universal_sri_sha384 || cfg.universalSriSha384 || '').trim();
+    var resolvedSdkUrl = explicitSdkUrl || universalSdkUrl;
+    var resolvedSdkSri = explicitSdkUrl ? sriSha384 : (universalSdkUrl ? (universalSriSha384 || sriSha384) : sriSha384);
     return {
       ctx: ctx,
       displayOrigin: displayOrigin,
       sdkOrigin: sdkOrigin,
+      cdnOrigin: cdnOrigin,
       publisherApiOrigin: publisherApiOrigin,
       brandId: brandId,
       siteId: siteId,
@@ -315,8 +323,11 @@
       commissionAmountBasis: commissionAmountBasis,
       eventsOrigin: String(cfg.events_origin || cfg.eventsOrigin || '').trim(),
       probeScriptUrl: String(cfg.probe_script_url || cfg.probeScriptUrl || cfg.probe || '').trim(),
-      sdkUrl: String(cfg.sdk_url || cfg.sdkUrl || '').trim(),
-      sdkSri: String(cfg.sdk_sri || cfg.sdkSri || '').trim(),
+      sdkUrl: resolvedSdkUrl,
+      universalSdkUrl: universalSdkUrl,
+      sdkSri: resolvedSdkSri,
+      sriSha384: sriSha384,
+      universalSriSha384: universalSriSha384,
       cmpWaitTimeoutMs: typeof cfg.cmpWaitTimeoutMs === 'number' && cfg.cmpWaitTimeoutMs >= 0 ? cfg.cmpWaitTimeoutMs : 1500,
       consent: cfg.consent,
       slot: cfg.slot,
@@ -614,7 +625,7 @@
       loadScriptWithFallback(primarySdkSrc, sdkBase + '/sdk/adsos.js', function () {
         adsReady = true;
         maybeStartZones();
-      }, undefined, norm.sdkUrl ? norm.sdkSri : '');
+      }, undefined, norm.sdkSri || '');
     }
   }
 

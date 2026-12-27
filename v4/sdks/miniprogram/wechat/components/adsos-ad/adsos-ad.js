@@ -91,6 +91,8 @@ Component({
   lifetimes: {
     ready() {
       this._foreground = true;
+      this._detached = false;
+      this._verifying = false;
       if (typeof wx !== 'undefined') {
         this._onAppShow = () => { this._foreground = true; };
         this._onAppHide = () => { this._foreground = false; this._continuousStartMs = 0; };
@@ -100,6 +102,8 @@ Component({
       this.loadAd();
     },
     detached() {
+      this._detached = true;
+      this._verifying = false;
       this.cleanupObservers();
       if (typeof wx !== 'undefined') {
         if (this._onAppShow && typeof wx.offAppShow === 'function') wx.offAppShow(this._onAppShow);
@@ -236,15 +240,26 @@ Component({
       }
     },
     unlockReward() {
-      if (!this.data.decision || this.data.rewardUnlocked || this.data.rewardState === 'verifying' || this.data.renderFailed) return;
+      if (!this.data.decision || !this.data.visible || this._detached || this._verifying || this.data.rewardUnlocked || this.data.rewardState === 'verifying' || this.data.renderFailed) return;
+      this._verifying = true;
       if (this._countdownTimer) {
         clearInterval(this._countdownTimer);
         this._countdownTimer = null;
       }
       const dec = this.data.decision;
+      const activeReqId = dec.requestId;
       const rp = resolveRewardDisplay(dec, this.data.locale);
       const cfg = this.buildCfg();
+      const isStillValid = () => Boolean(
+        !this._detached &&
+        this.data.visible &&
+        !this.data.renderFailed &&
+        !this.data.rewardUnlocked &&
+        this.data.decision &&
+        this.data.decision.requestId === activeReqId
+      );
       const finishGrant = () => {
+        if (!isStillValid()) return;
         this.setData({
           countdownRemaining: 0,
           canCloseModal: true,
@@ -262,6 +277,7 @@ Component({
         });
       };
       if (!cfg.endpoint) {
+        this._verifying = false;
         finishGrant();
         return;
       }
@@ -273,18 +289,22 @@ Component({
       });
       const eventType = dec.videoUrl ? 'vast_complete' : 'reward_complete';
       return Promise.resolve(trackVastComplete(cfg, dec, 10000, eventType)).then((res) => {
-        if (res && res.rewardClaimed === false) {
+        this._verifying = false;
+        if (!isStillValid()) return;
+        if (!res || res.rewardClaimed !== true) {
           this.setData({
             canCloseModal: true,
             rewardState: 'rejected',
             rewardUnlocked: false,
             rewardCapsuleText: isZh ? '奖励未发放' : 'Reward unavailable'
           });
-          this.triggerEvent('rewardrejected', { decision: dec, reason: res.rewardStatus || ('http_' + (res.status || 0)) });
+          this.triggerEvent('rewardrejected', { decision: dec, reason: (res && res.rewardStatus) || ('http_' + ((res && res.status) || 0)) });
           return;
         }
         finishGrant();
       }).catch(() => {
+        this._verifying = false;
+        if (!isStillValid()) return;
         this.setData({
           canCloseModal: true,
           rewardState: 'rejected',
@@ -297,6 +317,8 @@ Component({
     async loadAd() {
       if (!this.data.endpoint || !this.data.zoneId) return;
       this.cleanupObservers();
+      this._detached = false;
+      this._verifying = false;
       this._assetLoaded = false;
       this._renderedAtMs = 0;
       this._anchored = false;
@@ -502,6 +524,7 @@ Component({
         return;
       }
       this.cleanupObservers();
+      this._verifying = false;
       if (this.data.decision && !this.data.rendered && !this.data.renderFailed && !this.data.passbackHtml) {
         void releaseReservation(this.buildCfg(), this.data.decision, 'user_closed');
       }

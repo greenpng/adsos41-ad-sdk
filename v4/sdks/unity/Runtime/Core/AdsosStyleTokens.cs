@@ -910,7 +910,7 @@ namespace Adsos.Sdk.Core
 
         public bool BeginVerification()
         {
-            if (MediaFailed || HasEarnedReward) return false;
+            if (MediaFailed || HasEarnedReward || Phase == AdsosRewardLifecycleState.Verifying || Phase == AdsosRewardLifecycleState.Rejected) return false;
             Phase = AdsosRewardLifecycleState.Verifying;
             return true;
         }

@@ -60,7 +60,13 @@ class plugin_adsos4_publisher
         $antiAdblock = isset($vars['anti_adblock_proxy']) ? ((string) $vars['anti_adblock_proxy'] !== '0') : true;
         $configuredKey = (string) ($vars['proxy_secret'] ?? '');
         $signingKey = $configuredKey !== '' ? $configuredKey : (string) ($bundled['proxy_secret'] ?? '');
-        $displayOrigin = rtrim((string) (($vars['display_origin'] ?? '') ?: ($bundled['display_origin'] ?? ($bundled['sdk_origin'] ?? ''))), '/');
+        $displayOrigin = rtrim((string) (($vars['display_origin'] ?? '') ?: ($bundled['display_origin'] ?? ($bundled['sdk_origin'] ?? ($bundled['cdn_origin'] ?? '')))), '/');
+        $sdkOrigin = rtrim((string) (($vars['sdk_origin'] ?? '') ?: ($bundled['sdk_origin'] ?? ($bundled['cdn_origin'] ?? ''))), '/');
+        $cdnOrigin = rtrim((string) ($bundled['cdn_origin'] ?? ''), '/');
+        $sdkUrl = trim((string) (($vars['sdk_url'] ?? '') ?: ($bundled['sdk_url'] ?? '')));
+        $universalSdkUrl = trim((string) (($vars['universal_sdk_url'] ?? '') ?: ($bundled['universal_sdk_url'] ?? '')));
+        $sriSha384 = trim((string) (($vars['sri_sha384'] ?? '') ?: ($bundled['sri_sha384'] ?? '')));
+        $universalSriSha384 = trim((string) (($vars['universal_sri_sha384'] ?? '') ?: ($bundled['universal_sri_sha384'] ?? '')));
         $pubApiOrigin = rtrim((string) (($vars['publisher_api_origin'] ?? '') ?: ($bundled['publisher_api_origin'] ?? '')), '/');
         $brandId = (string) (($vars['brand_id'] ?? '') ?: ($bundled['brand_id'] ?? ''));
         $siteId = (string) (($vars['site_id'] ?? '') ?: ($bundled['site_id'] ?? ''));
@@ -71,6 +77,12 @@ class plugin_adsos4_publisher
             'site_id'              => $siteId,
             'default_zone_id'      => $defaultZone,
             'display_origin'       => $displayOrigin,
+            'sdk_origin'           => $sdkOrigin,
+            'cdn_origin'           => $cdnOrigin,
+            'sdk_url'              => $sdkUrl,
+            'universal_sdk_url'    => $universalSdkUrl,
+            'sri_sha384'           => $sriSha384,
+            'universal_sri_sha384' => $universalSriSha384,
             'publisher_api_origin' => $pubApiOrigin,
             'format'               => (string) ($vars['format'] ?? 'banner'),
             'locale'               => $locale !== '' ? $locale : 'auto',
@@ -89,13 +101,27 @@ class plugin_adsos4_publisher
         $endpoint = $cfg['anti_adblock_proxy']
             ? '/plugin.php?id=adsos4_publisher:proxy&path='
             : $cfg['display_origin'];
+        $scriptOrigin = $cfg['sdk_origin'] !== '' ? $cfg['sdk_origin'] : ($cfg['cdn_origin'] !== '' ? $cfg['cdn_origin'] : $cfg['display_origin']);
+        $resolvedUrl = $cfg['universal_sdk_url'] !== '' ? $cfg['universal_sdk_url'] : $cfg['sdk_url'];
+        $resolvedSri = $cfg['universal_sdk_url'] !== ''
+            ? ($cfg['universal_sri_sha384'] !== '' ? $cfg['universal_sri_sha384'] : $cfg['sri_sha384'])
+            : ($cfg['sri_sha384'] !== '' ? $cfg['sri_sha384'] : $cfg['universal_sri_sha384']);
+        $sdkPath = '/sdk/adsos4-universal.js';
+        if ($resolvedUrl !== '') {
+            $parsedPath = (string) parse_url($resolvedUrl, PHP_URL_PATH);
+            if ($parsedPath !== '' && str_starts_with($parsedPath, '/sdk/') && !str_contains($parsedPath, '..')) {
+                $sdkPath = $parsedPath;
+            }
+        }
         $src = $cfg['anti_adblock_proxy']
-            ? ($endpoint . '/sdk/adsos4-universal.js')
-            : ($cfg['display_origin'] . '/sdk/adsos4-universal.js');
+            ? ($endpoint . $sdkPath)
+            : ($resolvedUrl !== '' ? $resolvedUrl : ($scriptOrigin . '/sdk/adsos4-universal.js'));
         $brandAttr = $cfg['brand_id'] !== '' ? ' data-brand="' . htmlspecialchars($cfg['brand_id'], ENT_QUOTES, 'UTF-8') . '"' : '';
+        $sriAttr = $resolvedSri !== '' ? ' integrity="' . htmlspecialchars($resolvedSri, ENT_QUOTES, 'UTF-8') . '" crossorigin="anonymous"' : '';
         return sprintf(
-            '<script async src="%s" data-endpoint="%s" data-site="%s" data-zone="%s" data-cmp="%s" data-locale="%s" data-format="%s"%s></script>',
+            '<script async src="%s"%s data-endpoint="%s" data-site="%s" data-zone="%s" data-cmp="%s" data-locale="%s" data-format="%s"%s></script>',
             htmlspecialchars($src, ENT_QUOTES, 'UTF-8'),
+            $sriAttr,
             htmlspecialchars($endpoint, ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['site_id'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['default_zone_id'], ENT_QUOTES, 'UTF-8'),

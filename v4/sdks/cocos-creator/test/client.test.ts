@@ -765,6 +765,53 @@ test('Cocos Creator Wave 40 P1-E: rewarded state machine (watching->verifying->g
     assert.equal(rew3.getRewardState(), 'granted');
     assert.equal(rew3.isRewardGranted(), true);
     assert.equal(earned, 1);
+
+    // 4. Wave 41: Concurrent double-complete() coalesces to 1 HTTP verify call & 1 onRewardEarned
+    let concurrentVerifyCalls = 0;
+    let concurrentEarned = 0;
+    const slowClient = new AdsosClient({
+      endpoint: `http://127.0.0.1:${port}`,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/v1/events/batch')) {
+          const parsed = init?.body ? JSON.parse(String(init.body)) : {};
+          const evType = parsed.events?.[0]?.event_type || '';
+          if (evType === 'vast_complete' || evType === 'reward_complete') {
+            concurrentVerifyCalls++;
+            await new Promise((r) => setTimeout(r, 30));
+            return new Response(JSON.stringify({ ok: true, results: [{ ok: true, reward_claimed: true, reward_status: 'claimed' }] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+        }
+        return fetch(input, init);
+      }) as typeof fetch,
+    });
+    const rew4 = new AdsosRewardedAd(slowClient, {
+      onRewardEarned: () => { concurrentEarned++; },
+    });
+    await rew4.load('s1', 'z1');
+    await rew4.show();
+    rew4.onVideoEnded();
+    const [sA, sB] = await Promise.all([rew4.complete(), rew4.complete()]);
+    assert.equal(concurrentVerifyCalls, 1, 'concurrent complete() MUST send at most 1 HTTP verification call');
+    assert.equal(concurrentEarned, 1, 'concurrent complete() MUST fire onRewardEarned at most once');
+    assert.equal(sA, 200);
+    assert.equal(sB, 200);
+
+    // 5. Wave 41: Post-close guard suppresses reward grant if closed while verify is in flight
+    let postCloseEarned = 0;
+    const rew5 = new AdsosRewardedAd(slowClient, {
+      onRewardEarned: () => { postCloseEarned++; },
+    });
+    await rew5.load('s1', 'z1');
+    await rew5.show();
+    const pendingVerify = rew5.onVideoEnded();
+    rew5.close();
+    await pendingVerify;
+    assert.equal(postCloseEarned, 0, 'closing ad while verify is in flight MUST NOT grant reward');
+    assert.equal(rew5.isRewardGranted(), false);
   } finally {
     srv.close();
   }

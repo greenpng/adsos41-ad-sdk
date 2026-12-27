@@ -39,6 +39,7 @@ export class AdsosRewardedAd {
   private mediaFailed = false;
   private posterOnly = false;
   private closed = false;
+  private verifyInFlight: Promise<number> | null = null;
   private elapsedMs = 0;
   private durationMs = 15000;
   private overlayNode: any = null;
@@ -59,6 +60,7 @@ export class AdsosRewardedAd {
     this.started = false;
     this.completed = false;
     this.rewardGranted = false;
+    this.verifyInFlight = null;
     this.rewardState = 'idle';
     this.foreground = true;
     this.mediaFailed = false;
@@ -165,38 +167,62 @@ export class AdsosRewardedAd {
     if (this.rewardGranted) {
       return 200;
     }
+    if (this.verifyInFlight) {
+      return this.verifyInFlight;
+    }
+    const activeDec = this.decision;
+    const activeReqId = activeDec.requestId;
     this.rewardState = 'verifying';
     this.refreshDomOverlay();
-    const eventType = this.decision.videoUrl ? 'vast_complete' : 'reward_complete';
-    let serverRes: { status: number; ok: boolean; rewardClaimed: boolean; rewardStatus: string };
-    try {
-      serverRes = await this.client.trackVastCompleteWithResult(this.decision, 10000, eventType);
-    } catch (_) {
-      this.rewardState = 'rejected';
-      this.callbacks.onRewardRejected?.(this.decision, 'network_error');
-      this.refreshDomOverlay();
-      return 0;
-    }
-    if (!serverRes.rewardClaimed) {
-      this.rewardState = 'rejected';
-      this.callbacks.onRewardRejected?.(this.decision, serverRes.rewardStatus || `http_${serverRes.status}`);
-      this.refreshDomOverlay();
-      return serverRes.status;
-    }
-    if (this.callbacks.onVerifyReward) {
-      const verified = await this.callbacks.onVerifyReward(this.decision);
-      if (!verified) {
+    const runVerify = (async (): Promise<number> => {
+      const eventType = activeDec.videoUrl ? 'vast_complete' : 'reward_complete';
+      let serverRes: { status: number; ok: boolean; rewardClaimed: boolean; rewardStatus: string };
+      try {
+        serverRes = await this.client.trackVastCompleteWithResult(activeDec, 10000, eventType);
+      } catch (_) {
+        if (!this.closed && this.decision?.requestId === activeReqId) {
+          this.rewardState = 'rejected';
+          this.callbacks.onRewardRejected?.(activeDec, 'network_error');
+          this.refreshDomOverlay();
+        }
+        return 0;
+      }
+      if (this.closed || this.mediaFailed || this.posterOnly || this.decision?.requestId !== activeReqId) {
+        return 0;
+      }
+      if (!serverRes.rewardClaimed) {
         this.rewardState = 'rejected';
-        this.callbacks.onRewardRejected?.(this.decision, 'verifier_rejected');
+        this.callbacks.onRewardRejected?.(activeDec, serverRes.rewardStatus || `http_${serverRes.status}`);
         this.refreshDomOverlay();
         return serverRes.status;
       }
-    }
-    this.rewardGranted = true;
-    this.rewardState = 'granted';
-    await this.callbacks.onRewardEarned?.(this.decision);
-    this.refreshDomOverlay();
-    return serverRes.status;
+      if (this.callbacks.onVerifyReward) {
+        const verified = await this.callbacks.onVerifyReward(activeDec);
+        if (this.closed || this.mediaFailed || this.posterOnly || this.decision?.requestId !== activeReqId) {
+          return 0;
+        }
+        if (!verified) {
+          this.rewardState = 'rejected';
+          this.callbacks.onRewardRejected?.(activeDec, 'verifier_rejected');
+          this.refreshDomOverlay();
+          return serverRes.status;
+        }
+      }
+      if (this.closed || this.mediaFailed || this.posterOnly || this.rewardGranted || this.decision?.requestId !== activeReqId) {
+        return 0;
+      }
+      this.rewardGranted = true;
+      this.rewardState = 'granted';
+      await this.callbacks.onRewardEarned?.(activeDec);
+      this.refreshDomOverlay();
+      return serverRes.status;
+    })();
+    this.verifyInFlight = runVerify.finally(() => {
+      if (this.verifyInFlight === runVerify) {
+        this.verifyInFlight = null;
+      }
+    });
+    return this.verifyInFlight;
   }
 
   async handleClick(): Promise<string | null> {

@@ -27,13 +27,55 @@ public class Adsos4TemplateHeadProcessor implements TemplateHeadProcessor {
       String locale,
       String format,
       boolean antiAdblockProxy) {
+    return buildHeadHtml(displayOrigin, brandId, siteId, zoneId, cmpMode, locale, format, antiAdblockProxy, "", "", "", "", "");
+  }
+
+  public static String buildHeadHtml(
+      String displayOrigin,
+      String brandId,
+      String siteId,
+      String zoneId,
+      String cmpMode,
+      String locale,
+      String format,
+      boolean antiAdblockProxy,
+      String sdkOrigin,
+      String universalSdkUrl,
+      String sdkUrl,
+      String universalSriSha384,
+      String sriSha384) {
     String cleanOrigin = displayOrigin == null ? "" : displayOrigin.replaceAll("/+$", "");
     if (cleanOrigin.isEmpty() || zoneId == null || zoneId.isEmpty()) {
       return "";
     }
+    String cleanSdkOrigin = sdkOrigin == null || sdkOrigin.trim().isEmpty() ? cleanOrigin : sdkOrigin.trim().replaceAll("/+$", "");
+    String uniUrl = universalSdkUrl == null ? "" : universalSdkUrl.trim();
+    String directSdkUrl = sdkUrl == null ? "" : sdkUrl.trim();
+    String resolvedUrl = !uniUrl.isEmpty() ? uniUrl : directSdkUrl;
+    String uniSri = universalSriSha384 == null ? "" : universalSriSha384.trim();
+    String directSri = sriSha384 == null ? "" : sriSha384.trim();
+    String resolvedSri = !uniUrl.isEmpty()
+        ? (!uniSri.isEmpty() ? uniSri : directSri)
+        : (!directSri.isEmpty() ? directSri : uniSri);
+    String sdkPath = "/sdk/adsos4-universal.js";
+    if (!resolvedUrl.isEmpty()) {
+      try {
+        String p = java.net.URI.create(resolvedUrl).getPath();
+        if (p != null && p.startsWith("/sdk/") && !p.contains("..")) {
+          sdkPath = p;
+        }
+      } catch (Exception ignored) {
+      }
+    }
     String base = antiAdblockProxy ? "/apis/adsos4.run/v1alpha1/proxy" : cleanOrigin;
+    String scriptSrc = antiAdblockProxy
+        ? (base + sdkPath)
+        : (!resolvedUrl.isEmpty() ? resolvedUrl : (cleanSdkOrigin + "/sdk/adsos4-universal.js"));
     StringBuilder sb = new StringBuilder();
-    sb.append("<script async src=\"").append(escapeAttr(base)).append("/sdk/adsos4-universal.js\"");
+    sb.append("<script async src=\"").append(escapeAttr(scriptSrc)).append("\"");
+    if (!resolvedSri.isEmpty()) {
+      sb.append(" integrity=\"").append(escapeAttr(resolvedSri)).append("\" crossorigin=\"anonymous\"");
+    }
     sb.append(" data-endpoint=\"").append(escapeAttr(base)).append("\"");
     if (brandId != null && !brandId.isEmpty()) {
       sb.append(" data-brand=\"").append(escapeAttr(brandId)).append("\"");
@@ -62,14 +104,19 @@ public class Adsos4TemplateHeadProcessor implements TemplateHeadProcessor {
           String locale = Adsos4HaloProxy.resolveWithBundle(basic, "locale", "locale");
           String cmpMode = Adsos4HaloProxy.resolveWithBundle(basic, "cmpMode", "cmp_mode");
           String html = buildHeadHtml(
-              Adsos4HaloProxy.resolveWithBundle(basic, "displayOrigin", "display_origin", "sdk_origin"),
+              Adsos4HaloProxy.resolveWithBundle(basic, "displayOrigin", "display_origin", "sdk_origin", "cdn_origin"),
               Adsos4HaloProxy.resolveWithBundle(basic, "brandId", "brand_id"),
               Adsos4HaloProxy.resolveWithBundle(basic, "siteId", "site_id"),
               Adsos4HaloProxy.resolveWithBundle(basic, "defaultZoneId", "default_zone_id", "zone_id"),
               basic.path("cmpEnabled").asBoolean(true) ? (cmpMode.isEmpty() ? "auto" : cmpMode) : "off",
               locale.isEmpty() ? "auto" : locale,
               basic.path("format").asText("banner"),
-              basic.path("antiAdblockProxy").asBoolean(true));
+              basic.path("antiAdblockProxy").asBoolean(true),
+              Adsos4HaloProxy.resolveWithBundle(basic, "sdkOrigin", "sdk_origin", "cdn_origin"),
+              Adsos4HaloProxy.resolveWithBundle(basic, "universalSdkUrl", "universal_sdk_url"),
+              Adsos4HaloProxy.resolveWithBundle(basic, "sdkUrl", "sdk_url"),
+              Adsos4HaloProxy.resolveWithBundle(basic, "universalSriSha384", "universal_sri_sha384"),
+              Adsos4HaloProxy.resolveWithBundle(basic, "sriSha384", "sri_sha384", "sdk_sri"));
           if (!html.isEmpty()) {
             model.add(modelFactory.createText(html));
           }

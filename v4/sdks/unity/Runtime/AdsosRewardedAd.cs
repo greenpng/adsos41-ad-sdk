@@ -262,6 +262,7 @@ namespace Adsos.Sdk
 
             _isShowing = true;
             _rendered = true;
+            _rejectedDispatched = false;
             _shownAtRealtime = Time.realtimeSinceStartup;
             if (client != null)
             {
@@ -273,29 +274,38 @@ namespace Adsos.Sdk
             _tickRoutine = StartCoroutine(RewardTickCoroutine());
         }
 
+        private bool _rejectedDispatched;
+
         private IEnumerator RewardTickCoroutine()
         {
             var wait = new WaitForSeconds(1f);
             while (_isShowing && _rewardState != null && _rewardState.Phase == AdsosRewardLifecycleState.Watching)
             {
                 yield return wait;
+                if (!_isShowing || _rewardState == null) break;
                 if (_rewardState.RemainingSeconds <= 1 && _rewardState.IsForeground && !_rewardState.MediaFailed)
                 {
                     if (client != null && _decision != null)
                     {
-                        _rewardState.BeginVerification();
+                        if (!_rewardState.BeginVerification()) break;
+                        string activeReqId = _decision.requestId;
                         RefreshRewardUI();
                         bool verified = false;
                         string status = "";
                         yield return client.TrackRewardComplete(_decision, (ok, st) => { verified = ok; status = st; });
+                        if (!_isShowing || _rewardState == null || _rewardState.MediaFailed || _decision == null || _decision.requestId != activeReqId)
+                        {
+                            break;
+                        }
                         bool granted = _rewardState.CompleteVerification(verified);
                         RefreshRewardUI();
                         if (granted)
                         {
                             OnUserEarnedReward?.Invoke(_rewardState.RewardItem);
                         }
-                        else
+                        else if (!_rejectedDispatched)
                         {
+                            _rejectedDispatched = true;
                             OnRewardRejected?.Invoke(string.IsNullOrEmpty(status) ? "server_rejected" : status);
                         }
                         break;
@@ -319,9 +329,14 @@ namespace Adsos.Sdk
         public void OnMediaError(bool posterOnly = false)
         {
             if (_rewardState == null) return;
+            if (_rewardState.HasEarnedReward) return;
             _rewardState.MarkMediaError(posterOnly);
             RefreshRewardUI();
-            OnRewardRejected?.Invoke(posterOnly ? "poster_only" : "media_error");
+            if (!_rejectedDispatched)
+            {
+                _rejectedDispatched = true;
+                OnRewardRejected?.Invoke(posterOnly ? "poster_only" : "media_error");
+            }
         }
 
         public void ToggleMute()

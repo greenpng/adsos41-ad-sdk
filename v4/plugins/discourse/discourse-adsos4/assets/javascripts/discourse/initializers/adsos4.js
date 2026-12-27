@@ -8,6 +8,11 @@ export default {
       const settings = api.container.lookup("service:site-settings");
       if (!settings || !settings.adsos4_enabled) return;
       const origin = String(settings.adsos4_display_origin || "").replace(/\/+$/, "");
+      const sdkOrigin = String(settings.adsos4_sdk_origin || "").replace(/\/+$/, "");
+      const sdkUrl = String(settings.adsos4_sdk_url || "").trim();
+      const universalSdkUrl = String(settings.adsos4_universal_sdk_url || "").trim();
+      const sriSha384 = String(settings.adsos4_sri_sha384 || "").trim();
+      const universalSriSha384 = String(settings.adsos4_universal_sri_sha384 || "").trim();
       const zoneId = String(settings.adsos4_default_zone_id || settings.adsos4_zone_id || "");
       const siteId = String(settings.adsos4_site_id || "");
       const brandId = String(settings.adsos4_brand_id || "");
@@ -17,6 +22,17 @@ export default {
       const useProxy = Boolean(settings.adsos4_anti_adblock_proxy);
       if (!origin || !zoneId) return;
       const endpoint = useProxy ? "/adsos4-proxy" : origin;
+      const resolvedUrl = universalSdkUrl || sdkUrl;
+      const resolvedSri = universalSdkUrl ? (universalSriSha384 || sriSha384) : (sriSha384 || universalSriSha384);
+      let sdkPath = "/sdk/adsos4-universal.js";
+      if (resolvedUrl) {
+        try {
+          const parsed = new URL(resolvedUrl, (sdkOrigin || origin) + "/");
+          if (parsed.pathname && parsed.pathname.startsWith("/sdk/") && !parsed.pathname.includes("..")) {
+            sdkPath = parsed.pathname;
+          }
+        } catch (_) {}
+      }
 
       const placements = String(settings.adsos4_placements || "above-main-container|topic-above-posts")
         .split("|")
@@ -31,11 +47,17 @@ export default {
       });
 
       api.onPageChange(() => {
-        const scriptSrc = endpoint + "/sdk/adsos4-universal.js";
+        const scriptSrc = useProxy
+          ? endpoint + sdkPath
+          : (resolvedUrl || ((sdkOrigin || origin) + "/sdk/adsos4-universal.js"));
         if (!document.querySelector(`script[src="${scriptSrc}"]`)) {
           const sc = document.createElement("script");
           sc.async = true;
           sc.src = scriptSrc;
+          if (resolvedSri) {
+            sc.integrity = resolvedSri;
+            sc.crossOrigin = "anonymous";
+          }
           sc.setAttribute("data-endpoint", endpoint);
           if (brandId) sc.setAttribute("data-brand", brandId);
           sc.setAttribute("data-site", siteId);

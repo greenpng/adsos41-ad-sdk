@@ -4,6 +4,26 @@
     <default_value></default_value>
     <relation group_id="adsos4" display_order="10"/>
   </option>
+  <option option_id="adsos4_sdk_origin" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="12"/>
+  </option>
+  <option option_id="adsos4_sdk_url" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="14"/>
+  </option>
+  <option option_id="adsos4_universal_sdk_url" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="15"/>
+  </option>
+  <option option_id="adsos4_sri_sha384" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="16"/>
+  </option>
+  <option option_id="adsos4_universal_sri_sha384" edit_format="textbox" data_type="string">
+    <default_value></default_value>
+    <relation group_id="adsos4" display_order="17"/>
+  </option>
   <option option_id="adsos4_publisher_api_origin" edit_format="textbox" data_type="string">
     <default_value></default_value>
     <relation group_id="adsos4" display_order="20"/>

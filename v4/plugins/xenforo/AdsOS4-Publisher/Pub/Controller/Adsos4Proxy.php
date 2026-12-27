@@ -70,8 +70,14 @@ class Adsos4Proxy extends AbstractController
         }
         $displayOrigin = rtrim((string) ($opts->adsos4_display_origin ?? ''), '/');
         if ($displayOrigin === '') {
-            $displayOrigin = rtrim((string) ($bundled['display_origin'] ?? ($bundled['sdk_origin'] ?? '')), '/');
+            $displayOrigin = rtrim((string) ($bundled['display_origin'] ?? ($bundled['sdk_origin'] ?? ($bundled['cdn_origin'] ?? ''))), '/');
         }
+        $sdkOrigin = rtrim((string) (($opts->adsos4_sdk_origin ?? '') ?: ($bundled['sdk_origin'] ?? ($bundled['cdn_origin'] ?? ''))), '/');
+        $cdnOrigin = rtrim((string) ($bundled['cdn_origin'] ?? ''), '/');
+        $sdkUrl = trim((string) (($opts->adsos4_sdk_url ?? '') ?: ($bundled['sdk_url'] ?? '')));
+        $universalSdkUrl = trim((string) (($opts->adsos4_universal_sdk_url ?? '') ?: ($bundled['universal_sdk_url'] ?? '')));
+        $sriSha384 = trim((string) (($opts->adsos4_sri_sha384 ?? '') ?: ($bundled['sri_sha384'] ?? '')));
+        $universalSriSha384 = trim((string) (($opts->adsos4_universal_sri_sha384 ?? '') ?: ($bundled['universal_sri_sha384'] ?? '')));
         $pubApiOrigin = rtrim((string) ($opts->adsos4_publisher_api_origin ?? ''), '/');
         if ($pubApiOrigin === '') {
             $pubApiOrigin = rtrim((string) ($bundled['publisher_api_origin'] ?? ''), '/');
@@ -86,6 +92,12 @@ class Adsos4Proxy extends AbstractController
             'site_id'              => $siteId,
             'default_zone_id'      => $defaultZone,
             'display_origin'       => $displayOrigin,
+            'sdk_origin'           => $sdkOrigin,
+            'cdn_origin'           => $cdnOrigin,
+            'sdk_url'              => $sdkUrl,
+            'universal_sdk_url'    => $universalSdkUrl,
+            'sri_sha384'           => $sriSha384,
+            'universal_sri_sha384' => $universalSriSha384,
             'publisher_api_origin' => $pubApiOrigin,
             'locale'               => $locale,
             'cmp_enabled'          => (bool) ($opts->adsos4_cmp_enabled ?? true),
@@ -93,6 +105,35 @@ class Adsos4Proxy extends AbstractController
             'format'               => (string) ($opts->adsos4_format ?? 'banner'),
             'anti_adblock_proxy'   => (bool) ($opts->adsos4_anti_adblock_proxy ?? true),
         ];
+    }
+
+    public static function resolveScriptTagAttributes(array $cfg): array
+    {
+        $origin = rtrim((string) ($cfg['display_origin'] ?? ''), '/');
+        $scriptOrigin = trim((string) ($cfg['sdk_origin'] ?? '')) !== ''
+            ? rtrim((string) $cfg['sdk_origin'], '/')
+            : (trim((string) ($cfg['cdn_origin'] ?? '')) !== '' ? rtrim((string) $cfg['cdn_origin'], '/') : $origin);
+        $uniUrl = trim((string) ($cfg['universal_sdk_url'] ?? ''));
+        $sdkUrl = trim((string) ($cfg['sdk_url'] ?? ''));
+        $resolvedUrl = $uniUrl !== '' ? $uniUrl : $sdkUrl;
+        $resolvedSri = $uniUrl !== ''
+            ? (trim((string) ($cfg['universal_sri_sha384'] ?? '')) !== '' ? trim((string) $cfg['universal_sri_sha384']) : trim((string) ($cfg['sri_sha384'] ?? '')))
+            : (trim((string) ($cfg['sri_sha384'] ?? '')) !== '' ? trim((string) $cfg['sri_sha384']) : trim((string) ($cfg['universal_sri_sha384'] ?? '')));
+        $sdkPath = '/sdk/adsos4-universal.js';
+        if ($resolvedUrl !== '') {
+            $parsedPath = (string) parse_url($resolvedUrl, PHP_URL_PATH);
+            if ($parsedPath !== '' && str_starts_with($parsedPath, '/sdk/') && !str_contains($parsedPath, '..')) {
+                $sdkPath = $parsedPath;
+            }
+        }
+        $useProxy = !empty($cfg['anti_adblock_proxy']);
+        $src = $useProxy ? ('/adsos4/proxy?path=' . rawurlencode($sdkPath)) : ($resolvedUrl !== '' ? $resolvedUrl : ($scriptOrigin . '/sdk/adsos4-universal.js'));
+        $attrs = ['src' => $src];
+        if ($resolvedSri !== '') {
+            $attrs['integrity'] = $resolvedSri;
+            $attrs['crossorigin'] = 'anonymous';
+        }
+        return $attrs;
     }
 
     private static function resolveAllowedContentType(string $path): ?string

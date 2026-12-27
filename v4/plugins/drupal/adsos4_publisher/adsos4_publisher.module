@@ -52,6 +52,12 @@ function adsos4_publisher_get_settings(): array {
   $configuredKey = (string) ($cfg->get('proxy_secret') ?: '');
   $signingKey = $configuredKey !== '' ? $configuredKey : (string) ($bundled['proxy_secret'] ?? '');
   $displayOrigin = rtrim((string) ($cfg->get('display_origin') ?: ($bundled['display_origin'] ?? ($bundled['sdk_origin'] ?? ''))), '/');
+  $sdkOrigin = rtrim((string) ($cfg->get('sdk_origin') ?: ($bundled['sdk_origin'] ?? ($bundled['cdn_origin'] ?? ''))), '/');
+  $cdnOrigin = rtrim((string) ($cfg->get('cdn_origin') ?: ($bundled['cdn_origin'] ?? '')), '/');
+  $sdkUrl = trim((string) ($cfg->get('sdk_url') ?: ($bundled['sdk_url'] ?? '')));
+  $universalSdkUrl = trim((string) ($cfg->get('universal_sdk_url') ?: ($bundled['universal_sdk_url'] ?? '')));
+  $sriSha384 = trim((string) ($cfg->get('sri_sha384') ?: ($bundled['sri_sha384'] ?? '')));
+  $universalSriSha384 = trim((string) ($cfg->get('universal_sri_sha384') ?: ($bundled['universal_sri_sha384'] ?? '')));
   $pubApiOrigin = rtrim((string) ($cfg->get('publisher_api_origin') ?: ($bundled['publisher_api_origin'] ?? '')), '/');
   $brandId = (string) ($cfg->get('brand_id') ?: ($bundled['brand_id'] ?? ''));
   $siteId = (string) ($cfg->get('site_id') ?: ($bundled['site_id'] ?? ''));
@@ -62,6 +68,12 @@ function adsos4_publisher_get_settings(): array {
     'site_id' => $siteId,
     'default_zone_id' => $defaultZone,
     'display_origin' => $displayOrigin,
+    'sdk_origin' => $sdkOrigin,
+    'cdn_origin' => $cdnOrigin,
+    'sdk_url' => $sdkUrl,
+    'universal_sdk_url' => $universalSdkUrl,
+    'sri_sha384' => $sriSha384,
+    'universal_sri_sha384' => $universalSriSha384,
     'publisher_api_origin' => $pubApiOrigin,
     'locale' => $locale !== '' ? $locale : 'auto',
     'cmp_enabled' => $cmpEnabled,
@@ -78,9 +90,24 @@ function adsos4_publisher_page_attachments(array &$attachments): void {
     return;
   }
   $base = $cfg['anti_adblock_proxy'] ? '/adsos4/proxy' : $origin;
+  $scriptOrigin = $cfg['sdk_origin'] !== '' ? $cfg['sdk_origin'] : ($cfg['cdn_origin'] !== '' ? $cfg['cdn_origin'] : $origin);
+  $resolvedUrl = $cfg['universal_sdk_url'] !== '' ? $cfg['universal_sdk_url'] : $cfg['sdk_url'];
+  $resolvedSri = $cfg['universal_sdk_url'] !== ''
+    ? ($cfg['universal_sri_sha384'] !== '' ? $cfg['universal_sri_sha384'] : $cfg['sri_sha384'])
+    : ($cfg['sri_sha384'] !== '' ? $cfg['sri_sha384'] : $cfg['universal_sri_sha384']);
+  $sdkPath = '/sdk/adsos4-universal.js';
+  if ($resolvedUrl !== '') {
+    $parsedPath = (string) parse_url($resolvedUrl, PHP_URL_PATH);
+    if ($parsedPath !== '' && str_starts_with($parsedPath, '/sdk/') && !str_contains($parsedPath, '..')) {
+      $sdkPath = $parsedPath;
+    }
+  }
+  $src = $cfg['anti_adblock_proxy']
+    ? ($base . $sdkPath)
+    : ($resolvedUrl !== '' ? $resolvedUrl : ($scriptOrigin . '/sdk/adsos4-universal.js'));
   $attrs = [
     'async' => TRUE,
-    'src' => $base . '/sdk/adsos4-universal.js',
+    'src' => $src,
     'data-endpoint' => $base,
     'data-site' => $cfg['site_id'],
     'data-zone' => $zoneId,
@@ -89,6 +116,10 @@ function adsos4_publisher_page_attachments(array &$attachments): void {
   ];
   if ($cfg['brand_id'] !== '') {
     $attrs['data-brand'] = $cfg['brand_id'];
+  }
+  if ($resolvedSri !== '') {
+    $attrs['integrity'] = $resolvedSri;
+    $attrs['crossorigin'] = 'anonymous';
   }
   $attachments['#attached']['html_head'][] = [
     [

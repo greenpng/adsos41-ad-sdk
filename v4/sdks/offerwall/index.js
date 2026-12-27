@@ -663,31 +663,64 @@ function mountOfferwall(container, client, opts) {
     return offer;
   }
 
+  const inFlightOffers = new Map();
+
   async function completeOffer(offerId, extra) {
     const offer = findOffer(offerId);
     if (!offer || offer.status === 'claimed') return { offer, callbackResp: null };
-    const ext = extra || {};
-    let callbackResp = null;
-    if (client && typeof client.submitTaskCallback === 'function') {
-      callbackResp = await client.submitTaskCallback({
-        brandId: o.brandId,
-        publisherId: offer.publisherId || o.publisherId || '',
-        siteId: offer.siteId || o.siteId || '',
-        zoneId: offer.zoneId || o.zoneId || '',
-        campaignId: offer.campaignId || '',
-        taskId: offer.taskId,
-        userId: ext.userId || o.userId || o.userKey || '',
-        nonce: ext.nonce || offer.nonce || ('ow_' + Date.now().toString(36)),
-        payoutMicros: offer.payoutMicros,
-        currency: offer.currency,
-        signature: ext.signature || offer.signature || ''
-      });
+    const key = String(offer.id || offer.taskId || offerId);
+    if (inFlightOffers.has(key)) {
+      return inFlightOffers.get(key);
     }
-    offer.status = 'claimed';
-    state.balance = Number((state.balance + offer.rewardAmount).toFixed(2));
-    render();
-    if (typeof o.onOfferClaimed === 'function') o.onOfferClaimed(offer, callbackResp);
-    return { offer, callbackResp };
+    const ext = extra || {};
+    const uid = String(ext.userId || o.userId || o.userKey || '').trim();
+    if (!offer.nonce) {
+      offer.nonce = ext.nonce || ('ow_' + String(offer.taskId || key) + '_' + (uid || 'anon'));
+    }
+    const work = (async () => {
+      let callbackResp = null;
+      if (client && typeof client.submitTaskCallback === 'function') {
+        callbackResp = await client.submitTaskCallback({
+          brandId: o.brandId,
+          publisherId: offer.publisherId || o.publisherId || '',
+          siteId: offer.siteId || o.siteId || '',
+          zoneId: offer.zoneId || o.zoneId || '',
+          campaignId: offer.campaignId || '',
+          taskId: offer.taskId,
+          userId: uid,
+          nonce: ext.nonce || offer.nonce,
+          payoutMicros: offer.payoutMicros,
+          currency: offer.currency,
+          signature: ext.signature || offer.signature || ''
+        });
+        const st = callbackResp && typeof callbackResp.status === 'number' ? callbackResp.status : 0;
+        const body = callbackResp && callbackResp.body && typeof callbackResp.body === 'object' ? callbackResp.body : null;
+        const okResp = Boolean(
+          callbackResp &&
+          (callbackResp.ok === true || (st >= 200 && st < 300)) &&
+          !(body && (body.ok === false || body.error || body.granted === false))
+        );
+        if (!okResp) {
+          render();
+          return { offer, callbackResp, ok: false };
+        }
+      }
+      if (state.destroyed || offer.status === 'claimed') {
+        return { offer, callbackResp, ok: offer.status === 'claimed' };
+      }
+      offer.status = 'claimed';
+      state.balance = Number((state.balance + offer.rewardAmount).toFixed(2));
+      render();
+      if (typeof o.onOfferClaimed === 'function') o.onOfferClaimed(offer, callbackResp);
+      return { offer, callbackResp, ok: true };
+    })();
+    const tracked = work.finally(() => {
+      if (inFlightOffers.get(key) === tracked) {
+        inFlightOffers.delete(key);
+      }
+    });
+    inFlightOffers.set(key, tracked);
+    return tracked;
   }
 
   async function reportOffer(offerId, reasonCode, action) {
@@ -804,22 +837,30 @@ function buildOfferwallAdRequest(opts) {
 }
 
 class AdsosOfferwallClient {
-  constructor(endpoint, brandId = '') {
-    this.endpoint = String(endpoint || '').replace(/\/+$/, '');
-    this.brandId = String(brandId || '').trim();
+  constructor(endpointOrOpts, brandId = '') {
+    if (endpointOrOpts && typeof endpointOrOpts === 'object') {
+      this.endpoint = String(endpointOrOpts.endpoint || '').replace(/\/+$/, '');
+      this.brandId = String(endpointOrOpts.brandId || endpointOrOpts.brand_id || brandId || '').trim();
+      this.fetchImpl = typeof endpointOrOpts.fetchImpl === 'function' ? endpointOrOpts.fetchImpl : null;
+    } else {
+      this.endpoint = String(endpointOrOpts || '').replace(/\/+$/, '');
+      this.brandId = String(brandId || '').trim();
+      this.fetchImpl = null;
+    }
   }
 
   async _post(path, payload, brandOverride) {
     const brand = String(brandOverride !== undefined ? brandOverride : this.brandId).trim();
     const headers = { 'Content-Type': 'application/json' };
     if (brand) headers['X-AdsOS-Brand-ID'] = brand;
-    const res = await fetch(this.endpoint + path, {
+    const fn = this.fetchImpl || fetch;
+    const res = await fn(this.endpoint + path, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload)
     });
-    const body = res.status === 204 ? null : await res.json().catch(() => null);
-    return { status: res.status, body };
+    const body = res.status === 204 ? null : (typeof res.json === 'function' ? await res.json().catch(() => null) : (typeof res.text === 'function' ? JSON.parse((await res.text()) || 'null') : null));
+    return { status: res.status, ok: res.ok, body };
   }
 
   requestOffer(opts) {

@@ -35,6 +35,12 @@ function adsos4_hydrate_from_bundled_config( array $merged ): array {
 	}
 	$string_map = array(
 		'display_origin'          => array( 'display_origin', 'sdk_origin' ),
+		'sdk_origin'              => array( 'sdk_origin', 'cdn_origin' ),
+		'cdn_origin'              => array( 'cdn_origin', 'sdk_origin' ),
+		'sdk_url'                 => array( 'sdk_url' ),
+		'universal_sdk_url'       => array( 'universal_sdk_url' ),
+		'sri_sha384'              => array( 'sri_sha384', 'sdk_sri' ),
+		'universal_sri_sha384'    => array( 'universal_sri_sha384' ),
 		'publisher_api_origin'    => array( 'publisher_api_origin' ),
 		'site_id'                 => array( 'site_id' ),
 		'default_zone_id'         => array( 'default_zone_id', 'zone_id' ),
@@ -72,6 +78,12 @@ function adsos4_normalize_commission_basis( string $basis ): string {
 function adsos4_get_settings(): array {
 	$defaults = array(
 		'display_origin'          => '',
+		'sdk_origin'              => '',
+		'cdn_origin'              => '',
+		'sdk_url'                 => '',
+		'universal_sdk_url'       => '',
+		'sri_sha384'              => '',
+		'universal_sri_sha384'    => '',
 		'publisher_api_origin'    => '',
 		'site_id'                 => '',
 		'default_zone_id'         => '',
@@ -101,18 +113,61 @@ function adsos4_get_settings(): array {
 	return $merged;
 }
 
+function adsos4_resolve_sdk_asset( array $settings ): array {
+	$display_origin = untrailingslashit( trim( (string) ( $settings['display_origin'] ?? '' ) ) );
+	$script_origin  = untrailingslashit( trim( (string) ( ( $settings['sdk_origin'] ?? '' ) ?: ( $settings['cdn_origin'] ?? '' ) ?: $display_origin ) ) );
+	$sdk_url        = trim( (string) ( $settings['sdk_url'] ?? '' ) );
+	$uni_url        = trim( (string) ( $settings['universal_sdk_url'] ?? '' ) );
+	$primary_url    = '' !== $sdk_url ? $sdk_url : $uni_url;
+	$sri            = '' !== $sdk_url
+		? trim( (string) ( $settings['sri_sha384'] ?? '' ) )
+		: trim( (string) ( ( $settings['universal_sri_sha384'] ?? '' ) ?: ( $settings['sri_sha384'] ?? '' ) ) );
+	$sdk_path       = '/sdk/adsos.js';
+	if ( '' !== $primary_url ) {
+		$parsed_path = (string) parse_url( $primary_url, PHP_URL_PATH );
+		if ( '' !== $parsed_path && 0 === strpos( $parsed_path, '/sdk/' ) && false === strpos( $parsed_path, '..' ) ) {
+			$sdk_path = $parsed_path;
+		}
+	}
+	if ( ! empty( $settings['anti_adblock_proxy'] ) ) {
+		$src = rest_url( 'adsos4/v1/proxy' . $sdk_path );
+	} else {
+		$src = '' !== $primary_url ? $primary_url : ( $script_origin . '/sdk/adsos.js' );
+	}
+	return array(
+		'src'           => $src,
+		'sri'           => $sri,
+		'script_origin' => $script_origin,
+		'sdk_url'       => $primary_url,
+	);
+}
+
+function adsos4_add_script_sri_attrs( string $tag, string $handle, string $src ): string {
+	if ( 'adsos4-websdk' !== $handle ) {
+		return $tag;
+	}
+	$asset = adsos4_resolve_sdk_asset( adsos4_get_settings() );
+	$sri   = trim( (string) ( $asset['sri'] ?? '' ) );
+	if ( '' === $sri || false !== strpos( $tag, 'integrity=' ) ) {
+		return $tag;
+	}
+	$inject = sprintf( ' integrity="%s" crossorigin="anonymous"', esc_attr( $sri ) );
+	return preg_replace( '/<script\b/', '<script' . $inject, $tag, 1 ) ?: $tag;
+}
+add_filter( 'script_loader_tag', 'adsos4_add_script_sri_attrs', 10, 3 );
+
 function adsos4_register_assets_and_block(): void {
 	$settings = adsos4_get_settings();
 	$origin   = untrailingslashit( trim( (string) $settings['display_origin'] ) );
 	if ( '' !== $origin ) {
-		$sdk_src = ! empty( $settings['anti_adblock_proxy'] )
-			? rest_url( 'adsos4/v1/proxy/sdk/adsos.js' )
-			: $origin . '/sdk/adsos.js';
+		$asset   = adsos4_resolve_sdk_asset( $settings );
+		$sdk_src = (string) $asset['src'];
 		wp_register_script( 'adsos4-websdk', esc_url_raw( $sdk_src ), array(), ADSOS4_PUBLISHER_VERSION, true );
 		if ( ! empty( $settings['cmp_enabled'] ) && 'off' !== (string) $settings['cmp_mode'] ) {
-			$cmp_src = ! empty( $settings['anti_adblock_proxy'] )
+			$cmp_origin = (string) ( $asset['script_origin'] ?: $origin );
+			$cmp_src    = ! empty( $settings['anti_adblock_proxy'] )
 				? rest_url( 'adsos4/v1/proxy/sdk/adsos-cmp.js' )
-				: $origin . '/sdk/adsos-cmp.js';
+				: $cmp_origin . '/sdk/adsos-cmp.js';
 			wp_register_script( 'adsos4-cmp', esc_url_raw( $cmp_src ), array(), ADSOS4_PUBLISHER_VERSION, true );
 		}
 	}

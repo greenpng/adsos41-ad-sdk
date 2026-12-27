@@ -86,8 +86,20 @@ final class Adsos4 extends CMSPlugin
         if (($locale === '' || $locale === 'auto') && !empty($bundled['locale'])) {
             $locale = (string) $bundled['locale'];
         }
+        $sdkOrigin = rtrim((string) ($this->params->get('sdk_origin', '') ?: ($bundled['sdk_origin'] ?? ($bundled['cdn_origin'] ?? ''))), '/');
+        $cdnOrigin = rtrim((string) ($this->params->get('cdn_origin', '') ?: ($bundled['cdn_origin'] ?? '')), '/');
+        $sdkUrl = trim((string) ($this->params->get('sdk_url', '') ?: ($bundled['sdk_url'] ?? '')));
+        $universalSdkUrl = trim((string) ($this->params->get('universal_sdk_url', '') ?: ($bundled['universal_sdk_url'] ?? '')));
+        $sriSha384 = trim((string) ($this->params->get('sri_sha384', '') ?: ($bundled['sri_sha384'] ?? '')));
+        $universalSriSha384 = trim((string) ($this->params->get('universal_sri_sha384', '') ?: ($bundled['universal_sri_sha384'] ?? '')));
         return [
             'display_origin'       => $displayOrigin,
+            'sdk_origin'           => $sdkOrigin,
+            'cdn_origin'           => $cdnOrigin,
+            'sdk_url'              => $sdkUrl,
+            'universal_sdk_url'    => $universalSdkUrl,
+            'sri_sha384'           => $sriSha384,
+            'universal_sri_sha384' => $universalSriSha384,
             'publisher_api_origin' => $pubApiOrigin,
             'brand_id'             => $brandId,
             'proxy_secret'         => $signingKey,
@@ -112,7 +124,21 @@ final class Adsos4 extends CMSPlugin
         $doc      = $this->getApplication()->getDocument();
         $proxyEp  = '/index.php?option=com_ajax&plugin=adsos4&group=system&format=raw&path=';
         $endpoint = $cfg['anti_adblock_proxy'] ? $proxyEp : $cfg['display_origin'];
-        $base     = $cfg['anti_adblock_proxy'] ? ($proxyEp . '/sdk/adsos4-universal.js') : ($cfg['display_origin'] . '/sdk/adsos4-universal.js');
+        $scriptOrigin = $cfg['sdk_origin'] !== '' ? $cfg['sdk_origin'] : ($cfg['cdn_origin'] !== '' ? $cfg['cdn_origin'] : $cfg['display_origin']);
+        $resolvedUrl  = $cfg['universal_sdk_url'] !== '' ? $cfg['universal_sdk_url'] : $cfg['sdk_url'];
+        $resolvedSri  = $cfg['universal_sdk_url'] !== ''
+            ? ($cfg['universal_sri_sha384'] !== '' ? $cfg['universal_sri_sha384'] : $cfg['sri_sha384'])
+            : ($cfg['sri_sha384'] !== '' ? $cfg['sri_sha384'] : $cfg['universal_sri_sha384']);
+        $sdkPath = '/sdk/adsos4-universal.js';
+        if ($resolvedUrl !== '') {
+            $parsedPath = (string) parse_url($resolvedUrl, PHP_URL_PATH);
+            if ($parsedPath !== '' && str_starts_with($parsedPath, '/sdk/') && !str_contains($parsedPath, '..')) {
+                $sdkPath = $parsedPath;
+            }
+        }
+        $base     = $cfg['anti_adblock_proxy']
+            ? ($proxyEp . $sdkPath)
+            : ($resolvedUrl !== '' ? $resolvedUrl : ($scriptOrigin . '/sdk/adsos4-universal.js'));
         $attrs    = [
             'data-endpoint' => $endpoint,
             'data-site'     => $cfg['site_id'],
@@ -123,6 +149,10 @@ final class Adsos4 extends CMSPlugin
         ];
         if ($cfg['brand_id'] !== '') {
             $attrs['data-brand'] = $cfg['brand_id'];
+        }
+        if ($resolvedSri !== '') {
+            $attrs['integrity']   = $resolvedSri;
+            $attrs['crossorigin'] = 'anonymous';
         }
         $doc->addScript($base, ['defer' => false, 'async' => true], $attrs);
     }
