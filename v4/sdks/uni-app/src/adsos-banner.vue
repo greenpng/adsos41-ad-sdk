@@ -289,6 +289,7 @@ export default {
       countdownTimer: null,
       countdownRemaining: 0,
       canCloseModal: true,
+      rewardState: 'watching',
       rewardUnlocked: false,
       showEndCard: false,
       intersectionObserver: null,
@@ -395,6 +396,9 @@ export default {
       return (this.decision && this.decision.cta) || (isZh ? '立即了解' : 'Learn More');
     },
     rewardCapsuleText() {
+      const isZh = String(this.locale || 'en').indexOf('zh') === 0;
+      if (this.rewardState === 'verifying') return isZh ? '奖励验证中…' : 'Verifying reward…';
+      if (this.rewardState === 'rejected') return isZh ? '奖励未发放' : 'Reward unavailable';
       const rp = adsos.resolveRewardDisplay(this.decision, this.locale);
       return this.rewardUnlocked ? rp.formatUnlocked() : rp.formatWatching(this.countdownRemaining);
     },
@@ -499,6 +503,7 @@ export default {
         : Math.max(0, Number(zcCloseDelay != null ? zcCloseDelay : (this.countdownSec || (this.decision && this.decision.countdownSec) || 5)));
       this.countdownRemaining = sec;
       this.canCloseModal = sec <= 0;
+      this.rewardState = 'watching';
       this.rewardUnlocked = false;
       this.showEndCard = false;
       if (sec > 0) {
@@ -508,7 +513,8 @@ export default {
       }
     },
     tickCountdown() {
-      if (!this.decision || this.closed) return;
+      if (!this.decision || this.closed || !this.foreground || this.renderFailed) return;
+      if (this.presentationMode === 'rewarded' && (this.decision.videoUrl || this.decision.imageUrl) && !this.assetLoaded) return;
       const next = Math.max(0, this.countdownRemaining - 1);
       this.countdownRemaining = next;
       if (next <= 0) {
@@ -517,29 +523,46 @@ export default {
           this.countdownTimer = null;
         }
         if (this.presentationMode === 'rewarded') {
-          this.unlockReward();
+          void this.unlockReward();
         } else {
           this.canCloseModal = true;
         }
       }
     },
     onVideoEnded() {
-      if (this.presentationMode === 'rewarded') {
-        this.unlockReward();
+      if (this.presentationMode === 'rewarded' && !this.renderFailed) {
+        void this.unlockReward();
       }
     },
-    unlockReward() {
-      if (!this.decision || this.rewardUnlocked) return;
+    async unlockReward() {
+      if (!this.decision || this.rewardUnlocked || this.rewardState === 'verifying' || this.renderFailed) return;
       if (this.countdownTimer) {
         clearInterval(this.countdownTimer);
         this.countdownTimer = null;
       }
       this.countdownRemaining = 0;
+      this.rewardState = 'verifying';
+      const cfg = this.buildConfig();
+      const eventType = this.decision.videoUrl ? 'vast_complete' : 'reward_complete';
+      try {
+        const res = await adsos.trackVastComplete(cfg, this.decision, 10000, eventType);
+        if (res && res.rewardClaimed === false) {
+          this.rewardState = 'rejected';
+          this.canCloseModal = true;
+          this.$emit('reward-rejected', this.decision, res.rewardStatus || ('http_' + (res.status || 0)));
+          return;
+        }
+      } catch (err) {
+        this.rewardState = 'rejected';
+        this.canCloseModal = true;
+        this.$emit('reward-rejected', this.decision, 'network_error');
+        return;
+      }
       this.canCloseModal = true;
+      this.rewardState = 'granted';
       this.rewardUnlocked = true;
       this.showEndCard = true;
       const rp = adsos.resolveRewardDisplay(this.decision, this.locale);
-      void adsos.trackVastComplete(this.buildConfig(), this.decision, 10000);
       this.$emit('reward-earned', this.decision, {
         rewardAmount: rp.rewardAmount,
         rewardItem: rp.rewardItem,
@@ -677,6 +700,15 @@ export default {
     onImageError() {
       if (!this.decision || this.renderFailed || this.rendered || this.passbackHtml) return;
       this.renderFailed = true;
+      if (this.presentationMode === 'rewarded') {
+        this.rewardState = 'rejected';
+        this.canCloseModal = true;
+        if (this.countdownTimer) {
+          clearInterval(this.countdownTimer);
+          this.countdownTimer = null;
+        }
+        this.$emit('reward-rejected', this.decision, 'asset_load_error');
+      }
       void adsos.releaseOnNoRender(this.buildConfig(), this.decision, 'asset_load_error');
       this.$emit('error', new Error('asset_load_error'));
     },

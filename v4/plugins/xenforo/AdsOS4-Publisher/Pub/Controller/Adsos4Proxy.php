@@ -95,6 +95,24 @@ class Adsos4Proxy extends AbstractController
         ];
     }
 
+    private static function resolveAllowedContentType(string $path): ?string
+    {
+        if (isset(self::ALLOWED_PATHS[$path])) {
+            return self::ALLOWED_PATHS[$path];
+        }
+        if (str_contains($path, '//')) {
+            return null;
+        }
+        if (preg_match('#^/sdk/v[0-9A-Za-z._-]{1,32}/[A-Za-z0-9._-]+\.(js|mjs|json|css|map)$#', $path, $m) ||
+            preg_match('#^/sdk/custom/[0-9a-f]{64}/[A-Za-z0-9._/-]+\.(js|mjs|json|css|map)$#', $path, $m)) {
+            $ext = strtolower($m[1]);
+            if ($ext === 'css') return 'text/css; charset=utf-8';
+            if ($ext === 'json' || $ext === 'map') return 'application/json';
+            return 'application/javascript; charset=utf-8';
+        }
+        return null;
+    }
+
     public function actionProxy()
     {
         $cfg = self::getSettings();
@@ -128,7 +146,8 @@ class Adsos4Proxy extends AbstractController
             return $this->error('forbidden_proxy_path', 403);
         }
         $path = '/' . ltrim($pathOnly, '/');
-        if (empty($cfg['anti_adblock_proxy']) || $cfg['display_origin'] === '' || !isset(self::ALLOWED_PATHS[$path])) {
+        $defaultCt = self::resolveAllowedContentType($path);
+        if (empty($cfg['anti_adblock_proxy']) || $cfg['display_origin'] === '' || $defaultCt === null) {
             return $this->error('forbidden_proxy_path', 403);
         }
         if ($method === 'OPTIONS') {
@@ -174,7 +193,7 @@ class Adsos4Proxy extends AbstractController
         return $this->view('', '', [
             'body' => (string) $resp->getBody(),
             'status' => $resp->getStatusCode(),
-            'content_type' => $resp->getHeaderLine('Content-Type') ?: self::ALLOWED_PATHS[$path],
+            'content_type' => $resp->getHeaderLine('Content-Type') ?: $defaultCt,
         ]);
     }
 

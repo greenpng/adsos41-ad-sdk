@@ -837,8 +837,21 @@ export class AdsosClient {
     return resp.status;
   }
 
-  async trackVastComplete(decision: Decision, completionPctBps = 10000): Promise<number> {
-    if (decision.passback) return 204;
+  async trackVastCompleteWithResult(
+    decision: Decision,
+    completionPctBps = 10000,
+    eventType: 'vast_complete' | 'reward_complete' = 'vast_complete',
+  ): Promise<{
+    status: number;
+    ok: boolean;
+    rewardClaimed: boolean;
+    rewardStatus: string;
+    rewardId: string;
+    body: Record<string, unknown> | null;
+  }> {
+    if (decision.passback) {
+      return { status: 204, ok: false, rewardClaimed: false, rewardStatus: 'passback', rewardId: '', body: null };
+    }
     const proof = parseTrackerProof(
       decision.trackers.progress || decision.trackers.complete || decision.trackers.viewability || decision.trackers.impression,
     );
@@ -848,7 +861,7 @@ export class AdsosClient {
       body: JSON.stringify({
         events: [{
           request_id: proof.rid,
-          event_type: 'vast_complete',
+          event_type: eventType,
           exp: proof.exp,
           sig: proof.sig,
           publisher_type: 'in_game',
@@ -858,7 +871,29 @@ export class AdsosClient {
         }],
       }),
     });
-    return resp.status;
+    const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+    const results = body && Array.isArray(body.results) ? body.results : [];
+    const first = (results[0] && typeof results[0] === 'object' ? results[0] : body) as Record<string, unknown> | null;
+    const rewardStatus = String(first?.reward_status || body?.reward_status || '').trim().toLowerCase();
+    const rewardId = String(first?.reward_id || body?.reward_id || '').trim();
+    const explicitClaim = first && typeof first.reward_claimed === 'boolean'
+      ? first.reward_claimed
+      : (body && typeof body.reward_claimed === 'boolean' ? body.reward_claimed : undefined);
+    const httpOk = resp.status >= 200 && resp.status < 300;
+    const rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || (first && first.ok === false) || (body && body.ok === false);
+    const strictVerify = String(decision.rewardPolicy?.verifyMode || decision.reward_policy?.verify_mode || '').toLowerCase() === 'server_strict';
+    const rewardClaimed = !rejected && (
+      explicitClaim === true ||
+      rewardStatus === 'claimed' ||
+      rewardStatus === 'replay' ||
+      (!strictVerify && explicitClaim === undefined && httpOk)
+    );
+    return { status: resp.status, ok: httpOk && !rejected, rewardClaimed, rewardStatus, rewardId, body };
+  }
+
+  async trackVastComplete(decision: Decision, completionPctBps = 10000): Promise<number> {
+    const res = await this.trackVastCompleteWithResult(decision, completionPctBps);
+    return res.status;
   }
 
   async trackClick(

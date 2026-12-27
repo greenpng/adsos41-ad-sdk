@@ -13,12 +13,15 @@ import {
   resolveZoneControls,
 } from './AdsosClient.ts';
 
+export type RewardedState = 'idle' | 'watching' | 'verifying' | 'granted' | 'rejected';
+
 export interface RewardedAdCallbacks {
   parentNode?: any;
   domContainer?: any;
   locale?: string;
   durationSec?: number;
   onRewardEarned?: (decision: Decision) => void | Promise<void>;
+  onRewardRejected?: (decision: Decision, reason: string) => void;
   onVerifyReward?: (decision: Decision) => Promise<boolean>;
   onClosed?: (completed: boolean) => void;
   onReportFeedback?: (decision: Decision, reasonCode: string, action: string) => void;
@@ -31,12 +34,17 @@ export class AdsosRewardedAd {
   private started = false;
   private completed = false;
   private rewardGranted = false;
+  private rewardState: RewardedState = 'idle';
+  private foreground = true;
+  private mediaFailed = false;
+  private posterOnly = false;
   private closed = false;
   private elapsedMs = 0;
   private durationMs = 15000;
   private overlayNode: any = null;
   private domOverlay: any = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private visibilityListener: (() => void) | null = null;
 
   constructor(client: AdsosClient, callbacks: RewardedAdCallbacks = {}) {
     this.client = client;
@@ -51,6 +59,10 @@ export class AdsosRewardedAd {
     this.started = false;
     this.completed = false;
     this.rewardGranted = false;
+    this.rewardState = 'idle';
+    this.foreground = true;
+    this.mediaFailed = false;
+    this.posterOnly = false;
     this.closed = false;
     this.elapsedMs = 0;
     this.stopTimer();
@@ -83,6 +95,25 @@ export class AdsosRewardedAd {
     return this.rewardGranted;
   }
 
+  getRewardState(): RewardedState {
+    return this.rewardState;
+  }
+
+  setForeground(active: boolean): void {
+    this.foreground = Boolean(active);
+  }
+
+  onMediaError(posterOnly = false): void {
+    this.mediaFailed = true;
+    this.posterOnly = Boolean(posterOnly);
+    this.rewardState = 'rejected';
+    this.stopTimer();
+    if (this.decision && !this.rewardGranted) {
+      this.callbacks.onRewardRejected?.(this.decision, posterOnly ? 'poster_only' : 'media_error');
+    }
+    this.refreshDomOverlay();
+  }
+
   getRemainingSec(): number {
     return Math.max(0, Math.ceil((this.durationMs - this.elapsedMs) / 1000));
   }
@@ -90,13 +121,23 @@ export class AdsosRewardedAd {
   async show(): Promise<boolean> {
     if (!this.decision || this.closed) return false;
     this.started = true;
+    this.rewardState = 'watching';
+    const doc = (globalThis as any).document;
+    if (doc && typeof doc.addEventListener === 'function' && !this.visibilityListener) {
+      this.visibilityListener = () => {
+        this.setForeground(doc.visibilityState !== 'hidden');
+      };
+      doc.addEventListener('visibilitychange', this.visibilityListener);
+    }
     await this.client.trackImpression(this.decision, true);
     this.mountRewardedOverlay(this.decision);
     return true;
   }
 
   async tickCountdown(deltaMs: number): Promise<boolean> {
-    if (!this.decision || !this.started || this.closed || this.completed) return this.completed;
+    if (!this.decision || !this.started || this.closed || this.completed || !this.foreground || this.mediaFailed || this.posterOnly) {
+      return this.completed;
+    }
     this.elapsedMs = Math.min(this.durationMs, this.elapsedMs + Math.max(0, deltaMs));
     if (this.elapsedMs >= this.durationMs) {
       this.completed = true;
@@ -108,7 +149,7 @@ export class AdsosRewardedAd {
   }
 
   async onVideoEnded(): Promise<number> {
-    if (!this.decision || !this.started || this.closed) return 0;
+    if (!this.decision || !this.started || this.closed || this.mediaFailed || this.posterOnly) return 0;
     this.elapsedMs = this.durationMs;
     this.completed = true;
     this.stopTimer();
@@ -118,20 +159,44 @@ export class AdsosRewardedAd {
   }
 
   async complete(): Promise<number> {
-    if (!this.decision || !this.completed || this.closed) {
+    if (!this.decision || !this.completed || this.closed || this.mediaFailed || this.posterOnly) {
       return 0;
     }
-    const status = await this.client.trackVastComplete(this.decision, 10000);
-    if (!this.rewardGranted) {
-      if (this.callbacks.onVerifyReward) {
-        const verified = await this.callbacks.onVerifyReward(this.decision);
-        if (!verified) return status;
-      }
-      this.rewardGranted = true;
-      await this.callbacks.onRewardEarned?.(this.decision);
+    if (this.rewardGranted) {
+      return 200;
     }
+    this.rewardState = 'verifying';
     this.refreshDomOverlay();
-    return status;
+    const eventType = this.decision.videoUrl ? 'vast_complete' : 'reward_complete';
+    let serverRes: { status: number; ok: boolean; rewardClaimed: boolean; rewardStatus: string };
+    try {
+      serverRes = await this.client.trackVastCompleteWithResult(this.decision, 10000, eventType);
+    } catch (_) {
+      this.rewardState = 'rejected';
+      this.callbacks.onRewardRejected?.(this.decision, 'network_error');
+      this.refreshDomOverlay();
+      return 0;
+    }
+    if (!serverRes.rewardClaimed) {
+      this.rewardState = 'rejected';
+      this.callbacks.onRewardRejected?.(this.decision, serverRes.rewardStatus || `http_${serverRes.status}`);
+      this.refreshDomOverlay();
+      return serverRes.status;
+    }
+    if (this.callbacks.onVerifyReward) {
+      const verified = await this.callbacks.onVerifyReward(this.decision);
+      if (!verified) {
+        this.rewardState = 'rejected';
+        this.callbacks.onRewardRejected?.(this.decision, 'verifier_rejected');
+        this.refreshDomOverlay();
+        return serverRes.status;
+      }
+    }
+    this.rewardGranted = true;
+    this.rewardState = 'granted';
+    await this.callbacks.onRewardEarned?.(this.decision);
+    this.refreshDomOverlay();
+    return serverRes.status;
   }
 
   async handleClick(): Promise<string | null> {
@@ -202,9 +267,13 @@ export class AdsosRewardedAd {
       : '';
     const remSec = this.getRemainingSec();
     const totalSec = Math.max(1, Math.round(this.durationMs / 1000));
-    const unlocked = this.completed || this.rewardGranted;
+    const unlocked = this.rewardGranted || this.rewardState === 'granted';
     const rp = resolveRewardDisplay(d, loc);
-    const capsuleText = unlocked ? rp.formatUnlocked() : rp.formatWatching(remSec);
+    const capsuleText = this.rewardState === 'verifying'
+      ? (isZh ? '奖励验证中…' : 'Verifying reward…')
+      : (this.rewardState === 'rejected'
+          ? (isZh ? '奖励未发放' : 'Reward unavailable')
+          : (unlocked ? rp.formatUnlocked() : rp.formatWatching(remSec)));
     const videoMutedAttr = zc.videoStartMuted === false ? '' : ' muted';
     const ringSvg = buildCircularProgressRingSvg(unlocked ? 0 : remSec, totalSec, { ringColor: tokens.rewardBg, size: 44 });
 
@@ -302,6 +371,7 @@ export class AdsosRewardedAd {
       if (decision.videoUrl) {
         const vid = wrap.querySelector?.('video');
         vid?.addEventListener?.('ended', () => { void this.onVideoEnded(); });
+        vid?.addEventListener?.('error', () => { this.onMediaError(false); });
       } else {
         this.timer = setInterval(() => { void this.tickCountdown(1000); }, 1000);
       }
@@ -324,6 +394,11 @@ export class AdsosRewardedAd {
   }
 
   private teardownOverlay(): void {
+    const doc = (globalThis as any).document;
+    if (this.visibilityListener && doc && typeof doc.removeEventListener === 'function') {
+      doc.removeEventListener('visibilitychange', this.visibilityListener);
+      this.visibilityListener = null;
+    }
     if (this.overlayNode) {
       this.overlayNode.active = false;
       this.overlayNode.destroy?.();

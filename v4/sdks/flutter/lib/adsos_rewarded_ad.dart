@@ -19,9 +19,13 @@ class AdsosRewardItem {
   int get hashCode => Object.hash(type, amount);
 }
 
+/// Rewarded ad verification state machine (`watching -> verifying -> granted | rejected`).
+enum AdsosRewardState { watching, verifying, granted, rejected }
+
 /// AdsOS 4.1 Flutter commercial full-screen Rewarded Ad widget.
 /// Features top-left dynamic reward capsule ("Watch Xs for Reward" -> golden "Reward Unlocked ✓"),
 /// circular `44×44` mute toggle + `44×44` close button, branded post-play End-Card,
+/// foreground pause via `WidgetsBindingObserver`, media-error gating, server verification,
 /// and strict single-fire `onUserEarnedReward`.
 /// Built exclusively with `package:flutter/widgets.dart` primitives (zero Material dependency).
 class AdsosRewardedAd extends StatefulWidget {
@@ -32,7 +36,9 @@ class AdsosRewardedAd extends StatefulWidget {
   final AdsosRewardItem? rewardItem;
   final bool? initiallyMuted;
   final bool darkMode;
+  final bool verifyRewardWithServer;
   final void Function(AdsosRewardItem reward)? onUserEarnedReward;
+  final void Function(String reason)? onRewardRejected;
   final void Function(Uri target)? onOpenLanding;
   final VoidCallback? onDismissed;
   final VoidCallback? onShown;
@@ -46,7 +52,9 @@ class AdsosRewardedAd extends StatefulWidget {
     this.rewardItem,
     this.initiallyMuted,
     this.darkMode = true,
+    this.verifyRewardWithServer = false,
     this.onUserEarnedReward,
+    this.onRewardRejected,
     this.onOpenLanding,
     this.onDismissed,
     this.onShown,
@@ -56,13 +64,16 @@ class AdsosRewardedAd extends StatefulWidget {
   State<AdsosRewardedAd> createState() => _AdsosRewardedAdState();
 }
 
-class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
+class _AdsosRewardedAdState extends State<AdsosRewardedAd> with WidgetsBindingObserver {
   late int _totalSeconds;
   late int _remainingSeconds;
   late bool _muted;
   late AdsosRewardItem _resolvedReward;
   late bool _hasDecisionRewardPolicy;
+  AdsosRewardState _rewardState = AdsosRewardState.watching;
   bool _rewardEarned = false;
+  bool _mediaFailed = false;
+  bool _appActive = true;
   bool _dismissed = false;
   Timer? _timer;
   DateTime? _shownAt;
@@ -70,6 +81,7 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final zc = AdsosZoneControls.parse(widget.decision['zoneControls'] ?? widget.decision['zone_controls']);
     final rp = AdsosRewardPolicy.parse(widget.decision['rewardPolicy'] ?? widget.decision['reward_policy']);
     _hasDecisionRewardPolicy = rp != null;
@@ -98,7 +110,10 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
         t.cancel();
         return;
       }
-      var triggerReward = false;
+      if (!_appActive || !widget.client.isForeground || _mediaFailed) {
+        return;
+      }
+      var shouldVerify = false;
       setState(() {
         if (_remainingSeconds > 0) {
           _remainingSeconds -= 1;
@@ -106,16 +121,68 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
         if (_remainingSeconds <= 0) {
           t.cancel();
           _timer = null;
-          if (!_rewardEarned) {
-            _rewardEarned = true;
-            triggerReward = true;
+          if (!_rewardEarned && _rewardState == AdsosRewardState.watching) {
+            if (widget.verifyRewardWithServer) {
+              _rewardState = AdsosRewardState.verifying;
+              shouldVerify = true;
+            } else {
+              _rewardState = AdsosRewardState.granted;
+              _rewardEarned = true;
+              shouldVerify = true;
+            }
           }
         }
       });
-      if (triggerReward) {
-        widget.onUserEarnedReward?.call(_resolvedReward);
+      if (shouldVerify) {
+        if (widget.verifyRewardWithServer) {
+          unawaited(_verifyAndGrantReward());
+        } else {
+          unawaited(widget.client.trackRewardComplete(widget.decision).catchError((Object _) => <String, dynamic>{}));
+          widget.onUserEarnedReward?.call(_resolvedReward);
+        }
       }
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appActive = state == AppLifecycleState.resumed;
+  }
+
+  void handleMediaError({bool posterOnly = false}) {
+    if (_mediaFailed || _rewardEarned) return;
+    _timer?.cancel();
+    _timer = null;
+    setState(() {
+      _mediaFailed = true;
+      _rewardState = AdsosRewardState.rejected;
+    });
+    widget.onRewardRejected?.call(posterOnly ? 'poster_only' : 'media_error');
+  }
+
+  Future<void> _verifyAndGrantReward() async {
+    try {
+      final res = await widget.client.trackRewardComplete(widget.decision);
+      if (!mounted) return;
+      if (res['rewardClaimed'] == true) {
+        setState(() {
+          _rewardState = AdsosRewardState.granted;
+          _rewardEarned = true;
+        });
+        widget.onUserEarnedReward?.call(_resolvedReward);
+      } else {
+        setState(() {
+          _rewardState = AdsosRewardState.rejected;
+        });
+        widget.onRewardRejected?.call((res['rewardStatus'] as String?) ?? 'server_rejected');
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _rewardState = AdsosRewardState.rejected;
+      });
+      widget.onRewardRejected?.call('network_error');
+    }
   }
 
   void _toggleMute() {
@@ -149,6 +216,7 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _timer = null;
     super.dispose();
@@ -180,7 +248,12 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
         ? (widget.decision['cta'] as String).trim()
         : tokens.ctaLabel;
 
-    final unlocked = _rewardEarned || _remainingSeconds <= 0;
+    final unlocked = _rewardEarned || _rewardState == AdsosRewardState.granted;
+    final capsuleLabel = _rewardState == AdsosRewardState.verifying
+        ? 'Verifying $rewardLabel…'
+        : (_rewardState == AdsosRewardState.rejected
+            ? '$rewardLabel Unavailable'
+            : (unlocked ? '$rewardLabel Unlocked ✓' : 'Watch ${_remainingSeconds}s for $rewardLabel'));
     final progress = ((_totalSeconds - _remainingSeconds) / _totalSeconds).clamp(0.0, 1.0);
 
     return SizedBox.expand(
@@ -392,7 +465,7 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> {
                         ),
                       ),
                       child: Text(
-                        unlocked ? '$rewardLabel Unlocked ✓' : 'Watch ${_remainingSeconds}s for $rewardLabel',
+                        capsuleLabel,
                         style: TextStyle(
                           color: unlocked ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
                           fontSize: 11.5,

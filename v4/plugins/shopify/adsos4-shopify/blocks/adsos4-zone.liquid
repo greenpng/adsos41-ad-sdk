@@ -1,6 +1,9 @@
 {% comment %} AdsOS 4 Shopify Theme App Block — MIT License {% endcomment %}
 <div class="adsos4-shopify-zone"
   data-adsos-zone="{{ block.settings.zone_id | default: block.settings.default_zone_id | escape }}"
+  data-adsos-site="{{ block.settings.site_id | escape }}"
+  data-adsos-brand="{{ block.settings.brand_id | escape }}"
+  data-adsos-endpoint="{{ block.settings.display_origin | escape }}"
   data-adsos-format="{{ block.settings.format | default: 'banner' | escape }}"
   data-adsos-presentation="{{ block.settings.format | default: 'banner' | escape }}"
   data-site="{{ block.settings.site_id | escape }}"

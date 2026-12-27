@@ -228,6 +228,45 @@ namespace Adsos.Sdk
             yield return PostJson(AdsosCore.PathEventsBatch, body);
         }
 
+        public IEnumerator TrackRewardComplete(AdsosDecision decision, Action<bool, string> onResult = null, int completionPctBps = 10000)
+        {
+            if (decision == null || decision.passback || decision.trackers == null)
+            {
+                onResult?.Invoke(false, "invalid_decision");
+                yield break;
+            }
+            var trackerUrl = !string.IsNullOrEmpty(decision.trackers.viewability)
+                ? decision.trackers.viewability
+                : decision.trackers.impression;
+            var proof = AdsosCore.ParseProof(trackerUrl);
+            var evType = !string.IsNullOrEmpty(decision.videoUrl) ? "vast_complete" : "reward_complete";
+            var body = "{\"events\":[{\"request_id\":\"" + AdsosCore.JsonEscape(proof.rid) +
+                       "\",\"event_type\":\"" + evType + "\",\"exp\":\"" + AdsosCore.JsonEscape(proof.exp) +
+                       "\",\"sig\":\"" + AdsosCore.JsonEscape(proof.sig) +
+                       "\",\"publisher_type\":\"in_game\",\"completion_pct_bps\":" + completionPctBps +
+                       ",\"visible_ratio_bps\":10000,\"page_visible\":" + (_isForeground ? "true" : "false") + "}]}";
+            var baseUrl = (endpoint ?? "").TrimEnd('/');
+            using (var req = new UnityWebRequest(baseUrl + AdsosCore.PathEventsBatch, UnityWebRequest.kHttpVerbPOST))
+            {
+                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                if (!string.IsNullOrWhiteSpace(brandId))
+                {
+                    req.SetRequestHeader("X-AdsOS-Brand-ID", brandId.Trim());
+                }
+                req.timeout = timeoutSeconds > 0 ? timeoutSeconds : 8;
+                yield return req.SendWebRequest();
+                bool httpOk = req.responseCode >= 200 && req.responseCode < 300;
+                var respText = req.downloadHandler?.text ?? "";
+                bool explicitFalse = respText.IndexOf("\"reward_claimed\":false", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     respText.IndexOf("\"reward_status\":\"rejected\"", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     respText.IndexOf("\"ok\":false", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool claimed = httpOk && !explicitFalse;
+                onResult?.Invoke(claimed, claimed ? "claimed" : ("http_" + req.responseCode));
+            }
+        }
+
         public IEnumerator ReportAdFeedback(
             AdsosDecision decision,
             string reasonCode = "misleading",

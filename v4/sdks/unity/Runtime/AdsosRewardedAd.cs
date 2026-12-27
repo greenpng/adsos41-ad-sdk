@@ -21,6 +21,7 @@ namespace Adsos.Sdk
         public event Action<AdsosDecision> OnLoaded;
         public event Action OnShown;
         public event Action<AdsosRewardItem> OnUserEarnedReward;
+        public event Action<string> OnRewardRejected;
         public event Action<string> OnClicked;
         public event Action OnDismissed;
         public event Action<string> OnError;
@@ -275,9 +276,31 @@ namespace Adsos.Sdk
         private IEnumerator RewardTickCoroutine()
         {
             var wait = new WaitForSeconds(1f);
-            while (_isShowing && _rewardState != null && !_rewardState.IsUnlocked)
+            while (_isShowing && _rewardState != null && _rewardState.Phase == AdsosRewardLifecycleState.Watching)
             {
                 yield return wait;
+                if (_rewardState.RemainingSeconds <= 1 && _rewardState.IsForeground && !_rewardState.MediaFailed)
+                {
+                    if (client != null && _decision != null)
+                    {
+                        _rewardState.BeginVerification();
+                        RefreshRewardUI();
+                        bool verified = false;
+                        string status = "";
+                        yield return client.TrackRewardComplete(_decision, (ok, st) => { verified = ok; status = st; });
+                        bool granted = _rewardState.CompleteVerification(verified);
+                        RefreshRewardUI();
+                        if (granted)
+                        {
+                            OnUserEarnedReward?.Invoke(_rewardState.RewardItem);
+                        }
+                        else
+                        {
+                            OnRewardRejected?.Invoke(string.IsNullOrEmpty(status) ? "server_rejected" : status);
+                        }
+                        break;
+                    }
+                }
                 bool justUnlocked = _rewardState.TickSecond();
                 RefreshRewardUI();
                 if (justUnlocked)
@@ -286,6 +309,19 @@ namespace Adsos.Sdk
                 }
             }
             _tickRoutine = null;
+        }
+
+        private void OnApplicationPause(bool paused)
+        {
+            _rewardState?.SetForeground(!paused);
+        }
+
+        public void OnMediaError(bool posterOnly = false)
+        {
+            if (_rewardState == null) return;
+            _rewardState.MarkMediaError(posterOnly);
+            RefreshRewardUI();
+            OnRewardRejected?.Invoke(posterOnly ? "poster_only" : "media_error");
         }
 
         public void ToggleMute()

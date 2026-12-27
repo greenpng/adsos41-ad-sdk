@@ -928,29 +928,69 @@ export function resolveStyleLayout(style?: AdStyleDescriptor | null): ResolvedSt
   return { direction, gapNum, align, blocks: blocks.length ? blocks : defaultBlocks };
 }
 
-export async function trackVastComplete(
+export async function trackVastCompleteWithResult(
   cfg: AdsosRnConfig,
   decision: Decision,
   completionPctBps = 10000,
-): Promise<number> {
-  if (decision.passback) return 204;
+  eventType: 'vast_complete' | 'reward_complete' = 'vast_complete',
+): Promise<{ status: number; rewardClaimed: boolean; rewardStatus: string; rewardId: string }> {
+  if (decision.passback) {
+    return { status: 204, rewardClaimed: false, rewardStatus: 'passback', rewardId: '' };
+  }
   const trackerUrl =
     decision.trackers.complete ||
     decision.trackers.progress ||
     decision.trackers.viewability ||
     decision.trackers.impression;
   const proof = parseTrackerProof(trackerUrl);
-  return postEventsBatch(cfg, [
-    {
-      request_id: proof.rid,
-      event_type: 'vast_complete',
-      exp: proof.exp,
-      sig: proof.sig,
-      completion_pct_bps: completionPctBps,
-      visible_ratio_bps: 10000,
-      page_visible: true,
-    },
-  ]);
+  const brand = resolveBrandId(cfg);
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (brand) headers['X-AdsOS-Brand-ID'] = brand;
+  const resp = await cfg.fetchImpl(resolveEventsBatchUrl(cfg), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      events: [
+        {
+          request_id: proof.rid,
+          event_type: eventType,
+          exp: proof.exp,
+          sig: proof.sig,
+          completion_pct_bps: completionPctBps,
+          visible_ratio_bps: 10000,
+          page_visible: true,
+        },
+      ],
+    }),
+  });
+  const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+  const first = body && Array.isArray(body.results) && body.results[0] && typeof body.results[0] === 'object'
+    ? (body.results[0] as Record<string, unknown>)
+    : body;
+  const rewardStatus = String(first?.reward_status || body?.reward_status || '').trim().toLowerCase();
+  const rewardId = String(first?.reward_id || body?.reward_id || '').trim();
+  const explicitClaim = first && typeof first.reward_claimed === 'boolean'
+    ? first.reward_claimed
+    : (body && typeof body.reward_claimed === 'boolean' ? body.reward_claimed : undefined);
+  const httpOk = resp.status >= 200 && resp.status < 300;
+  const rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || (first && first.ok === false) || (body && body.ok === false);
+  const strictVerify = String(decision.rewardPolicy?.verifyMode || decision.reward_policy?.verify_mode || '').toLowerCase() === 'server_strict';
+  const rewardClaimed = !rejected && (
+    explicitClaim === true ||
+    rewardStatus === 'claimed' ||
+    rewardStatus === 'replay' ||
+    (!strictVerify && explicitClaim === undefined && httpOk)
+  );
+  return { status: resp.status, rewardClaimed, rewardStatus, rewardId };
+}
+
+export async function trackVastComplete(
+  cfg: AdsosRnConfig,
+  decision: Decision,
+  completionPctBps = 10000,
+): Promise<number> {
+  const res = await trackVastCompleteWithResult(cfg, decision, completionPctBps);
+  return res.status;
 }
 
 export async function requestAttestationChallenge(

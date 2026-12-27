@@ -651,19 +651,45 @@ function resolvePresentation(decision, explicit) {
   return 'banner';
 }
 
-async function trackVastComplete(cfg, decision, completionPctBps) {
-  if (!decision || decision.passback) return { status: 204, body: null };
+function parseRewardClaimResult(resp, decision) {
+  var status = resp && typeof resp.status === 'number' ? resp.status : 0;
+  var body = resp && typeof resp.body === 'string'
+    ? (function () { try { return JSON.parse(resp.body); } catch (_) { return null; } })()
+    : (resp && resp.body && typeof resp.body === 'object' ? resp.body : null);
+  var first = body && Array.isArray(body.results) && body.results[0] && typeof body.results[0] === 'object'
+    ? body.results[0]
+    : body;
+  var rewardStatus = String((first && first.reward_status) || (body && body.reward_status) || '').trim().toLowerCase();
+  var rewardId = String((first && first.reward_id) || (body && body.reward_id) || '').trim();
+  var explicitClaim = first && typeof first.reward_claimed === 'boolean'
+    ? first.reward_claimed
+    : (body && typeof body.reward_claimed === 'boolean' ? body.reward_claimed : undefined);
+  var httpOk = status >= 200 && status < 300;
+  var rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || (first && first.ok === false) || (body && body.ok === false);
+  var rp = decision && (decision.rewardPolicy || decision.reward_policy);
+  var strictVerify = Boolean(rp && String(rp.verifyMode || rp.verify_mode || '').toLowerCase() === 'server_strict');
+  var rewardClaimed = !rejected && (
+    explicitClaim === true ||
+    rewardStatus === 'claimed' ||
+    rewardStatus === 'replay' ||
+    (!strictVerify && explicitClaim === undefined && httpOk)
+  );
+  return { status: status, rewardClaimed: rewardClaimed, rewardStatus: rewardStatus, rewardId: rewardId, body: body };
+}
+
+async function trackVastComplete(cfg, decision, completionPctBps, eventType) {
+  if (!decision || decision.passback) return { status: 204, body: null, rewardClaimed: false, rewardStatus: 'passback', rewardId: '' };
   var reqFn = cfg.request || ttTransport;
   var url = (decision.trackers && (decision.trackers.complete || decision.trackers.progress || decision.trackers.viewability || decision.trackers.impression)) || '';
   var proof = parseProof(url);
-  return reqFn({
+  var resp = await reqFn({
     url: resolveEventsBatchUrl(cfg),
     method: 'POST',
     headers: buildHeaders(cfg),
     body: {
       events: [{
         request_id: proof.rid,
-        event_type: 'vast_complete',
+        event_type: eventType || (decision.videoUrl ? 'vast_complete' : 'reward_complete'),
         exp: proof.exp,
         sig: proof.sig,
         publisher_type: 'mini_app',
@@ -673,6 +699,7 @@ async function trackVastComplete(cfg, decision, completionPctBps) {
       }]
     }
   });
+  return Object.assign({}, resp, parseRewardClaimResult(resp, decision));
 }
 
 module.exports = {

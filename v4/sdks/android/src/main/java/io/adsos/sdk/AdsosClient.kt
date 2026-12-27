@@ -794,6 +794,73 @@ class AdsosClient(
         )
     }
 
+    data class RewardClaimResult(
+        val status: Int,
+        val rewardClaimed: Boolean,
+        val rewardStatus: String = "",
+        val rewardId: String = "",
+    )
+
+    fun trackRewardComplete(
+        decision: Decision,
+        completionPctBps: Int = 10000,
+        eventType: String? = null,
+    ): RewardClaimResult {
+        if (decision.passback) return RewardClaimResult(204, false, "passback", "")
+        val trackerUrl = decision.viewabilityUrl.ifEmpty { decision.impressionUrl }
+        val proof = parseProof(trackerUrl)
+        val evType = eventType ?: if (!decision.videoUrl.isNullOrBlank()) "vast_complete" else "reward_complete"
+        val payload = JSONObject().put(
+            "events",
+            JSONArray().put(
+                JSONObject().apply {
+                    put("request_id", proof.rid)
+                    put("event_type", evType)
+                    put("exp", proof.exp)
+                    put("sig", proof.sig)
+                    put("completion_pct_bps", completionPctBps)
+                    put("visible_ratio_bps", 10000)
+                    put("page_visible", true)
+                },
+            ),
+        )
+        val conn = openSecureConnection("$base/v1/events/batch")
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 10_000
+        conn.setRequestProperty("Content-Type", "application/json")
+        val effectiveBrand = resolveEffectiveBrand(null)
+        if (effectiveBrand.isNotEmpty()) {
+            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
+        }
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val text = runCatching {
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        }.getOrDefault("")
+        conn.disconnect()
+        val httpOk = code in 200..299
+        var explicitClaim: Boolean? = null
+        var rewardStatus = ""
+        var rewardId = ""
+        var bodyFail = false
+        runCatching {
+            val root = JSONObject(text)
+            val first = root.optJSONArray("results")?.optJSONObject(0) ?: root
+            if (first.has("reward_claimed")) explicitClaim = first.optBoolean("reward_claimed")
+            else if (root.has("reward_claimed")) explicitClaim = root.optBoolean("reward_claimed")
+            rewardStatus = (first.optString("reward_status", "").ifEmpty { root.optString("reward_status", "") }).lowercase()
+            rewardId = first.optString("reward_id", "").ifEmpty { root.optString("reward_id", "") }
+            bodyFail = (first.has("ok") && !first.optBoolean("ok", true)) || (root.has("ok") && !root.optBoolean("ok", true))
+        }
+        val rejected = !httpOk || explicitClaim == false || rewardStatus == "rejected" || rewardStatus == "denied" || rewardStatus == "invalid" || bodyFail
+        val strictVerify = decision.rewardPolicy?.verifyMode?.equals("server_strict", ignoreCase = true) == true
+        val claimed = !rejected && (explicitClaim == true || rewardStatus == "claimed" || rewardStatus == "replay" || (!strictVerify && explicitClaim == null && httpOk))
+        return RewardClaimResult(code, claimed, rewardStatus, rewardId)
+    }
+
     fun reportAdFeedback(
         decision: Decision?,
         reasonCode: String = "misleading",

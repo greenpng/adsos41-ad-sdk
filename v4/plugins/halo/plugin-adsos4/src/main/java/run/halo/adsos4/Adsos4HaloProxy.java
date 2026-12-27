@@ -70,6 +70,29 @@ public class Adsos4HaloProxy {
       Map.entry("/v1/public/cmp/receipt", "application/json"),
       Map.entry("/v1/public/privacy/visitor-dsar", "application/json"));
   private static final Set<String> ALLOWED_PATHS = ALLOWED_CONTENT_TYPES.keySet();
+  private static final java.util.regex.Pattern VERSIONED_SDK_PATTERN =
+      java.util.regex.Pattern.compile("^/sdk/v[0-9A-Za-z._-]{1,32}/[A-Za-z0-9._-]+\\.(js|mjs|json|css|map)$");
+  private static final java.util.regex.Pattern CUSTOM_SDK_PATTERN =
+      java.util.regex.Pattern.compile("^/sdk/custom/[0-9a-f]{64}/[A-Za-z0-9._/-]+\\.(js|mjs|json|css|map)$");
+
+  private static String resolveAllowedContentType(String cleanPath) {
+    if (cleanPath == null || cleanPath.isEmpty() || cleanPath.contains("..") || cleanPath.contains("//")) {
+      return null;
+    }
+    String known = ALLOWED_CONTENT_TYPES.get(cleanPath);
+    if (known != null) {
+      return known;
+    }
+    java.util.regex.Matcher mv = VERSIONED_SDK_PATTERN.matcher(cleanPath);
+    java.util.regex.Matcher mc = mv.matches() ? mv : CUSTOM_SDK_PATTERN.matcher(cleanPath);
+    if (mv.matches() || mc.matches()) {
+      String ext = (mv.matches() ? mv.group(1) : mc.group(1)).toLowerCase();
+      if ("css".equals(ext)) return "text/css; charset=utf-8";
+      if ("json".equals(ext) || "map".equals(ext)) return "application/json";
+      return "application/javascript; charset=utf-8";
+    }
+    return null;
+  }
 
   private static final ObjectMapper JSON = new ObjectMapper();
   private static volatile JsonNode cachedBundledConfig;
@@ -169,8 +192,9 @@ public class Adsos4HaloProxy {
                 body);
             int qIdx = pathAndQuery.indexOf('?');
             String clean = qIdx >= 0 ? pathAndQuery.substring(0, qIdx) : pathAndQuery;
+            String defaultCt = resolveAllowedContentType(clean);
             String ct = resp.headers().firstValue("Content-Type")
-                .orElse(ALLOWED_CONTENT_TYPES.getOrDefault(clean, "application/json"));
+                .orElse(defaultCt != null ? defaultCt : "application/json");
             return ResponseEntity.status(resp.statusCode())
                 .header("Content-Type", ct)
                 .body(resp.body());
@@ -284,7 +308,7 @@ public class Adsos4HaloProxy {
     int qIdx = raw.indexOf('?');
     String cleanPath = qIdx >= 0 ? raw.substring(0, qIdx) : raw;
     String query = qIdx >= 0 ? raw.substring(qIdx + 1) : "";
-    if (cleanPath.contains("..") || !ALLOWED_PATHS.contains(cleanPath)) {
+    if (resolveAllowedContentType(cleanPath) == null) {
       throw new IllegalArgumentException("forbidden_proxy_path");
     }
     String reqUri = cleanPath + (query.isEmpty() ? "" : "?" + query);

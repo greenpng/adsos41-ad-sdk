@@ -71,6 +71,7 @@ Component({
     visibleRatioBps: 0,
     countdownRemaining: 0,
     canCloseModal: true,
+    rewardState: 'watching',
     rewardUnlocked: false,
     showEndCard: false,
     rewardCapsuleText: '',
@@ -89,10 +90,21 @@ Component({
   },
   lifetimes: {
     ready() {
+      this._foreground = true;
+      if (typeof wx !== 'undefined') {
+        this._onAppShow = () => { this._foreground = true; };
+        this._onAppHide = () => { this._foreground = false; this._continuousStartMs = 0; };
+        if (typeof wx.onAppShow === 'function') wx.onAppShow(this._onAppShow);
+        if (typeof wx.onAppHide === 'function') wx.onAppHide(this._onAppHide);
+      }
       this.loadAd();
     },
     detached() {
       this.cleanupObservers();
+      if (typeof wx !== 'undefined') {
+        if (this._onAppShow && typeof wx.offAppShow === 'function') wx.offAppShow(this._onAppShow);
+        if (this._onAppHide && typeof wx.offAppHide === 'function') wx.offAppHide(this._onAppHide);
+      }
       if (this.data.decision && !this.data.rendered && !this.data.renderFailed && !this.data.passbackHtml) {
         void releaseReservation(this.buildCfg(), this.data.decision, 'component_detached');
       }
@@ -166,6 +178,7 @@ Component({
         videoMuted: videoMuted,
         countdownRemaining: defaultCountdown,
         canCloseModal: canCloseModal,
+        rewardState: 'watching',
         rewardUnlocked: false,
         showEndCard: false,
         rewardCapsuleText: mode === 'rewarded' ? this.formatRewardCapsule(defaultCountdown, false, dec) : ''
@@ -177,6 +190,10 @@ Component({
       if (!dec.imageUrl && !dec.videoUrl) {
         this.onAssetLoad();
       }
+    },
+    setForeground(active) {
+      this._foreground = Boolean(active);
+      if (!this._foreground) this._continuousStartMs = 0;
     },
     startModalCountdown() {
       if (this._countdownTimer) {
@@ -192,7 +209,9 @@ Component({
       }, 1000);
     },
     tickCountdown() {
-      if (!this.data.decision || !this.data.visible) return;
+      if (!this.data.decision || !this.data.visible || this.data.renderFailed) return;
+      if (this._foreground === false) return;
+      if (this.data.presentationMode === 'rewarded' && (this.data.decision.videoUrl || this.data.decision.imageUrl) && !this._assetLoaded) return;
       const next = Math.max(0, Number(this.data.countdownRemaining || 0) - 1);
       if (next <= 0) {
         if (this._countdownTimer) {
@@ -212,34 +231,67 @@ Component({
       });
     },
     onVideoEnded() {
-      if (this.data.presentationMode === 'rewarded') {
+      if (this.data.presentationMode === 'rewarded' && !this.data.renderFailed) {
         this.unlockReward();
       }
     },
     unlockReward() {
-      if (!this.data.decision || this.data.rewardUnlocked) return;
+      if (!this.data.decision || this.data.rewardUnlocked || this.data.rewardState === 'verifying' || this.data.renderFailed) return;
       if (this._countdownTimer) {
         clearInterval(this._countdownTimer);
         this._countdownTimer = null;
       }
-      const rp = resolveRewardDisplay(this.data.decision, this.data.locale);
+      const dec = this.data.decision;
+      const rp = resolveRewardDisplay(dec, this.data.locale);
+      const cfg = this.buildCfg();
+      const finishGrant = () => {
+        this.setData({
+          countdownRemaining: 0,
+          canCloseModal: true,
+          rewardState: 'granted',
+          rewardUnlocked: true,
+          showEndCard: true,
+          rewardCapsuleText: this.formatRewardCapsule(0, true, dec)
+        });
+        this.triggerEvent('reward', {
+          decision: dec,
+          rewardUnlocked: true,
+          rewardAmount: rp.rewardAmount,
+          rewardItem: rp.rewardItem,
+          rewardLabel: rp.rewardLabel
+        });
+      };
+      if (!cfg.endpoint) {
+        finishGrant();
+        return;
+      }
+      const isZh = String(this.data.locale || 'zh-CN').indexOf('zh') === 0;
       this.setData({
         countdownRemaining: 0,
-        canCloseModal: true,
-        rewardUnlocked: true,
-        showEndCard: true,
-        rewardCapsuleText: this.formatRewardCapsule(0, true)
+        rewardState: 'verifying',
+        rewardCapsuleText: isZh ? '奖励验证中…' : 'Verifying reward…'
       });
-      const cfg = this.buildCfg();
-      if (cfg.endpoint) {
-        void trackVastComplete(cfg, this.data.decision, 10000).catch(() => {});
-      }
-      this.triggerEvent('reward', {
-        decision: this.data.decision,
-        rewardUnlocked: true,
-        rewardAmount: rp.rewardAmount,
-        rewardItem: rp.rewardItem,
-        rewardLabel: rp.rewardLabel
+      const eventType = dec.videoUrl ? 'vast_complete' : 'reward_complete';
+      return Promise.resolve(trackVastComplete(cfg, dec, 10000, eventType)).then((res) => {
+        if (res && res.rewardClaimed === false) {
+          this.setData({
+            canCloseModal: true,
+            rewardState: 'rejected',
+            rewardUnlocked: false,
+            rewardCapsuleText: isZh ? '奖励未发放' : 'Reward unavailable'
+          });
+          this.triggerEvent('rewardrejected', { decision: dec, reason: res.rewardStatus || ('http_' + (res.status || 0)) });
+          return;
+        }
+        finishGrant();
+      }).catch(() => {
+        this.setData({
+          canCloseModal: true,
+          rewardState: 'rejected',
+          rewardUnlocked: false,
+          rewardCapsuleText: isZh ? '奖励未发放' : 'Reward unavailable'
+        });
+        this.triggerEvent('rewardrejected', { decision: dec, reason: 'network_error' });
       });
     },
     async loadAd() {
@@ -300,7 +352,19 @@ Component({
     },
     onAssetError() {
       if (!this.data.decision || this.data.renderFailed || this.data.rendered || this.data.passbackHtml) return;
-      this.setData({ renderFailed: true });
+      const patch = { renderFailed: true };
+      if (this.data.presentationMode === 'rewarded') {
+        patch.rewardState = 'rejected';
+        patch.canCloseModal = true;
+        if (this._countdownTimer) {
+          clearInterval(this._countdownTimer);
+          this._countdownTimer = null;
+        }
+      }
+      this.setData(patch);
+      if (this.data.presentationMode === 'rewarded') {
+        this.triggerEvent('rewardrejected', { decision: this.data.decision, reason: 'asset_load_error' });
+      }
       void releaseReservation(this.buildCfg(), this.data.decision, 'asset_load_error');
     },
     startIntersectionObserver() {

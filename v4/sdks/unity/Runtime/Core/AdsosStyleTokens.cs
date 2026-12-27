@@ -842,15 +842,30 @@ namespace Adsos.Sdk.Core
     }
 
     /// <summary>
+    /// Explicit rewarded lifecycle phase (`Watching -> Verifying -> Granted | Rejected`).
+    /// </summary>
+    public enum AdsosRewardLifecycleState
+    {
+        Watching,
+        Verifying,
+        Granted,
+        Rejected
+    }
+
+    /// <summary>
     /// Pure C# rewarded playback &amp; single-fire reward state machine shared by Unity UGUI and CoreTests.
+    /// Supports foreground pause, real media-readiness/error gating, and server verification transitions.
     /// </summary>
     public sealed class AdsosRewardState
     {
         public int TotalSeconds { get; private set; }
         public int RemainingSeconds { get; private set; }
         public bool IsMuted { get; private set; }
+        public bool IsForeground { get; private set; } = true;
+        public bool MediaFailed { get; private set; }
+        public AdsosRewardLifecycleState Phase { get; private set; } = AdsosRewardLifecycleState.Watching;
         public bool HasEarnedReward { get; private set; }
-        public bool IsUnlocked => HasEarnedReward || RemainingSeconds <= 0;
+        public bool IsUnlocked => HasEarnedReward || Phase == AdsosRewardLifecycleState.Granted;
         public AdsosRewardItem RewardItem { get; private set; }
         public bool UseExactRewardLabel { get; private set; }
 
@@ -881,11 +896,44 @@ namespace Adsos.Sdk.Core
             IsMuted = !IsMuted;
         }
 
+        public void SetForeground(bool active)
+        {
+            IsForeground = active;
+        }
+
+        public void MarkMediaError(bool posterOnly = false)
+        {
+            if (HasEarnedReward) return;
+            MediaFailed = true;
+            Phase = AdsosRewardLifecycleState.Rejected;
+        }
+
+        public bool BeginVerification()
+        {
+            if (MediaFailed || HasEarnedReward) return false;
+            Phase = AdsosRewardLifecycleState.Verifying;
+            return true;
+        }
+
+        public bool CompleteVerification(bool serverClaimed)
+        {
+            if (MediaFailed || HasEarnedReward) return false;
+            if (!serverClaimed)
+            {
+                Phase = AdsosRewardLifecycleState.Rejected;
+                return false;
+            }
+            HasEarnedReward = true;
+            Phase = AdsosRewardLifecycleState.Granted;
+            return true;
+        }
+
         /// <summary>
-        /// Advances 1 second. Returns true strictly ONCE on the transition that unlocks the reward.
+        /// Advances 1 second when foregrounded and media is healthy. Returns true strictly ONCE on the transition that unlocks the reward.
         /// </summary>
         public bool TickSecond()
         {
+            if (!IsForeground || MediaFailed || Phase != AdsosRewardLifecycleState.Watching) return false;
             if (RemainingSeconds > 0)
             {
                 RemainingSeconds -= 1;
@@ -893,6 +941,7 @@ namespace Adsos.Sdk.Core
             if (RemainingSeconds <= 0 && !HasEarnedReward)
             {
                 HasEarnedReward = true;
+                Phase = AdsosRewardLifecycleState.Granted;
                 return true;
             }
             return false;
@@ -913,8 +962,12 @@ namespace Adsos.Sdk.Core
             ? ("+" + RewardItem.amount.ToString(CultureInfo.InvariantCulture) + " " + RewardItem.type)
             : "Reward";
 
-        public string CapsuleText => IsUnlocked
-            ? (RewardTargetLabel + " Unlocked ✓")
-            : ("Watch " + RemainingSeconds.ToString(CultureInfo.InvariantCulture) + "s for " + RewardTargetLabel);
+        public string CapsuleText => Phase == AdsosRewardLifecycleState.Verifying
+            ? ("Verifying " + RewardTargetLabel + "…")
+            : (Phase == AdsosRewardLifecycleState.Rejected
+                ? (RewardTargetLabel + " Unavailable")
+                : (IsUnlocked
+                    ? (RewardTargetLabel + " Unlocked ✓")
+                    : ("Watch " + RemainingSeconds.ToString(CultureInfo.InvariantCulture) + "s for " + RewardTargetLabel)));
     }
 }

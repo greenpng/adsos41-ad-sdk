@@ -94,24 +94,28 @@
     return out;
   }
 
-  function loadScript(src, cb) {
+  function loadScript(src, cb, sri) {
     if (typeof document === 'undefined') return cb && cb();
     var s = document.createElement('script');
     s.async = true;
     s.src = src;
+    if (sri) {
+      s.integrity = String(sri);
+      s.crossOrigin = 'anonymous';
+    }
     s.onload = function () { cb && cb(); };
     s.onerror = function () { cb && cb(new Error('Failed to load ' + src)); };
     (document.head || document.documentElement).appendChild(s);
   }
 
-  function loadScriptWithFallback(primarySrc, fallbackSrc, cb) {
+  function loadScriptWithFallback(primarySrc, fallbackSrc, cb, primarySri) {
     loadScript(primarySrc, function (err) {
       if (err && fallbackSrc && fallbackSrc !== primarySrc) {
         loadScript(fallbackSrc, cb);
         return;
       }
       if (cb) cb(err);
-    });
+    }, primarySri);
   }
 
   function isCmpDisabled(mode) {
@@ -124,11 +128,14 @@
     var origin = rawEndpoint.indexOf('?') >= 0 ? String(rawEndpoint).trim() : String(rawEndpoint).replace(/\/+$/, '');
     var rawSdkEndpoint = cfg.sdkOrigin || cfg.sdk_origin || (cfg.src ? inferEndpoint(cfg.src) : '') || origin;
     var sdkOrigin = rawSdkEndpoint.indexOf('?') >= 0 ? String(rawSdkEndpoint).trim() : String(rawSdkEndpoint).replace(/\/+$/, '');
+    var explicitSdkUrl = String(cfg.sdkUrl || cfg.sdk_url || '').trim();
+    var explicitSdkSri = String(cfg.sdkSri || cfg.sdk_sri || '').trim();
     var eventsOrigin = String(cfg.eventsOrigin || cfg.events_origin || '').trim();
     var probeScriptUrl = String(cfg.probeScriptUrl || cfg.probe_script || '').trim();
     var brandId = cfg.brandId || '';
     var siteId = cfg.siteId || '';
     var zoneId = cfg.zoneId || '';
+    var companionGroup = String(cfg.companionGroup || cfg.companion_group || '').trim();
     var presentation = String(cfg.presentation || '').trim();
     var cmpMode = cfg.cmp || 'auto';
     var locale = cfg.locale || 'auto';
@@ -210,22 +217,31 @@
 
       function scanExplicitZoneElements() {
         if (typeof document.querySelectorAll !== 'function') return;
+        // Two-step priority slot resolution: [data-adsos-slot] first, then unclaimed :not(script)[data-adsos-zone].
+        var orderedNodes = [];
+        var slotFirst = document.querySelectorAll('[data-adsos-slot]');
+        for (var sf = 0; sf < slotFirst.length; sf++) orderedNodes.push(slotFirst[sf]);
         var autoEls = document.querySelectorAll('[data-adsos-zone]');
-        for (var i = 0; i < autoEls.length; i++) {
-          var node = autoEls[i];
+        for (var ae = 0; ae < autoEls.length; ae++) orderedNodes.push(autoEls[ae]);
+        for (var i = 0; i < orderedNodes.length; i++) {
+          var node = orderedNodes[i];
           if (!node || isNodeInHead(node)) continue;
           if (node.tagName && String(node.tagName).toUpperCase() === 'SCRIPT') continue;
+          var nodeZone = node.getAttribute && (node.getAttribute('data-adsos-zone') || node.getAttribute('data-zone'));
+          if (!nodeZone) continue;
           hasAnyVisibleBodyZoneSlot = true;
-          if (node.getAttribute && node.getAttribute('data-adsos-universal-mounted') === '1') continue;
-          if (node.getAttribute && node.getAttribute('data-adsos-mounted') === '1') continue;
+          var mState = String((node.getAttribute && node.getAttribute('data-adsos-mount-state')) || '').toLowerCase();
+          if (node.getAttribute && node.getAttribute('data-adsos-mounted') === '1' && mState !== 'retryable_error') continue;
+          if (mState === 'loading') continue;
+          if (node.getAttribute && node.getAttribute('data-adsos-universal-mounted') === '1' && mState !== 'retryable_error') continue;
           pushTarget(
             node,
-            node.getAttribute('data-adsos-zone'),
-            node.getAttribute('data-adsos-site') || siteId,
-            node.getAttribute('data-adsos-brand') || brandId,
+            nodeZone,
+            node.getAttribute('data-adsos-site') || node.getAttribute('data-site') || siteId,
+            node.getAttribute('data-adsos-brand') || node.getAttribute('data-brand') || brandId,
             node.getAttribute('data-adsos-locale') || locale,
             node.getAttribute('data-adsos-events-origin') || node.getAttribute('data-events-origin') || eventsOrigin,
-            node.getAttribute('data-adsos-probe-script') || node.getAttribute('data-probe-script') || probeScriptUrl,
+            node.getAttribute('data-adsos-probe') || node.getAttribute('data-adsos-probe-script') || node.getAttribute('data-probe-script') || probeScriptUrl,
             node.getAttribute('data-adsos-presentation') || node.getAttribute('data-presentation') || presentation
           );
         }
@@ -355,11 +371,16 @@
     }
 
     var hasAdsOS = Boolean(root.AdsOS || (root.AdsOSSdk && root.AdsOSSdk.AdsOS));
-    if (!hasAdsOS && (sdkOrigin || origin)) {
+    if (!hasAdsOS && (explicitSdkUrl || sdkOrigin || origin)) {
+      var primarySdkSrc = explicitSdkUrl || buildEndpointUrl(sdkOrigin || origin, '/sdk/adsos.js');
+      var fallbackSdkSrc = origin && primarySdkSrc !== buildEndpointUrl(origin, '/sdk/adsos.js')
+        ? buildEndpointUrl(origin, '/sdk/adsos.js')
+        : '';
       loadScriptWithFallback(
-        buildEndpointUrl(sdkOrigin || origin, '/sdk/adsos.js'),
-        origin && sdkOrigin !== origin ? buildEndpointUrl(origin, '/sdk/adsos.js') : '',
-        ensureCMPAndStart
+        primarySdkSrc,
+        fallbackSdkSrc,
+        ensureCMPAndStart,
+        explicitSdkUrl ? explicitSdkSri : ''
       );
     } else {
       ensureCMPAndStart();
@@ -383,16 +404,19 @@
     mountConfig({
       scriptEl: el,
       src: src,
-      endpoint: el.getAttribute('data-endpoint') || qp.endpoint || '',
-      sdkOrigin: el.getAttribute('data-sdk-origin') || el.getAttribute('data-adsos-sdk-origin') || qp.sdk_origin || qp.sdkOrigin || '',
+      endpoint: el.getAttribute('data-adsos-endpoint') || el.getAttribute('data-endpoint') || el.getAttribute('data-origin') || qp.endpoint || '',
+      sdkOrigin: el.getAttribute('data-adsos-sdk-origin') || el.getAttribute('data-sdk-origin') || qp.sdk_origin || qp.sdkOrigin || '',
+      sdkUrl: el.getAttribute('data-adsos-sdk-url') || el.getAttribute('data-sdk-url') || qp.sdk_url || qp.sdkUrl || '',
+      sdkSri: el.getAttribute('data-adsos-sdk-sri') || el.getAttribute('data-sdk-sri') || qp.sdk_sri || qp.sdkSri || '',
       eventsOrigin: el.getAttribute('data-adsos-events-origin') || el.getAttribute('data-events-origin') || qp.events_origin || qp.eventsOrigin || '',
-      probeScriptUrl: el.getAttribute('data-adsos-probe-script') || el.getAttribute('data-probe-script') || qp.probe_script || qp.probeScriptUrl || '',
-      brandId: el.getAttribute('data-brand') || el.getAttribute('data-brand-id') || qp.brand || qp.brand_id || '',
-      siteId: el.getAttribute('data-site') || el.getAttribute('data-site-id') || qp.site || qp.site_id || '',
-      zoneId: el.getAttribute('data-zone') || el.getAttribute('data-zone-id') || qp.zone || qp.zone_id || '',
+      probeScriptUrl: el.getAttribute('data-adsos-probe') || el.getAttribute('data-adsos-probe-script') || el.getAttribute('data-probe-script') || qp.probe_script || qp.probeScriptUrl || '',
+      brandId: el.getAttribute('data-adsos-brand') || el.getAttribute('data-brand') || el.getAttribute('data-brand-id') || qp.brand || qp.brand_id || '',
+      siteId: el.getAttribute('data-adsos-site') || el.getAttribute('data-site') || el.getAttribute('data-site-id') || qp.site || qp.site_id || '',
+      zoneId: el.getAttribute('data-adsos-zone') || el.getAttribute('data-zone') || el.getAttribute('data-zone-id') || qp.zone || qp.zone_id || '',
+      companionGroup: el.getAttribute('data-adsos-companion-group') || el.getAttribute('data-companion-group') || qp.companion_group || '',
       presentation: el.getAttribute('data-adsos-presentation') || el.getAttribute('data-presentation') || qp.presentation || '',
       cmp: el.getAttribute('data-cmp') || qp.cmp || 'auto',
-      locale: el.getAttribute('data-locale') || qp.locale || 'auto',
+      locale: el.getAttribute('data-adsos-locale') || el.getAttribute('data-locale') || qp.locale || 'auto',
       container: el.getAttribute('data-container') || '',
       lazyLoadMarginPx: parseInt(el.getAttribute('data-adsos-lazy-margin') || qp.lazy_margin || '0', 10) || 0,
       maxAdsPerPage: parseInt(el.getAttribute('data-adsos-max-ads-per-page') || qp.max_ads_per_page || '0', 10) || 0

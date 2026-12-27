@@ -1,15 +1,28 @@
-<!-- AdsOS 4.0 Universal 1-Line Integration Snippet + Revive-Style Declarative Auto-SPC (MIT License) -->
-<!-- Option A: Revive-style declarative <ins class="adsos-slot"> slots (auto-batched into a single POST /v1/spc) -->
+<!-- AdsOS 4.1 Universal 1-Line Integration Snippet + Revive-Style Declarative Auto-SPC (MIT License) -->
+<!-- Option A: Revive-style declarative <ins class="adsos-slot"> slots (auto-batched into <=20 companion-atomic POST /v1/spc) -->
 <ins class="adsos-slot"
+  data-adsos-endpoint="https://display.example.com"
+  data-adsos-probe=""
+  data-adsos-brand=""
   data-adsos-site="site_001"
   data-adsos-zone="zone_001"
+  data-adsos-events-origin=""
+  data-adsos-companion-group=""
+  data-adsos-lazy-margin="300"
+  data-adsos-sdk-url=""
+  data-adsos-sdk-sri=""
   data-adsos-presentation="native_widget"
   style="display:block;position:relative;max-width:100%;background:transparent;color:inherit;"></ins>
 <!-- Option B: Universal 1-line async loader (auto-discovers all <ins class="adsos-slot"> & [data-adsos-zone] slots) -->
 <script async
   src="https://display.example.com/sdk/adsos4-universal.js"
+  data-adsos-endpoint="https://display.example.com"
+  data-adsos-probe=""
   data-brand=""
+  data-adsos-brand=""
   data-adsos-events-origin=""
+  data-adsos-sdk-url=""
+  data-adsos-sdk-sri=""
   data-site="site_001"
   data-zone="zone_001"
   data-cmp="auto"

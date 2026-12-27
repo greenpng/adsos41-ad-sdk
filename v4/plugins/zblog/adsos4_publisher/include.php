@@ -203,6 +203,24 @@ function adsos4_zblog_sync_ads_txt(): string
     return '';
 }
 
+function adsos4_zblog_resolve_allowed_ct(string $clean): ?string
+{
+    if (isset(ADSOS4_ZBLOG_ALLOWED_PATHS[$clean])) {
+        return ADSOS4_ZBLOG_ALLOWED_PATHS[$clean];
+    }
+    if (str_contains($clean, '//')) {
+        return null;
+    }
+    if (preg_match('#^/sdk/v[0-9A-Za-z._-]{1,32}/[A-Za-z0-9._-]+\.(js|mjs|json|css|map)$#', $clean, $m) ||
+        preg_match('#^/sdk/custom/[0-9a-f]{64}/[A-Za-z0-9._/-]+\.(js|mjs|json|css|map)$#', $clean, $m)) {
+        $ext = strtolower($m[1]);
+        if ($ext === 'css') return 'text/css; charset=utf-8';
+        if ($ext === 'json' || $ext === 'map') return 'application/json';
+        return 'application/javascript; charset=utf-8';
+    }
+    return null;
+}
+
 function adsos4_zblog_strict_proxy(
     string $displayOrigin,
     string $brandId,
@@ -224,7 +242,8 @@ function adsos4_zblog_strict_proxy(
         return ['status' => 403, 'content_type' => 'application/json', 'body' => '{"ok":false,"error":"forbidden_proxy_path"}'];
     }
     $clean = '/' . ltrim($pathOnly, '/');
-    if (!isset(ADSOS4_ZBLOG_ALLOWED_PATHS[$clean]) || $displayOrigin === '') {
+    $defaultCt = adsos4_zblog_resolve_allowed_ct($clean);
+    if ($defaultCt === null || $displayOrigin === '') {
         return ['status' => 403, 'content_type' => 'application/json', 'body' => '{"ok":false,"error":"forbidden_proxy_path"}'];
     }
     if ($normMethod === 'OPTIONS') {
@@ -275,7 +294,7 @@ function adsos4_zblog_strict_proxy(
     curl_close($ch);
     return [
         'status' => $code > 0 ? $code : 200,
-        'content_type' => $upCt !== '' ? $upCt : ADSOS4_ZBLOG_ALLOWED_PATHS[$clean],
+        'content_type' => $upCt !== '' ? $upCt : $defaultCt,
         'body' => $resp,
     ];
 }

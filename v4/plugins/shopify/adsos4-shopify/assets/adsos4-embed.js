@@ -12,6 +12,21 @@
     '/v1/public/privacy/visitor-dsar'
   ];
 
+  var ALLOWED_PROXY_PATH_PATTERNS = [
+    /^\/sdk\/v[0-9A-Za-z._-]{1,32}\/[A-Za-z0-9._-]+\.(?:js|mjs|json|css|map)$/,
+    /^\/sdk\/custom\/[0-9a-f]{64}\/[A-Za-z0-9._/-]+\.(?:js|mjs|json|css|map)$/
+  ];
+
+  function isAllowedProxyPath(pathStr) {
+    var p = String(pathStr || '').split('?')[0];
+    if (ALLOWED_PROXY_PATHS.indexOf(p) !== -1) return true;
+    if (p.indexOf('..') !== -1 || p.indexOf('//') !== -1) return false;
+    for (var i = 0; i < ALLOWED_PROXY_PATH_PATTERNS.length; i++) {
+      if (ALLOWED_PROXY_PATH_PATTERNS[i].test(p)) return true;
+    }
+    return false;
+  }
+
   var SHOPIFY_WEBHOOK_PATH = '/v1/public/integrations/shopify/orders-webhook';
   var DEFAULT_COMMISSION_BASIS = 'net_merchandise_ex_tax_shipping';
 
@@ -207,17 +222,21 @@
     });
   }
 
-  function loadScript(src, onload, onerror) {
+  function loadScript(src, onload, onerror, sri) {
     if (typeof document === 'undefined' || !src) return;
     var s = document.createElement('script');
     s.src = src;
     s.async = true;
+    if (sri && typeof sri === 'string' && String(sri).trim()) {
+      s.integrity = String(sri).trim();
+      s.crossOrigin = 'anonymous';
+    }
     s.onload = onload;
     s.onerror = onerror || onload;
     (document.head || document.documentElement).appendChild(s);
   }
 
-  function loadScriptWithFallback(primarySrc, fallbackSrc, onload, onerror) {
+  function loadScriptWithFallback(primarySrc, fallbackSrc, onload, onerror, sri) {
     if (!primarySrc) {
       if (onerror) onerror();
       return;
@@ -230,7 +249,7 @@
       } else if (onload) {
         onload();
       }
-    });
+    }, sri);
   }
 
   function isCmpModeOff(mode) {
@@ -294,6 +313,10 @@
       antiAdblockProxy: antiAdblockProxy,
       trackerId: trackerId,
       commissionAmountBasis: commissionAmountBasis,
+      eventsOrigin: String(cfg.events_origin || cfg.eventsOrigin || '').trim(),
+      probeScriptUrl: String(cfg.probe_script_url || cfg.probeScriptUrl || cfg.probe || '').trim(),
+      sdkUrl: String(cfg.sdk_url || cfg.sdkUrl || '').trim(),
+      sdkSri: String(cfg.sdk_sri || cfg.sdkSri || '').trim(),
       cmpWaitTimeoutMs: typeof cfg.cmpWaitTimeoutMs === 'number' && cfg.cmpWaitTimeoutMs >= 0 ? cfg.cmpWaitTimeoutMs : 1500,
       consent: cfg.consent,
       slot: cfg.slot,
@@ -397,28 +420,39 @@
     }
     for (var i = 0; i < zoneNodes.length; i++) {
       var node = zoneNodes[i];
-      if (node.getAttribute && (node.getAttribute('data-adsos-mounted') === '1' || node.getAttribute('data-adsos-universal-mounted') === '1')) continue;
+      if (!node || (node.tagName && String(node.tagName).toUpperCase() === 'SCRIPT')) continue;
+      if (node.getAttribute) {
+        var mState = String(node.getAttribute('data-adsos-mount-state') || '').toLowerCase();
+        if (mState === 'loading' || mState === 'mounted') continue;
+        if ((node.getAttribute('data-adsos-mounted') === '1' || node.getAttribute('data-adsos-universal-mounted') === '1') && mState !== 'retryable_error') continue;
+      }
       var z = node.getAttribute('data-adsos-zone');
       if (!z) continue;
-      if (typeof node.setAttribute === 'function') {
-        node.setAttribute('data-adsos-mounted', '1');
-      }
       initialized = true;
+      var nodeEndpoint = (node.getAttribute && (node.getAttribute('data-adsos-endpoint') || node.getAttribute('data-endpoint'))) || sdkBase;
       var cfg = {
-        endpoint: sdkBase,
+        endpoint: nodeEndpoint,
         publisherApiOrigin: norm.publisherApiOrigin,
         zoneId: z,
-        siteId: node.getAttribute('data-site') || norm.siteId,
+        siteId: (node.getAttribute && (node.getAttribute('data-adsos-site') || node.getAttribute('data-site'))) || norm.siteId,
         locale: norm.locale,
-        format: node.getAttribute('data-adsos-format') || norm.format,
+        format: (node.getAttribute && node.getAttribute('data-adsos-format')) || norm.format,
         renderOptions: { sandbox: norm.sandbox },
         slot: node,
         consent: consent
       };
-      var pres = node.getAttribute('data-adsos-presentation') || node.getAttribute('data-presentation') || norm.presentation;
+      var pres = (node.getAttribute && (node.getAttribute('data-adsos-presentation') || node.getAttribute('data-presentation'))) || norm.presentation;
       if (pres) cfg.presentation = pres;
-      var b = node.getAttribute('data-brand') || norm.brandId;
+      var b = (node.getAttribute && (node.getAttribute('data-adsos-brand') || node.getAttribute('data-brand'))) || norm.brandId;
       if (b) cfg.brandId = b;
+      var evOrig = (node.getAttribute && node.getAttribute('data-adsos-events-origin')) || norm.eventsOrigin;
+      if (evOrig) cfg.eventsOrigin = evOrig;
+      var probeUrl = (node.getAttribute && node.getAttribute('data-adsos-probe')) || norm.probeScriptUrl;
+      if (probeUrl) cfg.probeScriptUrl = probeUrl;
+      var compGrp = node.getAttribute && node.getAttribute('data-adsos-companion-group');
+      if (compGrp) cfg.companionGroup = compGrp;
+      var lazyM = node.getAttribute && node.getAttribute('data-adsos-lazy-margin');
+      if (lazyM !== null && lazyM !== undefined && String(lazyM).trim() !== '') cfg.lazyLoadMarginPx = Number(lazyM);
       void root.AdsOS.init(cfg);
     }
     if (!initialized && norm.zoneId) {
@@ -576,15 +610,17 @@
     if (adsReady) {
       maybeStartZones();
     } else {
-      loadScriptWithFallback(scriptBase + '/sdk/adsos.js', sdkBase + '/sdk/adsos.js', function () {
+      var primarySdkSrc = norm.sdkUrl || (scriptBase + '/sdk/adsos.js');
+      loadScriptWithFallback(primarySdkSrc, sdkBase + '/sdk/adsos.js', function () {
         adsReady = true;
         maybeStartZones();
-      });
+      }, undefined, norm.sdkUrl ? norm.sdkSri : '');
     }
   }
 
   root.AdsOS4Shopify = {
     ALLOWED_PROXY_PATHS: ALLOWED_PROXY_PATHS,
+    isAllowedProxyPath: isAllowedProxyPath,
     SHOPIFY_WEBHOOK_PATH: SHOPIFY_WEBHOOK_PATH,
     boot: bootShopifyEmbed,
     isConsentGrantedForTracking: isConsentGrantedForTracking,

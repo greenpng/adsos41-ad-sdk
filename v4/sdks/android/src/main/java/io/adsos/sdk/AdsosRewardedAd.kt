@@ -35,6 +35,8 @@ class AdsosRewardedAd(
     private val client: AdsosClient,
     private val locale: String = "en",
 ) {
+    enum class RewardPhase { WATCHING, VERIFYING, GRANTED, REJECTED }
+
     data class RewardItem(
         val type: String = "coins",
         val amount: Int = 1,
@@ -50,8 +52,11 @@ class AdsosRewardedAd(
     private var creativeContainer: FrameLayout? = null
     private var endCardView: View? = null
     private var remainingSeconds: Int = 5
+    private var rewardPhase: RewardPhase = RewardPhase.WATCHING
     private var rewardUnlocked: Boolean = false
     private var rewardDispatched: Boolean = false
+    private var foreground: Boolean = true
+    private var mediaFailed: Boolean = false
     private var muted: Boolean = true
     private var isShowing: Boolean = false
     private var impressionTracked: Boolean = false
@@ -60,6 +65,7 @@ class AdsosRewardedAd(
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     var allowRichMediaMraid: Boolean = true
+    var verifyRewardWithServer: Boolean = false
     var rewardItem: RewardItem = RewardItem(type = "coins", amount = 100)
     private var hasDecisionRewardPolicy: Boolean = false
     var countdownSecondsOverride: Int? = null
@@ -69,6 +75,7 @@ class AdsosRewardedAd(
     var onAdShown: ((AdsosClient.Decision) -> Unit)? = null
     var onAdClicked: ((String) -> Unit)? = null
     var onUserEarnedReward: ((RewardItem) -> Unit)? = null
+    var onRewardRejected: ((String) -> Unit)? = null
     var onAdDismissed: (() -> Unit)? = null
 
     private val countdownRunnable = object : Runnable {
@@ -83,8 +90,18 @@ class AdsosRewardedAd(
 
     fun isReady(): Boolean = loadedDecision != null
     fun isMuted(): Boolean = muted
+    fun getRewardPhase(): RewardPhase = rewardPhase
     fun isRewardUnlocked(): Boolean = rewardUnlocked
     fun getRemainingSeconds(): Int = remainingSeconds
+    fun setForeground(active: Boolean) { foreground = active }
+    fun onMediaError(posterOnly: Boolean = false) {
+        if (rewardUnlocked) return
+        mediaFailed = true
+        rewardPhase = RewardPhase.REJECTED
+        mainHandler.removeCallbacks(countdownRunnable)
+        updateRewardPillVisual()
+        onRewardRejected?.invoke(if (posterOnly) "poster_only" else "media_error")
+    }
     fun isEndCardVisible(): Boolean = endCardView?.visibility == View.VISIBLE
     internal fun getRewardPillView(): TextView? = rewardPillView
     internal fun getMuteButtonView(): TextView? = muteButtonView
@@ -118,8 +135,11 @@ class AdsosRewardedAd(
         loadedDecision = decision
         activeStyle = styleOverride ?: AdsosStyleTokens.resolve(decision, systemDark = true)
         impressionTracked = false
+        rewardPhase = RewardPhase.WATCHING
         rewardUnlocked = false
         rewardDispatched = false
+        foreground = true
+        mediaFailed = false
         decision.zoneControls?.videoStartMuted?.let { muted = it }
         val rp = decision.rewardPolicy
         if (rp != null) {
@@ -377,6 +397,9 @@ class AdsosRewardedAd(
     }
 
     fun tickCountdown(): Int {
+        if (!foreground || mediaFailed || rewardPhase != RewardPhase.WATCHING) {
+            return remainingSeconds
+        }
         if (remainingSeconds > 0) {
             remainingSeconds -= 1
         }
@@ -389,10 +412,40 @@ class AdsosRewardedAd(
     }
 
     fun completeReward() {
+        if (mediaFailed || rewardUnlocked) return
         remainingSeconds = 0
+        val d = loadedDecision
+        if (verifyRewardWithServer && d != null) {
+            rewardPhase = RewardPhase.VERIFYING
+            updateRewardPillVisual()
+            ioExecutor.execute {
+                val res = runCatching { client.trackRewardComplete(d) }.getOrNull()
+                mainHandler.post {
+                    if (res != null && res.rewardClaimed) {
+                        rewardPhase = RewardPhase.GRANTED
+                        rewardUnlocked = true
+                        updateRewardPillVisual()
+                        showEndCard()
+                        if (!rewardDispatched) {
+                            rewardDispatched = true
+                            onUserEarnedReward?.invoke(rewardItem)
+                        }
+                    } else {
+                        rewardPhase = RewardPhase.REJECTED
+                        updateRewardPillVisual()
+                        onRewardRejected?.invoke(res?.rewardStatus?.ifEmpty { "server_rejected" } ?: "network_error")
+                    }
+                }
+            }
+            return
+        }
+        rewardPhase = RewardPhase.GRANTED
         rewardUnlocked = true
         updateRewardPillVisual()
         showEndCard()
+        if (d != null) {
+            ioExecutor.execute { runCatching { client.trackRewardComplete(d) } }
+        }
         if (!rewardDispatched) {
             rewardDispatched = true
             onUserEarnedReward?.invoke(rewardItem)
@@ -448,7 +501,23 @@ class AdsosRewardedAd(
     private fun updateRewardPillVisual() {
         val pill = rewardPillView ?: return
         val label = rewardTargetLabel()
-        if (rewardUnlocked) {
+        if (rewardPhase == RewardPhase.VERIFYING) {
+            pill.text = "Verifying $label…"
+            pill.setTextColor(activeStyle.badgeTextColorInt())
+            pill.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpFloat(999f)
+                setColor(activeStyle.badgeBgColorInt())
+            }
+        } else if (rewardPhase == RewardPhase.REJECTED) {
+            pill.text = "$label Unavailable"
+            pill.setTextColor(Color.WHITE)
+            pill.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dpFloat(999f)
+                setColor(0xFFDC2626.toInt())
+            }
+        } else if (rewardUnlocked) {
             pill.text = "$label Unlocked ✓"
             pill.setTextColor(0xFF0F172A.toInt())
             pill.background = GradientDrawable().apply {

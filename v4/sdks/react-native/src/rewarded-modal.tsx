@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, Linking, Modal, Pressable, Text, View } from 'react-native';
+import { AppState, Image, Linking, Modal, Pressable, Text, View } from 'react-native';
 import {
   AdsosRnConfig,
   COMPLIANCE_I18N_LABELS,
@@ -13,8 +13,10 @@ import {
   resolveZoneControls,
   trackClick,
   trackImpression,
-  trackVastComplete,
+  trackVastCompleteWithResult,
 } from './index';
+
+export type RewardedState = 'watching' | 'verifying' | 'granted' | 'rejected';
 
 export interface RewardGrantPayload {
   amount: number;
@@ -32,6 +34,7 @@ export interface AdsosRewardedModalProps {
   inline?: boolean;
   initialCompleted?: boolean;
   onUserEarnedReward?: (decision: Decision, reward: RewardGrantPayload) => void;
+  onRewardRejected?: (decision: Decision, reason: string) => void;
   onClose?: (completed: boolean) => void;
   onOpenLanding?: (url: string) => void;
   onReportFeedback?: (decision: Decision, reasonCode: string, action: string) => void;
@@ -54,6 +57,7 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
     inline = false,
     initialCompleted = false,
     onUserEarnedReward,
+    onRewardRejected,
     onClose,
     onOpenLanding,
     onReportFeedback,
@@ -61,18 +65,38 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
 
   const totalSec = Math.max(1, Math.floor(decision?.durationSec ?? durationSec));
   const [remaining, setRemaining] = useState(initialCompleted ? 0 : totalSec);
+  const [rewardState, setRewardState] = useState<RewardedState>(initialCompleted ? 'granted' : 'watching');
   const [unlocked, setUnlocked] = useState(initialCompleted);
   const [showFeedback, setShowFeedback] = useState(false);
   const rewardSentRef = useRef(false);
+  const appActiveRef = useRef(true);
+  const mediaFailedRef = useRef(false);
+  const mediaReadyRef = useRef(Boolean(!decision?.imageUrl && !decision?.videoUrl));
 
-  const grantReward = (current: Decision) => {
-    if (rewardSentRef.current) return;
+  const verifyAndGrantReward = async (current: Decision) => {
+    if (rewardSentRef.current || mediaFailedRef.current) return;
     rewardSentRef.current = true;
-    setUnlocked(true);
     setRemaining(0);
     if (config) {
-      void trackVastComplete(config, current, 10000);
+      setRewardState('verifying');
+      try {
+        const eventType = current.videoUrl ? 'vast_complete' : 'reward_complete';
+        const res = await trackVastCompleteWithResult(config, current, 10000, eventType);
+        if (!res.rewardClaimed) {
+          setRewardState('rejected');
+          setUnlocked(false);
+          onRewardRejected?.(current, res.rewardStatus || `http_${res.status}`);
+          return;
+        }
+      } catch (_) {
+        setRewardState('rejected');
+        setUnlocked(false);
+        onRewardRejected?.(current, 'network_error');
+        return;
+      }
     }
+    setRewardState('granted');
+    setUnlocked(true);
     const rp = resolveRewardDisplay(current, locale);
     onUserEarnedReward?.(current, {
       amount: rp.hasPolicy && rp.rewardAmount > 0 ? rp.rewardAmount : (current.rewardAmount ?? rewardAmount),
@@ -83,28 +107,41 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
   useEffect(() => {
     if (!visible || !decision) return;
     rewardSentRef.current = false;
+    mediaFailedRef.current = false;
+    mediaReadyRef.current = Boolean(!decision.imageUrl && !decision.videoUrl);
+    appActiveRef.current = !AppState || !AppState.currentState || AppState.currentState === 'active';
     setShowFeedback(false);
     if (config) {
       void trackImpression(config, decision, true);
     }
     if (initialCompleted) {
-      grantReward(decision);
+      void verifyAndGrantReward(decision);
       return;
     }
     const sec = Math.max(1, Math.floor(decision.durationSec ?? durationSec));
     setRemaining(sec);
+    setRewardState('watching');
     setUnlocked(false);
+    const sub = AppState && typeof AppState.addEventListener === 'function'
+      ? AppState.addEventListener('change', (nextState: string) => {
+          appActiveRef.current = nextState === 'active';
+        })
+      : null;
     const id = setInterval(() => {
+      if (!appActiveRef.current || mediaFailedRef.current || !mediaReadyRef.current) return;
       setRemaining((prev) => {
         if (prev <= 1) {
           clearInterval(id);
-          grantReward(decision);
+          void verifyAndGrantReward(decision);
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      sub?.remove?.();
+    };
   }, [visible, decision?.requestId, durationSec, initialCompleted, config]);
 
   if (!visible || !decision) return null;
@@ -119,7 +156,11 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
   const ctaText = decision.cta || (isZh ? '立即领取' : 'Install & Claim');
   const promoCode = String(decision.promoCode || decision.promo_code || '').trim().slice(0, 40);
   const rp = resolveRewardDisplay(decision, locale);
-  const capsuleText = unlocked ? rp.formatUnlocked() : rp.formatWatching(remaining);
+  const capsuleText = rewardState === 'verifying'
+    ? (isZh ? '奖励验证中…' : 'Verifying reward…')
+    : (rewardState === 'rejected'
+        ? (isZh ? '奖励未发放' : 'Reward unavailable')
+        : (unlocked ? rp.formatUnlocked() : rp.formatWatching(remaining)));
 
   const handleCtaPress = () => {
     const clickPlan = resolveDualTrackClick(decision);
@@ -323,7 +364,18 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
           <View>
             <View style={{ width: '100%', height: 210, backgroundColor: '#020617', justifyContent: 'center', alignItems: 'center' }}>
               {decision.imageUrl ? (
-                <Image source={{ uri: decision.imageUrl }} style={{ width: '100%', height: 210 }} resizeMode="cover" />
+                <Image
+                  source={{ uri: decision.imageUrl }}
+                  style={{ width: '100%', height: 210 }}
+                  resizeMode="cover"
+                  onLoad={() => { mediaReadyRef.current = true; }}
+                  onError={() => {
+                    mediaFailedRef.current = true;
+                    mediaReadyRef.current = false;
+                    setRewardState('rejected');
+                    onRewardRejected?.(decision, 'media_error');
+                  }}
+                />
               ) : (
                 <Text style={{ color: '#f8fafc', fontSize: 16, fontWeight: '700', paddingHorizontal: 16, textAlign: 'center' }}>
                   {decision.title || sponsorName}

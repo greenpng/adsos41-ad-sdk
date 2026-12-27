@@ -189,6 +189,24 @@ final class Adsos4 extends CMSPlugin
         return '';
     }
 
+    private static function resolveAllowedContentType(string $cleanPath): ?string
+    {
+        if (isset(self::ALLOWED_PATHS[$cleanPath])) {
+            return self::ALLOWED_PATHS[$cleanPath];
+        }
+        if (str_contains($cleanPath, '//')) {
+            return null;
+        }
+        if (preg_match('#^/sdk/v[0-9A-Za-z._-]{1,32}/[A-Za-z0-9._-]+\.(js|mjs|json|css|map)$#', $cleanPath, $m) ||
+            preg_match('#^/sdk/custom/[0-9a-f]{64}/[A-Za-z0-9._/-]+\.(js|mjs|json|css|map)$#', $cleanPath, $m)) {
+            $ext = strtolower($m[1]);
+            if ($ext === 'css') return 'text/css; charset=utf-8';
+            if ($ext === 'json' || $ext === 'map') return 'application/json';
+            return 'application/javascript; charset=utf-8';
+        }
+        return null;
+    }
+
     public function proxyRequest(string $method, string $path, string $body = ''): array
     {
         $cfg        = $this->getSettings();
@@ -204,7 +222,8 @@ final class Adsos4 extends CMSPlugin
             return ['status' => 403, 'content_type' => 'application/json', 'body' => '{"ok":false,"error":"forbidden_proxy_path"}'];
         }
         $cleanPath = '/' . ltrim($pathOnly, '/');
-        if (!isset(self::ALLOWED_PATHS[$cleanPath]) || $cfg['display_origin'] === '' || empty($cfg['anti_adblock_proxy'])) {
+        $defaultCt = self::resolveAllowedContentType($cleanPath);
+        if ($defaultCt === null || $cfg['display_origin'] === '' || empty($cfg['anti_adblock_proxy'])) {
             return ['status' => 403, 'content_type' => 'application/json', 'body' => '{"ok":false,"error":"forbidden_proxy_path"}'];
         }
         if ($normMethod === 'OPTIONS') {
@@ -249,7 +268,7 @@ final class Adsos4 extends CMSPlugin
             : $http->get($url, $headers, 5);
         return [
             'status'       => (int) $resp->code,
-            'content_type' => self::ALLOWED_PATHS[$cleanPath],
+            'content_type' => $defaultCt,
             'body'         => (string) $resp->body,
         ];
     }

@@ -41,6 +41,23 @@ class Adsos4ProxyController extends ControllerBase {
     '/v1/public/privacy/visitor-dsar' => 'application/json',
   ];
 
+  private static function resolveAllowedContentType(string $norm): ?string {
+    if (isset(self::ALLOWED_PATHS[$norm])) {
+      return self::ALLOWED_PATHS[$norm];
+    }
+    if (\str_contains($norm, '//')) {
+      return NULL;
+    }
+    if (\preg_match('#^/sdk/v[0-9A-Za-z._-]{1,32}/[A-Za-z0-9._-]+\.(js|mjs|json|css|map)$#', $norm, $m) ||
+      \preg_match('#^/sdk/custom/[0-9a-f]{64}/[A-Za-z0-9._/-]+\.(js|mjs|json|css|map)$#', $norm, $m)) {
+      $ext = \strtolower($m[1]);
+      if ($ext === 'css') return 'text/css; charset=utf-8';
+      if ($ext === 'json' || $ext === 'map') return 'application/json';
+      return 'application/javascript; charset=utf-8';
+    }
+    return NULL;
+  }
+
   public function proxy(Request $request, string $path): Response {
     $cfg = \adsos4_publisher_get_settings();
     $origin = $cfg['display_origin'];
@@ -54,7 +71,8 @@ class Adsos4ProxyController extends ControllerBase {
       return new Response('{"ok":false,"error":"forbidden_proxy_path"}', 403, ['Content-Type' => 'application/json']);
     }
     $norm = '/' . ltrim($path, '/');
-    if (!$antiAdblock || $origin === '' || !isset(self::ALLOWED_PATHS[$norm])) {
+    $defaultCt = self::resolveAllowedContentType($norm);
+    if (!$antiAdblock || $origin === '' || $defaultCt === NULL) {
       return new Response('{"ok":false,"error":"forbidden_proxy_path"}', 403, ['Content-Type' => 'application/json']);
     }
     if ($method === 'OPTIONS') {
@@ -97,7 +115,7 @@ class Adsos4ProxyController extends ControllerBase {
       'headers' => $headers,
       'body' => $method === 'POST' ? (string) $request->getContent() : NULL,
     ]);
-    $ct = $resp->getHeaderLine('Content-Type') ?: self::ALLOWED_PATHS[$norm];
+    $ct = $resp->getHeaderLine('Content-Type') ?: $defaultCt;
     return new Response((string) $resp->getBody(), $resp->getStatusCode(), ['Content-Type' => $ct]);
   }
 

@@ -194,17 +194,41 @@ function adsos4_render_zone_block( array $attributes = array(), string $content 
 		? 'position:relative;width:100%;max-width:100%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
 		: sprintf( 'position:relative;width:%dpx;height:%dpx;max-width:100%%;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;', max( 1, $width ), max( 1, $height ) );
 	$pres_attr = $is_fluid ? sprintf( ' data-adsos-presentation="%s"', esc_attr( 'native' === strtolower( $format ) ? 'native_widget' : $format ) ) : '';
+	$extra_attrs = '';
+	if ( ! empty( $attributes['companionGroup'] ) ) {
+		$extra_attrs .= sprintf( ' data-adsos-companion-group="%s"', esc_attr( sanitize_text_field( (string) $attributes['companionGroup'] ) ) );
+	}
+	if ( isset( $attributes['lazyMargin'] ) && '' !== (string) $attributes['lazyMargin'] ) {
+		$extra_attrs .= sprintf( ' data-adsos-lazy-margin="%s"', esc_attr( (string) absint( $attributes['lazyMargin'] ) ) );
+	}
+	if ( ! empty( $attributes['eventsOrigin'] ) ) {
+		$extra_attrs .= sprintf( ' data-adsos-events-origin="%s"', esc_attr( esc_url_raw( (string) $attributes['eventsOrigin'] ) ) );
+	}
+	if ( ! empty( $attributes['probeUrl'] ) ) {
+		$extra_attrs .= sprintf( ' data-adsos-probe="%s"', esc_attr( esc_url_raw( (string) $attributes['probeUrl'] ) ) );
+	}
+	if ( ! empty( $attributes['sdkUrl'] ) ) {
+		$extra_attrs .= sprintf( ' data-adsos-sdk-url="%s"', esc_attr( esc_url_raw( (string) $attributes['sdkUrl'] ) ) );
+	}
+	if ( ! empty( $attributes['sdkSri'] ) ) {
+		$extra_attrs .= sprintf( ' data-adsos-sdk-sri="%s"', esc_attr( sanitize_text_field( (string) $attributes['sdkSri'] ) ) );
+	}
 
 	return sprintf(
-		'<div id="%s" class="adsos4-zone" data-brand="%s" data-zone="%s" data-site="%s" data-locale="%s" data-cmp="%s" data-format="%s"%s style="%s"></div>',
+		'<div id="%s" class="adsos4-zone" data-brand="%s" data-adsos-brand="%s" data-zone="%s" data-adsos-zone="%s" data-site="%s" data-adsos-site="%s" data-adsos-endpoint="%s" data-locale="%s" data-cmp="%s" data-format="%s"%s%s style="%s"></div>',
 		esc_attr( $slot_id ),
 		esc_attr( $brand_id ),
+		esc_attr( $brand_id ),
+		esc_attr( $zone_id ),
 		esc_attr( $zone_id ),
 		esc_attr( $site_id ),
+		esc_attr( $site_id ),
+		esc_attr( $endpoint ),
 		esc_attr( $locale ),
 		esc_attr( $cmp_mode ),
 		esc_attr( $format ),
 		$pres_attr,
+		$extra_attrs,
 		esc_attr( $slot_style )
 	);
 }
@@ -439,15 +463,25 @@ function adsos4_allowed_proxy_spec( string $method, string $path ): array {
 		'/v1/public/cmp/receipt'          => 'application/json',
 		'/v1/public/privacy/visitor-dsar' => 'application/json',
 	);
-	if ( ! isset( $types[ $norm_path ] ) ) {
-		return array();
+	$ct = $types[ $norm_path ] ?? '';
+	if ( '' === $ct ) {
+		if ( false !== strpos( $norm_path, '//' ) ) {
+			return array();
+		}
+		if ( preg_match( '#^/sdk/v[0-9A-Za-z._-]{1,32}/[A-Za-z0-9._-]+\.(js|mjs|json|css|map)$#', $norm_path, $m ) ||
+			preg_match( '#^/sdk/custom/[0-9a-f]{64}/[A-Za-z0-9._/-]+\.(js|mjs|json|css|map)$#', $norm_path, $m ) ) {
+			$ext = strtolower( $m[1] );
+			$ct  = ( 'css' === $ext ) ? 'text/css; charset=utf-8' : ( ( 'json' === $ext || 'map' === $ext ) ? 'application/json' : 'application/javascript; charset=utf-8' );
+		} else {
+			return array();
+		}
 	}
 	$req_uri = $norm_path . ( '' !== $query_str ? '?' . $query_str : '' );
 	return array(
 		'method'       => $norm_method,
 		'path'         => $norm_path,
 		'request_uri'  => $req_uri,
-		'content_type' => $types[ $norm_path ],
+		'content_type' => $ct,
 	);
 }
 

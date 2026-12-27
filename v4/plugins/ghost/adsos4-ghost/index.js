@@ -36,6 +36,21 @@ const ALLOWED_PROXY_PATHS = new Set([
 ]);
 
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'OPTIONS']);
+const VERSIONED_SDK_RE = /^\/sdk\/v[0-9A-Za-z._-]{1,32}\/[A-Za-z0-9._-]+\.(js|mjs|json|css|map)$/;
+const CUSTOM_SDK_RE = /^\/sdk\/custom\/[0-9a-f]{64}\/[A-Za-z0-9._/-]+\.(js|mjs|json|css|map)$/;
+
+function resolveAllowedProxyContentType(cleanPath) {
+  if (ALLOWED_PROXY_PATHS.has(cleanPath)) {
+    return cleanPath.endsWith('.js') ? 'application/javascript; charset=utf-8' : 'application/json';
+  }
+  if (cleanPath.includes('//')) return '';
+  const m = cleanPath.match(VERSIONED_SDK_RE) || cleanPath.match(CUSTOM_SDK_RE);
+  if (!m) return '';
+  const ext = m[1].toLowerCase();
+  if (ext === 'css') return 'text/css; charset=utf-8';
+  if (ext === 'json' || ext === 'map') return 'application/json';
+  return 'application/javascript; charset=utf-8';
+}
 
 function loadBundledConfig() {
   try {
@@ -144,7 +159,8 @@ function strictTLSProxyRequest(displayOrigin, brandId, method, pathAndQuery, bod
       return resolve({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden_proxy_path"}' });
     }
     const cleanPath = '/' + pathPart.replace(/^\/+/, '');
-    if (!ALLOWED_PROXY_PATHS.has(cleanPath)) {
+    const defaultCt = resolveAllowedProxyContentType(cleanPath);
+    if (!defaultCt) {
       return resolve({ status: 403, contentType: 'application/json', body: '{"ok":false,"error":"forbidden_proxy_path"}' });
     }
     if (normMethod === 'OPTIONS') {

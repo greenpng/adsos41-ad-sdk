@@ -359,6 +359,76 @@ class AdsosClient {
     ]);
   }
 
+  Future<Map<String, dynamic>> trackRewardComplete(
+    Map<String, dynamic> decision, {
+    int completionPctBps = 10000,
+    String? eventType,
+  }) async {
+    if (decision['passback'] == true) {
+      return {'status': 204, 'rewardClaimed': false, 'rewardStatus': 'passback', 'rewardId': ''};
+    }
+    final trackers = decision['trackers'] as Map<String, dynamic>? ?? const {};
+    final trackerUrl = (trackers['progress'] ?? trackers['complete'] ?? trackers['viewability'] ?? trackers['impression'] ?? '') as String;
+    final proof = parseProof(trackerUrl);
+    final hasVideo = ((decision['videoUrl'] as String?) ?? (decision['video_url'] as String?) ?? '').trim().isNotEmpty;
+    final evType = eventType ?? (hasVideo ? 'vast_complete' : 'reward_complete');
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await client.postUrl(buildEndpointUri('/v1/events/batch'));
+      req.headers.contentType = ContentType.json;
+      final effectiveBrand = _resolveEffectiveBrand(null);
+      if (effectiveBrand.isNotEmpty) {
+        req.headers.set('X-AdsOS-Brand-ID', effectiveBrand);
+      }
+      req.write(jsonEncode({
+        'events': [
+          {
+            'request_id': proof['rid'],
+            'event_type': evType,
+            'exp': proof['exp'],
+            'sig': proof['sig'],
+            'completion_pct_bps': completionPctBps,
+            'visible_ratio_bps': 10000,
+            'page_visible': _foreground,
+          },
+        ],
+      }));
+      final resp = await req.close();
+      final text = await utf8.decoder.bind(resp).join();
+      final httpOk = resp.statusCode >= 200 && resp.statusCode < 300;
+      bool? explicitClaim;
+      String rewardStatus = '';
+      String rewardId = '';
+      bool bodyExplicitFail = false;
+      try {
+        final decoded = jsonDecode(text);
+        if (decoded is Map<String, dynamic>) {
+          final results = decoded['results'];
+          final Map<dynamic, dynamic> first = (results is List && results.isNotEmpty && results.first is Map)
+              ? (results.first as Map)
+              : decoded;
+          if (first['reward_claimed'] is bool) explicitClaim = first['reward_claimed'] as bool;
+          else if (decoded['reward_claimed'] is bool) explicitClaim = decoded['reward_claimed'] as bool;
+          rewardStatus = ((first['reward_status'] ?? decoded['reward_status']) as String? ?? '').trim().toLowerCase();
+          rewardId = ((first['reward_id'] ?? decoded['reward_id']) as String? ?? '').trim();
+          bodyExplicitFail = first['ok'] == false || decoded['ok'] == false;
+        }
+      } catch (_) {}
+      final rejected = !httpOk || explicitClaim == false || rewardStatus == 'rejected' || rewardStatus == 'denied' || rewardStatus == 'invalid' || bodyExplicitFail;
+      final rp = decision['rewardPolicy'] ?? decision['reward_policy'];
+      final strictVerify = rp is Map && ((rp['verifyMode'] ?? rp['verify_mode'])?.toString().toLowerCase() == 'server_strict');
+      final claimed = !rejected && (explicitClaim == true || rewardStatus == 'claimed' || rewardStatus == 'replay' || (!strictVerify && explicitClaim == null && httpOk));
+      return {
+        'status': resp.statusCode,
+        'rewardClaimed': claimed,
+        'rewardStatus': rewardStatus,
+        'rewardId': rewardId,
+      };
+    } finally {
+      client.close();
+    }
+  }
+
   Future<int> reportAdFeedback({
     Map<String, dynamic>? decision,
     String reasonCode = 'misleading',

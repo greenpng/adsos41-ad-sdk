@@ -675,3 +675,97 @@ test('Cocos Creator Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promo
     srv.close();
   }
 });
+
+test('Cocos Creator Wave 40 P1-E: rewarded state machine (watching->verifying->granted|rejected, background pause, media error, server reject)', async () => {
+  let serverRewardClaimed = false;
+  let serverStatus = 200;
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      if (req.url === '/v1/ad/request') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: body.requestId,
+            title: 'Quest Reward',
+            durationSec: 2,
+            videoUrl: 'https://cdn.example/quest.mp4',
+            rewardPolicy: { rewardItem: 'Coins', rewardAmount: 50, verifyMode: 'server_strict' },
+            trackers: {
+              impression: `https://ads.example/v1/imp?rid=${body.requestId}&exp=1999999999&sig=i`,
+              viewability: `https://ads.example/v1/view?rid=${body.requestId}&exp=1999999999&sig=v`,
+              click: `https://ads.example/v1/click?rid=${body.requestId}&exp=1999999999&sig=c`,
+            },
+          },
+        }));
+        return;
+      }
+      res.writeHead(serverStatus, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: serverStatus < 400,
+        results: [{
+          ok: serverStatus < 400,
+          reward_claimed: serverRewardClaimed,
+          reward_status: serverRewardClaimed ? 'claimed' : 'rejected',
+        }],
+      }));
+    });
+  });
+
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const client = new AdsosClient({ endpoint: `http://127.0.0.1:${port}` });
+
+    // 1. Background pause freezes countdown, and server reward_claimed=false rejects without setting rewardGranted=true!
+    let earned = 0;
+    const rejectedReasons: string[] = [];
+    const rew1 = new AdsosRewardedAd(client, {
+      onRewardEarned: () => { earned++; },
+      onRewardRejected: (_d, reason) => { rejectedReasons.push(reason); },
+    });
+    await rew1.load('s1', 'z1');
+    await rew1.show();
+    assert.equal(rew1.getRewardState(), 'watching');
+    rew1.setForeground(false);
+    await rew1.tickCountdown(5000);
+    assert.equal(rew1.getRemainingSec(), 2, 'countdown must pause while backgrounded');
+    rew1.setForeground(true);
+    await rew1.tickCountdown(2000);
+    assert.equal(rew1.isRewardGranted(), false, 'rewardGranted MUST remain false when server returns reward_claimed=false');
+    assert.equal(rew1.getRewardState(), 'rejected');
+    assert.equal(earned, 0);
+    assert.equal(rejectedReasons[0], 'rejected');
+
+    // 2. Media error / poster_only immediately rejects and blocks grant
+    const rew2 = new AdsosRewardedAd(client, {
+      onRewardEarned: () => { earned++; },
+      onRewardRejected: (_d, reason) => { rejectedReasons.push(reason); },
+    });
+    await rew2.load('s1', 'z1');
+    await rew2.show();
+    rew2.onMediaError(true);
+    assert.equal(rew2.getRewardState(), 'rejected');
+    await rew2.tickCountdown(5000);
+    assert.equal(rew2.isRewardGranted(), false);
+    assert.equal(earned, 0);
+    assert.equal(rejectedReasons[1], 'poster_only');
+
+    // 3. Server reward_claimed=true transitions watching -> verifying -> granted cleanly
+    serverRewardClaimed = true;
+    const rew3 = new AdsosRewardedAd(client, {
+      onRewardEarned: () => { earned++; },
+    });
+    await rew3.load('s1', 'z1');
+    await rew3.show();
+    await rew3.tickCountdown(2000);
+    assert.equal(rew3.getRewardState(), 'granted');
+    assert.equal(rew3.isRewardGranted(), true);
+    assert.equal(earned, 1);
+  } finally {
+    srv.close();
+  }
+});

@@ -124,7 +124,11 @@ after_initialize do
           return render json: { ok: false, error: 'forbidden_proxy_path' }, status: 403
         end
         path = '/' + raw_path.sub(%r{^/+}, '').split('?').first.to_s
-        unless ALLOWED_PROXY_PATHS.include?(path)
+        dynamic_sdk = !path.include?('//') && (
+          path.match?(%r{\A/sdk/v[0-9A-Za-z._-]{1,32}/[A-Za-z0-9._-]+\.(?:js|mjs|json|css|map)\z}) ||
+          path.match?(%r{\A/sdk/custom/[0-9a-f]{64}/[A-Za-z0-9._/-]+\.(?:js|mjs|json|css|map)\z})
+        )
+        unless ALLOWED_PROXY_PATHS.include?(path) || dynamic_sdk
           return render json: { ok: false, error: 'forbidden_proxy_path' }, status: 403
         end
         if method == 'OPTIONS'

@@ -1,5 +1,13 @@
 import Foundation
 
+/// Explicit rewarded ad verification state (`watching -> verifying -> granted | rejected`).
+public enum AdsosRewardPhase: String, Equatable {
+    case watching
+    case verifying
+    case granted
+    case rejected
+}
+
 /// Reward granted upon full rewarded ad completion.
 public struct AdsosRewardItem: Equatable {
     public let type: String
@@ -491,8 +499,14 @@ public final class AdsosRewardedAd {
     public private(set) var totalDurationSeconds: Int = 15
     public private(set) var remainingSeconds: Int = 15
     public private(set) var isMuted: Bool = false
+    public private(set) var rewardPhase: AdsosRewardPhase = .watching
     public private(set) var hasEarnedReward: Bool = false
     public private(set) var isShowing: Bool = false
+    public private(set) var isForeground: Bool = true
+    public private(set) var mediaFailed: Bool = false
+    public var verifyRewardWithServer: Bool = false
+    private var resignObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
 
     public var rewardCapsuleText: String { overlayView?.rewardCapsuleText ?? "" }
     public var isEndCardVisible: Bool { overlayView?.isEndCardVisible ?? false }
@@ -503,6 +517,7 @@ public final class AdsosRewardedAd {
     public var onLoaded: ((AdsosClient.Decision) -> Void)?
     public var onShown: (() -> Void)?
     public var onUserEarnedReward: ((AdsosRewardItem) -> Void)?
+    public var onRewardRejected: ((String) -> Void)?
     public var onClicked: ((URL) -> Void)?
     public var onDismissed: (() -> Void)?
     public var onError: ((Error) -> Void)?
@@ -584,8 +599,26 @@ public final class AdsosRewardedAd {
         stage.layoutIfNeeded()
         overlayView = stage
         isShowing = true
+        isForeground = true
+        mediaFailed = false
+        rewardPhase = .watching
         shownAt = Date()
         rendered = true
+
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.setForeground(false) }
+        }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.setForeground(true) }
+        }
 
         Task { [client] in
             _ = try? await client.trackImpressionWithAnchor(dec, rendered: true)
@@ -600,6 +633,18 @@ public final class AdsosRewardedAd {
         cleanupBox.setTimer(timer)
     }
 
+    public func setForeground(_ active: Bool) {
+        isForeground = active
+    }
+
+    public func handleMediaError(posterOnly: Bool = false) {
+        guard !hasEarnedReward else { return }
+        mediaFailed = true
+        rewardPhase = .rejected
+        cleanupBox.invalidate()
+        onRewardRejected?(posterOnly ? "poster_only" : "media_error")
+    }
+
     public func toggleMute() {
         isMuted.toggle()
         overlayView?.updateMuteState(isMuted)
@@ -610,17 +655,52 @@ public final class AdsosRewardedAd {
             cleanupBox.invalidate()
             return
         }
+        guard isForeground && !mediaFailed && rewardPhase == .watching else {
+            return
+        }
         if remainingSeconds > 0 {
             remainingSeconds -= 1
         }
-        let unlocked = remainingSeconds <= 0
-        overlayView?.updateRewardState(remainingSeconds: remainingSeconds, totalSeconds: totalDurationSeconds, unlocked: unlocked)
-        if unlocked {
+        let finished = remainingSeconds <= 0
+        if finished {
             cleanupBox.invalidate()
+            if verifyRewardWithServer, let dec = decision {
+                rewardPhase = .verifying
+                Task { [weak self, client] in
+                    guard let self else { return }
+                    do {
+                        let res = try await client.trackRewardComplete(dec)
+                        await MainActor.run {
+                            if res.rewardClaimed {
+                                self.rewardPhase = .granted
+                                self.hasEarnedReward = true
+                                self.overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: self.totalDurationSeconds, unlocked: true)
+                                self.onUserEarnedReward?(self.rewardItem)
+                            } else {
+                                self.rewardPhase = .rejected
+                                self.onRewardRejected?(res.rewardStatus.isEmpty ? "server_rejected" : res.rewardStatus)
+                            }
+                        }
+                    } catch {
+                        await MainActor.run {
+                            self.rewardPhase = .rejected
+                            self.onRewardRejected?("network_error")
+                        }
+                    }
+                }
+                return
+            }
+            overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: totalDurationSeconds, unlocked: true)
             if !hasEarnedReward {
+                rewardPhase = .granted
                 hasEarnedReward = true
+                if let dec = decision {
+                    Task { [client] in _ = try? await client.trackRewardComplete(dec) }
+                }
                 onUserEarnedReward?(rewardItem)
             }
+        } else {
+            overlayView?.updateRewardState(remainingSeconds: remainingSeconds, totalSeconds: totalDurationSeconds, unlocked: false)
         }
     }
 
@@ -638,6 +718,8 @@ public final class AdsosRewardedAd {
 
     public func dismiss() {
         cleanupBox.invalidate()
+        if let obs = resignObserver { NotificationCenter.default.removeObserver(obs); resignObserver = nil }
+        if let obs = activeObserver { NotificationCenter.default.removeObserver(obs); activeObserver = nil }
         overlayView?.stopPlayback()
         overlayView?.removeFromSuperview()
         overlayView = nil
