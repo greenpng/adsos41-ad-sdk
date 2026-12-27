@@ -13,33 +13,45 @@
     :class="'adsos-mode-' + presentationMode"
     :style="rootStyle"
   >
-    <!-- 1. BANNER: Exact unclipped width x height + in-frame translucent corner pill (0px height inflation) -->
-    <view
-      v-if="presentationMode === 'banner'"
-      class="adsos-banner"
-      :style="bannerContainerStyle"
-      @tap="handleClick"
-    >
-      <image
-        v-if="decision.imageUrl"
-        :src="decision.imageUrl"
-        :mode="creativeImageMode"
-        class="adsos-banner-img"
-        :style="bannerImgStyle"
-        @load="onImageLoad"
-        @error="onImageError"
-      />
-      <view v-else class="adsos-banner-fallback">
-        <text class="adsos-banner-title">{{ decision.title || localizedLabels.adLabel }}</text>
+    <!-- 1. BANNER: Exact unclipped width x height; short <=60px strips dock pill cleanly above creative (0px CTA overlap) -->
+    <view v-if="presentationMode === 'banner'" class="adsos-banner-shell" :style="{ width: effectiveBannerWidth + 'px' }">
+      <view v-if="isShortStripBanner" class="adsos-strip-topbar">
+        <view class="adsos-corner-pill adsos-corner-pill-strip" @tap.stop="toggleFeedback">
+          <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+          <text v-if="decision.compliance && decision.compliance.ai_generated" class="adsos-ai-pill">AI</text>
+          <text
+            v-if="decision.compliance && decision.compliance.one_click_close_required"
+            class="adsos-pill-close"
+            @tap.stop="handleClose"
+          >×</text>
+        </view>
       </view>
-      <view class="adsos-corner-pill" @tap.stop="toggleFeedback">
-        <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
-        <text v-if="decision.compliance && decision.compliance.ai_generated" class="adsos-ai-pill">AI</text>
-        <text
-          v-if="decision.compliance && decision.compliance.one_click_close_required"
-          class="adsos-pill-close"
-          @tap.stop="handleClose"
-        >×</text>
+      <view
+        class="adsos-banner"
+        :style="bannerContainerStyle"
+        @tap="handleClick"
+      >
+        <image
+          v-if="decision.imageUrl"
+          :src="decision.imageUrl"
+          :mode="creativeImageMode"
+          class="adsos-banner-img"
+          :style="bannerImgStyle"
+          @load="onImageLoad"
+          @error="onImageError"
+        />
+        <view v-else class="adsos-banner-fallback">
+          <text class="adsos-banner-title">{{ decision.title || localizedLabels.adLabel }}</text>
+        </view>
+        <view v-if="!isShortStripBanner" class="adsos-corner-pill" @tap.stop="toggleFeedback">
+          <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+          <text v-if="decision.compliance && decision.compliance.ai_generated" class="adsos-ai-pill">AI</text>
+          <text
+            v-if="decision.compliance && decision.compliance.one_click_close_required"
+            class="adsos-pill-close"
+            @tap.stop="handleClose"
+          >×</text>
+        </view>
       </view>
     </view>
 
@@ -117,7 +129,7 @@
               <image
                 v-if="item.imageUrl"
                 :src="item.imageUrl"
-                mode="aspectFill"
+                mode="aspectFit"
                 class="adsos-dpa-img"
                 @load="onImageLoad"
                 @error="onImageError"
@@ -340,6 +352,9 @@ export default {
     effectiveBannerHeight() {
       const dh = Number(this.decision && this.decision.height);
       return dh > 0 ? dh : (this.height || 50);
+    },
+    isShortStripBanner() {
+      return this.presentationMode === 'banner' && this.effectiveBannerHeight <= 60;
     },
     bannerContainerStyle() {
       return Object.assign(
@@ -896,6 +911,21 @@ export default {
 }
 .adsos-corner-pill-inline {
   position: static;
+}
+.adsos-banner-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.adsos-strip-topbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 4px 2px;
+}
+.adsos-corner-pill-strip {
+  position: static;
+  border-radius: 8px 8px 0 0;
+  padding: 2px 7px;
 }
 .adsos-ai-pill {
   padding: 0 4px;

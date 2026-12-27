@@ -109,6 +109,11 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
     onClose?.();
   };
 
+  const heroAspectRatio =
+    decision.width && decision.height && decision.width > 0 && decision.height > 0
+      ? decision.width / decision.height
+      : 1.2;
+
   const content = (
     <View
       testID="adsos-interstitial-backdrop"
@@ -135,25 +140,24 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
           overflow: 'hidden',
         }}
       >
-        <View style={{ position: 'relative', width: '100%', height: 220, backgroundColor: '#0f172a' }}>
-          {decision.imageUrl ? (
-            <Image source={{ uri: decision.imageUrl }} style={{ width: '100%', height: 220 }} resizeMode="cover" />
-          ) : (
-            <View style={{ width: '100%', height: 220, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-              <Text style={{ color: '#f8fafc', fontSize: 18, fontWeight: '800', textAlign: 'center' }}>
-                {decision.title || sponsorName}
-              </Text>
-            </View>
-          )}
-
-          {/* Top-left translucent AdChoices pill */}
+        {/* Dedicated dark topbar holding AdChoices left and countdown/44x44 close right (0px overlay on creative) */}
+        <View
+          testID="adsos-interstitial-topbar"
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            backgroundColor: '#0f172a',
+            borderBottomWidth: 1,
+            borderBottomColor: 'rgba(255, 255, 255, 0.12)',
+          }}
+        >
           <Pressable
             onPress={() => setShowFeedback((v) => !v)}
             testID="adsos-interstitial-adchoices"
             style={{
-              position: 'absolute',
-              top: 10,
-              left: 10,
               paddingHorizontal: 8,
               paddingVertical: 4,
               borderRadius: 999,
@@ -163,7 +167,6 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
             <Text style={{ color: tokens.badgeText, fontSize: 11, fontWeight: '600' }}>{`${adBadgeText} · ⓘ`}</Text>
           </Pressable>
 
-          {/* Top-right countdown -> 44x44 circular close button */}
           {canClose ? (
             <Pressable
               onPress={handleClosePress}
@@ -171,13 +174,10 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
               accessibilityRole="button"
               accessibilityLabel="Close interstitial ad"
               style={{
-                position: 'absolute',
-                top: 10,
-                right: 10,
                 width: 44,
                 height: 44,
                 borderRadius: 22,
-                backgroundColor: 'rgba(15, 23, 42, 0.88)',
+                backgroundColor: 'rgba(255, 255, 255, 0.14)',
                 borderWidth: 1.5,
                 borderColor: 'rgba(255, 255, 255, 0.35)',
                 alignItems: 'center',
@@ -190,9 +190,6 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
             <View
               testID="adsos-interstitial-countdown"
               style={{
-                position: 'absolute',
-                top: 10,
-                right: 10,
                 width: 44,
                 height: 44,
                 borderRadius: 22,
@@ -204,6 +201,32 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
               }}
             >
               <Text style={{ color: '#f8fafc', fontSize: 13, fontWeight: '800' }}>{`${remaining}s`}</Text>
+            </View>
+          )}
+        </View>
+
+        <View
+          style={{
+            position: 'relative',
+            width: '100%',
+            aspectRatio: heroAspectRatio,
+            maxHeight: 300,
+            backgroundColor: '#0f172a',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          {decision.imageUrl ? (
+            <Image
+              source={{ uri: decision.imageUrl }}
+              style={{ width: '100%', height: '100%' }}
+              resizeMode="contain"
+            />
+          ) : (
+            <View style={{ width: '100%', height: 180, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+              <Text style={{ color: '#f8fafc', fontSize: 18, fontWeight: '800', textAlign: 'center' }}>
+                {decision.title || sponsorName}
+              </Text>
             </View>
           )}
         </View>
