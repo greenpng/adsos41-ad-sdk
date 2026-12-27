@@ -558,6 +558,8 @@ public final class AdsosClient {
         public let promoCode: String?
         public let products: [ProductItem]?
         public let hideAfterClickSec: Int?
+        public let width: Int?
+        public let height: Int?
 
         public struct Trackers: Codable {
             public let impression: String
@@ -584,7 +586,8 @@ public final class AdsosClient {
                     iconUrl: String? = nil, style: StyleDescriptor? = nil,
                     zoneControls: ZoneControls? = nil, rewardPolicy: RewardPolicy? = nil,
                     promoCode: String? = nil, products: [ProductItem]? = nil,
-                    hideAfterClickSec: Int? = nil) {
+                    hideAfterClickSec: Int? = nil,
+                    width: Int? = nil, height: Int? = nil) {
             self.requestId = requestId
             self.auctionId = auctionId
             self.campaignId = campaignId
@@ -617,6 +620,8 @@ public final class AdsosClient {
             self.promoCode = promoCode
             self.products = products
             self.hideAfterClickSec = hideAfterClickSec
+            self.width = width
+            self.height = height
         }
     }
 

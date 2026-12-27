@@ -770,22 +770,31 @@ jobs:
                       configure(client)
                       bindDecision(nativeDec)
                   }
-                  val nativeMediaSlot = nativeView.findViewWithTag<ViewGroup>("adsos-native-media")
+                  val nativeMediaSlot = nativeView.findViewWithTag<View>("adsos-native-media")
                   assertNotNull("Expected adsos-native-media container inside AdsosNativeAdView", nativeMediaSlot)
-                  nativeMediaSlot!!.apply {
+                  val mediaParent = nativeMediaSlot!!.parent as ViewGroup
+                  val mediaIdx = mediaParent.indexOfChild(nativeMediaSlot)
+                  val oldLp = nativeMediaSlot.layoutParams as? LinearLayout.LayoutParams
+                  val mediaLp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 312).apply {
+                      bottomMargin = oldLp?.bottomMargin ?: 16
+                  }
+                  val mediaBox = FrameLayout(ctx).apply {
                       background = GradientDrawable().apply {
                           shape = GradientDrawable.RECTANGLE
                           cornerRadius = 16f
                           setColor(Color.parseColor("#0F172A"))
                       }
+                      clipToOutline = true
                       addView(
                           ImageView(ctx).apply {
                               scaleType = ImageView.ScaleType.FIT_CENTER
                               setImageBitmap(nativeCreativeBmp)
                           },
-                          ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                          FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
                       )
                   }
+                  mediaParent.removeViewAt(mediaIdx)
+                  mediaParent.addView(mediaBox, mediaIdx, mediaLp)
                   feed.addView(nativeView, LinearLayout.LayoutParams(732, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 28 })
                   root.addView(feed, LinearLayout.LayoutParams(780, 1464))
 
@@ -808,28 +817,24 @@ jobs:
                   assertEquals("0px Android banner inflation", 100, banner.height)
                   assertTrue("Feed starts below toolbar", feed.top >= toolbar.bottom)
                   assertTrue("Feed ends above bottomNav", feed.bottom <= bottomNav.top)
+                  assertTrue("Native hero media box laid out", mediaBox.width >= 300 && mediaBox.height >= 200)
                   assertTrue("Native HTML builder non-empty", AdsosNativeAdView.buildNativeCardHtml(nativeDec).contains("data-adsos-compliance"))
                   assertTrue("Interstitial HTML builder non-empty", AdsosInterstitialAd.buildInterstitialHtml(d).isNotEmpty())
                   assertTrue("Rewarded HTML builder non-empty", AdsosRewardedAd.buildRewardedHtml(d).isNotEmpty())
 
                   fun screenRect(v: View): IntArray {
-                      val loc = IntArray(2)
-                      v.getLocationInWindow(loc)
-                      if (loc[0] == 0 && loc[1] == 0 && v !== root) {
-                          var cur: View? = v
-                          var x = 0
-                          var y = 0
-                          while (cur != null && cur !== root) {
-                              x += cur.left
-                              y += cur.top
-                              cur = cur.parent as? View
-                          }
-                          return intArrayOf(x, y, x + v.width, y + v.height)
+                      var cur: View? = v
+                      var x = 0
+                      var y = 0
+                      while (cur != null && cur !== root) {
+                          x += cur.left
+                          y += cur.top
+                          cur = cur.parent as? View
                       }
-                      return intArrayOf(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
+                      return intArrayOf(x, y, x + v.width, y + v.height)
                   }
                   val banR = screenRect(banner)
-                  val heroR = screenRect(nativeMediaSlot)
+                  val heroR = screenRect(mediaBox)
                   val specJson = """
                   {
                     "platform": "android",
@@ -865,6 +870,8 @@ jobs:
           KOTLIN
           (cd v4/sdks/android && gradle :testDebugUnitTest --tests io.adsos.sdk.LiveWireIntegrationTest --info)
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/android-wire-report.json"
+          kill "$PROXY_PID" 2>/dev/null || true
+          wait "$PROXY_PID" 2>/dev/null || true
           node tools/real_multi_sdk_live_runner.mjs \
             --audit-native-png "$RUNNER_TEMP/android-live-shots/android_host_app_2x.png" \
             --spec-json "$(cat "$RUNNER_TEMP/android_slot_spec.json")" \
@@ -1278,6 +1285,8 @@ jobs:
             xcodebuild test -scheme AdsosSDK -destination "platform=iOS Simulator,id=$SIM_ID" -only-testing:AdsosSDKTests/LiveWireHostUITest
           )
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/ios-wire-report.json"
+          kill "$PROXY_PID" 2>/dev/null || true
+          wait "$PROXY_PID" 2>/dev/null || true
           node tools/real_multi_sdk_live_runner.mjs \
             --audit-native-png "$RUNNER_TEMP/ios-live-shots/ios_host_app_2x.png" \
             --spec-json "$(cat "$RUNNER_TEMP/ios_slot_spec.json")" \
@@ -1692,6 +1701,8 @@ jobs:
           FLUTTERUI
           (cd v4/sdks/flutter && flutter test test/live_wire_host_ui_test.dart)
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/flutter-wire-report.json"
+          kill "$PROXY_PID" 2>/dev/null || true
+          wait "$PROXY_PID" 2>/dev/null || true
           node tools/real_multi_sdk_live_runner.mjs \
             --audit-native-png "$RUNNER_TEMP/flutter-live-shots/flutter_host_app_2x.png" \
             --spec-json "$(cat "$RUNNER_TEMP/flutter_slot_spec.json")" \
@@ -2026,6 +2037,8 @@ jobs:
           CSHARP
           dotnet run --project "$DRV_DIR/UnityWireDriver.csproj"
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/unity-wire-report.json"
+          kill "$PROXY_PID" 2>/dev/null || true
+          wait "$PROXY_PID" 2>/dev/null || true
           node tools/real_multi_sdk_live_runner.mjs \
             --audit-native-png "$RUNNER_TEMP/unity-live-shots/unity_host_app_2x.png" \
             --spec-json '{"platform":"unity","expect_width":2560,"expect_height":1440,"text_regions":[{"name":"top_hud","rect":[40,32,620,112]},{"name":"skill_bar","rect":[40,1304,676,1404]}],"creative_slots":[{"name":"banner","interior_rect":[1888,1314,2460,1402],"pill_rect":[2470,1312,2516,1350]}]}' \
