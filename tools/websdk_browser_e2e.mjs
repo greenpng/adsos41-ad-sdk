@@ -3045,18 +3045,26 @@ async function runLiveClusterMode(args, pw) {
               occludedLinks.push((link.textContent || link.getAttribute('href') || '').trim().slice(0, 40));
             }
           }
-          // Exercise async Mute dismissal on one visible dismissible slot and await live /v1/public/ad-feedback ACK
+          // Exercise async Mute dismissal on one visible open inline slot and await live /v1/public/ad-feedback ACK
           let dismissChecked = false;
           let dismissPersisted = true;
           const fbTriggers = Array.from(document.querySelectorAll('[data-adsos-feedback="1"]'));
           const fbTrigger = fbTriggers.find((el) => {
+            const slot = el.closest('[data-adsos-zone], [id^="slot-"]');
+            if (slot && (slot.getAttribute('data-adsos-closed') === '1' || slot.getAttribute('data-adsos-muted') === '1')) return false;
+            if (el.closest('[data-adsos-format="floating"], [data-adsos-format="sticky_bar"], [data-adsos-format="in_page_push"]')) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          }) || fbTriggers.find((el) => {
             const r = el.getBoundingClientRect();
             return r.width > 0 && r.height > 0;
           }) || fbTriggers[0];
           if (fbTrigger) {
             const hostSlot = fbTrigger.closest('[data-adsos-zone], [id^="slot-"]') || fbTrigger.parentElement;
             const compWrap = fbTrigger.closest('[data-adsos-compliance="1"]') || hostSlot;
+            try { fbTrigger.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
             fbTrigger.click();
+            await new Promise((r) => setTimeout(r, 120));
             const muteBtn = (compWrap && (
               compWrap.querySelector('[data-adsos-feedback-panel="1"] [data-adsos-feedback-action="mute"]') ||
               compWrap.querySelector('[data-adsos-feedback-panel="1"] button')
@@ -3300,6 +3308,17 @@ async function runLiveClusterMode(args, pw) {
         return out;
       });
       for (const s of candidateSlots) {
+        const slotLoc = pubPage.locator(`#${s.id}`).first();
+        await slotLoc.evaluate((el) => {
+          try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+        }).catch(() => {});
+        await slotLoc.scrollIntoViewIfNeeded().catch(() => {});
+        await pubPage.waitForTimeout(s.hasVideo ? 800 : 250);
+        const sBox = await slotLoc.boundingBox().catch(() => null);
+        const sVis = await slotLoc.isVisible().catch(() => false);
+        if (!sVis || !sBox || sBox.width < 40 || sBox.height < 40) {
+          continue;
+        }
         const audit = await inspectRenderedFormat(pubPage, {
           containerSelector: `#${s.id}`,
           formatName: `live_${s.id}`,

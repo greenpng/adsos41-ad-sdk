@@ -840,6 +840,8 @@ jobs:
                   XCTAssertFalse(nativeView.frame.intersects(navBar.frame))
                   XCTAssertFalse(nativeView.frame.intersects(tabBar.frame))
 
+                  try await Task.sleep(nanoseconds: 1_500_000_000)
+                  window.layoutIfNeeded()
                   let fmt = UIGraphicsImageRendererFormat()
                   fmt.scale = 2.0
                   let renderer = UIGraphicsImageRenderer(size: window.bounds.size, format: fmt)

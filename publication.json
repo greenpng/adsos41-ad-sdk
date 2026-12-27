@@ -9,7 +9,7 @@
     {
       "path": ".github/workflows/v4-checks.yml",
       "type": "distribution",
-      "sha256": "dbddfbe9dba3d5807bc4a21a514bc5abe044eda43c62b6391bf8dcaec228a8b6"
+      "sha256": "08ad7b4bf3a0e897bb42a6c56d381980bf59083cf8fde4e4dbc715118cbd2c3b"
     },
     {
       "path": ".gitignore",
@@ -69,7 +69,7 @@
     {
       "path": "tools/websdk_browser_e2e.mjs",
       "type": "distribution",
-      "sha256": "106cb89242cebb56e29e5c9ea23f6a67cfa2c8cdcc4b90408535eadb2773c3ef"
+      "sha256": "4852fc5653b8c43aa8423975d60ca460e65b9bb20cfc7333a08cecd62b3cda58"
     },
     {
       "path": "v4/plugins/discourse/discourse-adsos4.zip",
