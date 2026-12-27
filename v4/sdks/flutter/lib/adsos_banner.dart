@@ -581,41 +581,47 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
             ),
             if (!_feedbackOpen && !_feedbackSubmitted)
               Positioned(
-                top: 4,
-                right: showClose ? 46 : 4,
-                child: GestureDetector(
-                  key: const Key('adsos_banner_pill'),
-                  onTap: () => setState(() => _feedbackOpen = true),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Color(tokens.badgeBgColorArgb),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: const Color(0x2EFFFFFF), width: 0.75),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '$badgeLabel · ⓘ',
-                          style: TextStyle(
-                            color: Color(tokens.badgeTextColorArgb),
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        if (showAi) ...[
-                          const SizedBox(width: 4),
+                top: widget.height <= 90 ? 2 : 4,
+                right: showClose ? 46 : (widget.height <= 90 ? 2 : 4),
+                child: Semantics(
+                  label: '$badgeLabel · AdChoices',
+                  button: true,
+                  child: GestureDetector(
+                    key: const Key('adsos_banner_pill'),
+                    onTap: () => setState(() => _feedbackOpen = true),
+                    child: Container(
+                      padding: widget.height <= 90
+                          ? const EdgeInsets.symmetric(horizontal: 5, vertical: 2)
+                          : const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Color(tokens.badgeBgColorArgb),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: const Color(0x2EFFFFFF), width: 0.75),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
                           Text(
-                            aiText.isNotEmpty ? aiText : (i18n['aiLabel'] ?? 'AI'),
-                            style: const TextStyle(
-                              color: Color(0xFFCBD5E1),
-                              fontSize: 9,
-                              fontWeight: FontWeight.w500,
+                            widget.height <= 90 ? 'ⓘ' : '$badgeLabel · ⓘ',
+                            style: TextStyle(
+                              color: Color(tokens.badgeTextColorArgb),
+                              fontSize: widget.height <= 90 ? 10.5 : 9.5,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
+                          if (showAi && widget.height > 90) ...[
+                            const SizedBox(width: 4),
+                            Text(
+                              aiText.isNotEmpty ? aiText : (i18n['aiLabel'] ?? 'AI'),
+                              style: const TextStyle(
+                                color: Color(0xFFCBD5E1),
+                                fontSize: 9,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
                 ),

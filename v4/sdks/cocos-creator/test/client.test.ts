@@ -664,7 +664,12 @@ test('Cocos Creator Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promo
     assert.ok(freshDec);
     assert.equal(await freshBanner.confirmRendered(), 0, 'zoneControls.appNativeRequireViewport1px must gate impression until >=1px visible');
     assert.equal(await freshBanner.confirmRendered(1000), 200);
-    assert.match(freshBanner.renderHtml(), /data-adsos-promo-code="CC500"/);
+    // Compact 320x50 banner omits promo pill (zero overlap on compact banner) and uses compact 20x20 ⓘ chip;
+    // taller >90px banners render promoCode badge cleanly.
+    const compact50Html = freshBanner.renderHtml({ width: 320, height: 50 });
+    assert.ok(!compact50Html.includes('data-adsos-promo-code='), 'compact <=90px banner must omit promo overlay');
+    assert.match(compact50Html, /data-adsos-compact="1"/);
+    assert.match(freshBanner.renderHtml({ width: 300, height: 250 }), /data-adsos-promo-code="CC500"/);
   } finally {
     clearHiddenCreatives();
     srv.close();

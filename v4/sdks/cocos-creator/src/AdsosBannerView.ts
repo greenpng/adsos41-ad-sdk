@@ -42,10 +42,11 @@ export function renderCocosBannerHtml(
   });
   const width = Math.max(120, Math.floor(opts?.width || decision.width || 320));
   const height = Math.max(40, Math.floor(opts?.height || decision.height || 50));
+  const isCompactBanner = height <= 90;
   const adLabel = escapeHtml(decision.compliance?.ad_label_text || base.adLabel);
   const title = escapeHtml(decision.title || decision.sponsor || decision.sponsorName || base.adLabel);
   const promoCode = String(decision.promoCode || decision.promo_code || '').trim().slice(0, 40);
-  const promoHtml = promoCode
+  const promoHtml = promoCode && !isCompactBanner
     ? `<span data-adsos-promo-code="${escapeHtml(promoCode)}" style="position:absolute;bottom:4px;left:4px;z-index:10;padding:2px 7px;border-radius:999px;background:#fef3c7;color:#0f172a;border:1px dashed #d97706;font-size:10px;font-weight:800">Code: ${escapeHtml(promoCode)}</span>`
     : '';
   const closeBtn = (decision.compliance?.one_click_close_required || zc.closeable === true)
@@ -61,14 +62,21 @@ export function renderCocosBannerHtml(
       '</div>'
     : '';
 
+  const cornerPillHtml = isCompactBanner
+    ? `<div data-adsos-corner-pill="1" data-adsos-compact="1" style="position:absolute;top:4px;right:4px;z-index:10;display:inline-flex;align-items:center;justify-content:center;gap:2px;min-width:20px;height:20px;padding:${closeBtn ? '0 4px' : '0'};border-radius:999px;background:${escapeHtml(tokens.badgeBg)};color:${escapeHtml(tokens.badgeText)};font-size:11px;font-weight:700;line-height:1">` +
+        `<button type="button" data-adsos-adchoices="1" aria-label="${adLabel}" title="${adLabel} · AdChoices" style="border:0;background:transparent;color:${escapeHtml(tokens.badgeText)};font-size:11px;font-weight:700;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;padding:0;cursor:pointer;line-height:1">ⓘ</button>` +
+        closeBtn +
+      '</div>'
+    : `<div data-adsos-corner-pill="1" style="position:absolute;top:4px;right:4px;z-index:10;display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:${escapeHtml(tokens.badgeBg)};color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;line-height:1.4">` +
+        `<button type="button" data-adsos-adchoices="1" aria-label="${adLabel}" style="border:0;background:transparent;color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;padding:0;cursor:pointer">${adLabel} · ⓘ</button>` +
+        closeBtn +
+      '</div>';
+
   return (
     `<div data-adsos-cocos-banner="1" style="position:relative;width:${width}px;height:${height}px;overflow:hidden;box-sizing:border-box;border-radius:${escapeHtml(zc.borderRadiusPx !== null ? `${zc.borderRadiusPx}px` : '8px')};background:${escapeHtml(tokens.bgColor)};font-family:${escapeHtml(tokens.fontFamily)}">` +
       mediaHtml +
       promoHtml +
-      `<div data-adsos-corner-pill="1" style="position:absolute;top:4px;right:4px;z-index:10;display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:${escapeHtml(tokens.badgeBg)};color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;line-height:1.4">` +
-        `<button type="button" data-adsos-adchoices="1" style="border:0;background:transparent;color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;padding:0;cursor:pointer">${adLabel} · ⓘ</button>` +
-        closeBtn +
-      '</div>' +
+      cornerPillHtml +
       feedbackHtml +
     '</div>'
   );
@@ -497,11 +505,20 @@ export class AdsosBannerView {
         return b;
       };
 
-      const adBtn = mkBtn(`${labels.adLabel} · ⓘ`, () => {
+      const isCompactDom = height <= 90;
+      const adBtn = mkBtn(isCompactDom ? 'ⓘ' : `${labels.adLabel} · ⓘ`, () => {
         if (fbOverlay.style) {
           fbOverlay.style.display = fbOverlay.style.display === 'none' ? 'flex' : 'none';
         }
       }, 'transparent', tokens.badgeText);
+      adBtn.setAttribute?.('aria-label', labels.adLabel);
+      if (isCompactDom && pill.style) {
+        pill.style.top = '2px';
+        pill.style.right = '2px';
+        pill.style.padding = '0 3px';
+        pill.style.minWidth = '20px';
+        pill.style.height = '20px';
+      }
       pill.appendChild?.(adBtn);
       if (labels.oneClickCloseRequired) {
         pill.appendChild?.(mkBtn('×', () => { void this.close(); }, 'transparent', '#ffffff'));

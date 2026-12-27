@@ -62,8 +62,8 @@ public enum AdsosNativeAdHTMLBuilder {
         .adsos-card{position:relative;display:flex;flex-direction:\(flexDir);gap:\(gapPx)px;background:var(--adsos-bg);border:1px solid var(--adsos-border);border-radius:var(--adsos-radius);padding:var(--adsos-pad);overflow:hidden;box-shadow:0 2px 10px rgba(15,23,42,0.08)}
         .adsos-pill{position:absolute;top:8px;right:8px;z-index:4;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:var(--adsos-badge-bg);color:var(--adsos-badge-text);font-size:10px;font-weight:600;border:1px solid rgba(255,255,255,0.16)}
         .adsos-ai{margin-left:4px;opacity:0.85;font-weight:500}
-        .adsos-media{flex:0 0 auto;border-radius:calc(var(--adsos-radius) - 4px);overflow:hidden;background:linear-gradient(135deg,rgba(37,99,235,0.16),rgba(15,23,42,0.12));min-height:112px;display:flex;align-items:center;justify-content:center}
-        .adsos-media img{width:100%;height:140px;object-fit:cover;display:block}
+        .adsos-media{flex:0 0 auto;border-radius:calc(var(--adsos-radius) - 4px);overflow:hidden;background:#0B2239;min-height:112px;display:flex;align-items:center;justify-content:center}
+        .adsos-media img{width:100%;height:140px;object-fit:contain;display:block}
         .adsos-media-placeholder{font-size:12px;font-weight:600;color:var(--adsos-muted);letter-spacing:0.03em}
         .adsos-copy{display:flex;flex-direction:column;gap:6px;min-width:0;flex:1 1 auto}
         .adsos-sponsor{font-size:11px;font-weight:600;color:var(--adsos-muted);text-transform:uppercase;letter-spacing:0.04em}
@@ -196,10 +196,10 @@ public final class AdsosNativeAdView: UIView {
         sponsorLabel.lineBreakMode = .byTruncatingTail
         headerRow.addArrangedSubview(sponsorLabel)
 
-        mediaImageView.contentMode = .scaleAspectFill
+        mediaImageView.contentMode = .scaleAspectFit
         mediaImageView.clipsToBounds = true
         mediaImageView.layer.cornerRadius = 8
-        mediaImageView.backgroundColor = UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 0.12)
+        mediaImageView.backgroundColor = UIColor(red: 0.043, green: 0.133, blue: 0.224, alpha: 1.0)
         mediaImageView.translatesAutoresizingMaskIntoConstraints = false
         let mHeight = mediaImageView.heightAnchor.constraint(equalToConstant: 96)
         mHeight.priority = .defaultHigh
@@ -489,12 +489,11 @@ public final class AdsosNativeAdView: UIView {
         feedbackDnsButton.isHidden = !(comp?.do_not_sell_link == true)
         feedbackOverlay.isHidden = true
 
+        mediaImageView.contentMode = .scaleAspectFit
         if let dw = decision.width, let dh = decision.height, dw > 0, dh > 0, (Double(dw) / Double(dh)) > 2.2 {
-            mediaImageView.contentMode = .scaleAspectFit
             let availW = bounds.width > 24 ? (bounds.width - 24) : 296
             mediaHeightConstraint?.constant = max(48, min(96, (availW * CGFloat(dh) / CGFloat(dw)).rounded()))
         } else {
-            mediaImageView.contentMode = .scaleAspectFill
             mediaHeightConstraint?.constant = 96
         }
 
@@ -537,7 +536,7 @@ public final class AdsosNativeAdView: UIView {
         adPillView.backgroundColor = tokens.badgeBgUIColor
         adPillLabel.textColor = tokens.badgeTextUIColor
         mediaImageView.layer.cornerRadius = max(4, CGFloat(tokens.cornerRadiusPt) - 4)
-        mediaImageView.backgroundColor = tokens.accentUIColor.withAlphaComponent(0.14)
+        mediaImageView.backgroundColor = UIColor(red: 0.043, green: 0.133, blue: 0.224, alpha: 1.0)
     }
 
     private func applyBlockOrder(_ order: [String]) {
@@ -585,12 +584,10 @@ public final class AdsosNativeAdView: UIView {
             await MainActor.run {
                 guard let self, self.activeDecision?.requestId == expectedRequestId else { return }
                 let aspect = image.size.width / max(1.0, image.size.height)
+                self.mediaImageView.contentMode = .scaleAspectFit
                 if aspect > 2.2 {
-                    self.mediaImageView.contentMode = .scaleAspectFit
                     let availW = self.bounds.width > 24 ? (self.bounds.width - 24) : 296
                     self.mediaHeightConstraint?.constant = max(48, min(120, (availW / aspect).rounded()))
-                } else {
-                    self.mediaImageView.contentMode = .scaleAspectFill
                 }
                 self.mediaImageView.image = image
             }

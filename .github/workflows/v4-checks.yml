@@ -1678,8 +1678,8 @@ jobs:
                 'creative_slots': <Map<String, dynamic>>[
                   <String, dynamic>{
                     'name': 'banner',
-                    'interior_rect': <int>[(banRect.left * 2 + 12).round(), (banRect.top * 2 + 8).round(), (banRect.right * 2 - 160).round(), (banRect.bottom * 2 - 8).round()],
-                    'pill_rect': <int>[(banRect.right * 2 - 150).round(), (banRect.top * 2 + 4).round(), (banRect.right * 2 - 6).round(), (banRect.top * 2 + 52).round()],
+                    'interior_rect': <int>[(banRect.left * 2 + 12).round(), (banRect.top * 2 + 8).round(), (banRect.right * 2 - 64).round(), (banRect.bottom * 2 - 8).round()],
+                    'pill_rect': <int>[(banRect.right * 2 - 56).round(), (banRect.top * 2 + 4).round(), (banRect.right * 2 - 6).round(), (banRect.top * 2 + 52).round()],
                   },
                   <String, dynamic>{
                     'name': 'native_hero',

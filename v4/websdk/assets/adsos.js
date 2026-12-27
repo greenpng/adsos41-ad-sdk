@@ -930,6 +930,39 @@
     } catch (_) {}
     return rects;
   }
+  function collectVisibleHeadingRects(overlayList) {
+    var rects = [];
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function' || typeof window === 'undefined') {
+      return rects;
+    }
+    var vw = typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : 1280;
+    var vh = typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight : 800;
+    try {
+      var headings = document.querySelectorAll('main h1, article h1, h1');
+      var seen = [];
+      for (var i = 0; i < headings.length; i++) {
+        var h = headings[i];
+        if (!h || typeof h.getBoundingClientRect !== 'function') continue;
+        var dup = false;
+        for (var s = 0; s < seen.length; s++) {
+          if (seen[s] === h) { dup = true; break; }
+        }
+        if (dup) continue;
+        seen.push(h);
+        if (h.style && (h.style.display === 'none' || h.style.visibility === 'hidden')) continue;
+        if (isOverlayDescendantOrFixed(h, overlayList || [])) continue;
+        if (typeof window.getComputedStyle === 'function') {
+          var cs = window.getComputedStyle(h);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0)) continue;
+        }
+        var r = h.getBoundingClientRect();
+        if (!r || r.width < 20 || r.height < 10) continue;
+        if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
+        rects.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+      }
+    } catch (_) {}
+    return rects;
+  }
   function boxIntersectsAnyInlineAd(box, inlineRects, padPx) {
     var pad = typeof padPx === 'number' ? padPx : 8;
     for (var i = 0; i < inlineRects.length; i++) {
@@ -981,6 +1014,8 @@
     var bottomRightOffset = bottomBarH > 0 ? (bottomBarH + OVERLAY_STACK_GAP_PX) : edgeGap;
     var bottomLeftOffset = bottomRightOffset;
     var inlineRects = collectVisibleInlineAdRects(list);
+    var headingRects = mobile ? [] : collectVisibleHeadingRects(list);
+    var pushObstacles = inlineRects.concat(headingRects);
     var toYield = [];
 
     for (var j = 0; j < list.length; j++) {
@@ -989,37 +1024,53 @@
       var oh = measureOverlayEntryHeight(item);
       var ow = measureOverlayEntryWidth(item);
       if (item.format === 'in_page_push') {
-        if (mobile && (headerBottom > 180 || (topRightOffset + oh > vh - 24))) {
+        if (mobile) {
+          // Mobile: ALWAYS dock in_page_push at bottom above safe-area so it NEVER slices across header or <h1>.
           if (wEl && wEl.style) {
             wEl.style.bottom = bottomRightOffset + 'px';
             wEl.style.top = 'auto';
             wEl.style.right = edgeGap + 'px';
             wEl.style.left = 'auto';
+            wEl.style.opacity = '';
+            if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
+            if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'bottom-right');
           }
           bottomRightOffset += oh + OVERLAY_STACK_GAP_PX;
-        } else if (!mobile && inlineRects.length > 0 && wEl && wEl.style) {
+        } else if (pushObstacles.length > 0 && wEl && wEl.style) {
+          // Desktop: NEVER fall back to top-left (which overlaps article <h1>). Try top-right -> bottom-right -> yield/park.
           var trBox = { left: vw - edgeGap - ow, right: vw - edgeGap, top: topRightOffset, bottom: topRightOffset + oh };
-          var tlBox = { left: edgeGap, right: edgeGap + ow, top: topLeftOffset, bottom: topLeftOffset + oh };
-          if (!boxIntersectsAnyInlineAd(trBox, inlineRects, 8)) {
+          var pushBrTop = vh - bottomRightOffset - oh;
+          var pushBrBox = { left: vw - edgeGap - ow, right: vw - edgeGap, top: pushBrTop, bottom: vh - bottomRightOffset };
+          if (!boxIntersectsAnyInlineAd(trBox, pushObstacles, 0)) {
             wEl.style.top = topRightOffset + 'px';
             wEl.style.bottom = 'auto';
             wEl.style.right = edgeGap + 'px';
             wEl.style.left = 'auto';
+            wEl.style.opacity = '';
+            if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
             if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'top-right');
             topRightOffset += oh + OVERLAY_STACK_GAP_PX;
-          } else if (!boxIntersectsAnyInlineAd(tlBox, inlineRects, 8)) {
-            wEl.style.top = topLeftOffset + 'px';
-            wEl.style.bottom = 'auto';
-            wEl.style.left = edgeGap + 'px';
-            wEl.style.right = 'auto';
-            if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'top-left');
-            topLeftOffset += oh + OVERLAY_STACK_GAP_PX;
-          } else {
-            wEl.style.top = topRightOffset + 'px';
-            wEl.style.bottom = 'auto';
+          } else if (pushBrTop >= topRightOffset && !boxIntersectsAnyInlineAd(pushBrBox, pushObstacles, 0)) {
+            wEl.style.bottom = bottomRightOffset + 'px';
+            wEl.style.top = 'auto';
             wEl.style.right = edgeGap + 'px';
             wEl.style.left = 'auto';
-            topRightOffset += oh + OVERLAY_STACK_GAP_PX;
+            wEl.style.opacity = '';
+            if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
+            if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'bottom-right');
+            bottomRightOffset += oh + OVERLAY_STACK_GAP_PX;
+          } else {
+            var pushRendered = item.container && typeof item.container.getAttribute === 'function' && item.container.getAttribute('data-rendered') === '1';
+            if (!pushRendered && typeof item.onCollisionYield === 'function') {
+              toYield.push(item);
+            } else {
+              wEl.style.top = topRightOffset + 'px';
+              wEl.style.bottom = 'auto';
+              wEl.style.right = edgeGap + 'px';
+              wEl.style.left = 'auto';
+              wEl.style.opacity = '0';
+              if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-collision-parked', '1');
+            }
           }
         } else {
           if (wEl && wEl.style) {
@@ -1027,6 +1078,9 @@
             wEl.style.bottom = 'auto';
             wEl.style.right = edgeGap + 'px';
             wEl.style.left = 'auto';
+            wEl.style.opacity = '';
+            if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
+            if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'top-right');
           }
           topRightOffset += oh + OVERLAY_STACK_GAP_PX;
         }
@@ -1650,35 +1704,57 @@
       ? '<img data-adsos-native-icon="1" src="' + escapeAttr(iconSrc) + '" alt="" width="20" height="20" style="width:20px;height:20px;border-radius:999px;object-fit:cover;display:block;flex:0 0 20px"/>'
       : '<span style="width:18px;height:18px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;flex:0 0 18px">' + escapeAttr((d.sponsor || d.title || 'A').charAt(0).toUpperCase()) + '</span>';
     var slotWidth = (typeof to.containerWidth === 'number' && to.containerWidth > 0) ? to.containerWidth : (d.width || 0);
+    var slotHeight = (typeof d.height === 'number' && d.height > 0) ? d.height : 0;
     var useRowLayout = slotWidth >= 480;
+    var isCompactNative = !useRowLayout && slotHeight > 0 && slotHeight <= 260;
     var mediaCss = useRowLayout
       ? ('flex:0 0 42%;width:42%;max-width:300px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:' + (dark ? '#1e293b' : '#f1f5f9'))
-      : ('width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:' + (dark ? '#1e293b' : '#f1f5f9') + ';flex:0 0 auto');
+      : isCompactNative
+        ? ('width:100%;max-height:100px;height:100px;border-radius:8px;overflow:hidden;background:' + (dark ? '#0b2239' : '#f1f5f9') + ';flex:0 0 auto')
+        : ('width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:' + (dark ? '#1e293b' : '#f1f5f9') + ';flex:0 0 auto');
+    var natMediaImgCss = isCompactNative
+      ? 'width:100%;height:100%;max-height:100px;object-fit:contain;display:block;border:0'
+      : 'width:100%;height:100%;object-fit:cover;display:block;border:0';
     var natMediaHtml = natImg
-      ? '<div class="adsos-nat-media" style="' + mediaCss + '"><img src="' + escapeAttr(natImg) + '"' + natSrcset + ' alt="' + escapeAttr(d.title || '') + '" style="width:100%;height:100%;object-fit:cover;display:block;border:0"/></div>'
+      ? '<div class="adsos-nat-media" style="' + mediaCss + '"><img src="' + escapeAttr(natImg) + '"' + natSrcset + ' alt="' + escapeAttr(d.title || '') + '" style="' + natMediaImgCss + '"/></div>'
       : '';
     // Keep all theme & layout CSS inline on the card elements so live inline (!useSandbox) DOMParser
     // rendering preserves 100% of theme tokens and never leaks/collides across multiple slots on one page.
+    var effectivePad = isCompactNative ? '10px 12px' : pad;
     var cardLayoutCss = useRowLayout
       ? 'display:flex;flex-direction:row;align-items:center;gap:16px;'
-      : 'display:flex;flex-direction:column;gap:12px;';
+      : isCompactNative
+        ? ('display:flex;flex-direction:column;gap:6px;height:' + slotHeight + 'px;max-height:' + slotHeight + 'px;')
+        : 'display:flex;flex-direction:column;gap:12px;';
     var cardInlineCss =
       cardLayoutCss +
       'width:100%;max-width:100%;border:1px solid ' + escapeAttr(borderCol) +
       ';border-radius:' + escapeAttr(radius) +
-      ';padding:' + escapeAttr(pad) +
+      ';padding:' + escapeAttr(effectivePad) +
       ';background:' + escapeAttr(bgCol) +
       ';color:' + escapeAttr(textCol) +
       ';font-family:' + escapeAttr(font) +
       ';box-sizing:border-box;box-shadow:0 2px 12px rgba(15,23,42,0.06);overflow:hidden';
+    var titleFontCss = isCompactNative
+      ? 'font-size:13px;font-weight:700;color:' + escapeAttr(textCol) + ';line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden'
+      : 'font-size:16px;font-weight:700;color:' + escapeAttr(textCol) + ';line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden';
+    var bodyFontCss = isCompactNative
+      ? 'font-size:11px;color:' + escapeAttr(mutedCol) + ';line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden'
+      : 'font-size:13px;color:' + escapeAttr(mutedCol) + ';line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden';
+    var ctaRowCss = isCompactNative
+      ? 'margin-top:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap'
+      : 'margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap';
+    var ctaBtnCss = isCompactNative
+      ? 'display:inline-flex;align-items:center;gap:4px;padding:5px 12px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';font-size:11px;font-weight:700;letter-spacing:0.01em'
+      : 'display:inline-flex;align-items:center;gap:4px;padding:7px 14px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';font-size:12px;font-weight:700;letter-spacing:0.01em';
     var nativeInner =
       '<div data-adsos-native="1" data-adsos-theme="' + escapeAttr(themeAttr) + '" class="adsos-nat-card" style="' + cardInlineCss + '">' +
       natMediaHtml +
-      '<div class="adsos-nat-copy" style="display:flex;flex-direction:column;justify-content:center;gap:6px;min-width:0;flex:1 1 auto">' +
+      '<div class="adsos-nat-copy" style="display:flex;flex-direction:column;justify-content:center;gap:' + (isCompactNative ? '4px' : '6px') + ';min-width:0;flex:1 1 auto;overflow:hidden">' +
       '<div data-adsos-native-sponsor="1" style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:' + escapeAttr(mutedCol) + ';letter-spacing:0.01em">' + iconHtml + '<span>Sponsored' + (sponsorText ? ' · ' + sponsorText : '') + '</span></div>' +
-      '<div style="font-size:16px;font-weight:700;color:' + escapeAttr(textCol) + ';line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">' + escapeAttr(d.title || '') + '</div>' +
-      (d.body ? '<div style="font-size:13px;color:' + escapeAttr(mutedCol) + ';line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">' + escapeAttr(d.body) + '</div>' : '') +
-      '<div style="margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span data-adsos-native-cta="1" style="display:inline-flex;align-items:center;gap:4px;padding:7px 14px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';font-size:12px;font-weight:700;letter-spacing:0.01em">' + ctaText + ' →</span>' + promoHtml + '</div>' +
+      '<div style="' + titleFontCss + '">' + escapeAttr(d.title || '') + '</div>' +
+      (d.body ? '<div style="' + bodyFontCss + '">' + escapeAttr(d.body) + '</div>' : '') +
+      '<div style="' + ctaRowCss + '"><span data-adsos-native-cta="1" style="' + ctaBtnCss + '">' + ctaText + ' →</span>' + promoHtml + '</div>' +
       '</div>' +
       '</div>';
     return navHref
@@ -1790,7 +1866,7 @@
       var initPushGap = mobileVp ? 12 : 16;
       var initPushTop = initHdrBtm > 0 ? Math.max(initPushGap, Math.ceil(initHdrBtm) + 12) : initPushGap;
       var pushWrapPos = mobileVp
-        ? ('position:fixed;top:' + initPushTop + 'px;right:12px;z-index:2147483200;width:min(340px,calc(100vw - 24px));max-width:calc(100vw - 24px);')
+        ? 'position:fixed;bottom:12px;top:auto;right:12px;z-index:2147483200;width:min(340px,calc(100vw - 24px));max-width:calc(100vw - 24px);'
         : ('position:fixed;top:' + initPushTop + 'px;right:16px;z-index:2147483200;width:340px;max-width:calc(100vw - 32px);');
       baseCss = pushWrapPos + 'padding:0;border-radius:14px;' + pushWrapSurface + 'backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:hidden;box-sizing:border-box;pointer-events:none;transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .28s ease;';
     } else if (key === 'floating' || key === 'slider' || key === 'layer') {
@@ -2614,7 +2690,7 @@
       'function hidePosterOnFrame(){if((v.readyState>=2&&v.videoWidth>0)||(v.currentTime>0&&v.videoWidth>0)){v.style.opacity="1";if(posterImg)posterImg.style.display="none";}}' +
       'v.addEventListener("loadeddata",hidePosterOnFrame);v.addEventListener("canplay",hidePosterOnFrame);v.addEventListener("playing",hidePosterOnFrame);v.addEventListener("timeupdate",hidePosterOnFrame);' +
       'var pill=document.createElement("div");pill.setAttribute("data-adsos-video-countdown","1");' +
-      'pill.style.cssText="position:absolute;top:10px;left:10px;z-index:6;padding:3px 9px;border-radius:999px;background:rgba(15,23,42,0.74);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,0.16);color:#f8fafc;font:600 11px/1.3 system-ui,-apple-system,sans-serif;pointer-events:none;";' +
+      'pill.style.cssText="position:absolute;bottom:12px;left:12px;z-index:6;padding:3px 9px;border-radius:999px;background:rgba(15,23,42,0.74);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,0.16);color:#f8fafc;font:600 11px/1.3 system-ui,-apple-system,sans-serif;pointer-events:none;";' +
       'pill.textContent="Ad";stage.appendChild(pill);' +
       'var mBtn=document.createElement("button");mBtn.type="button";mBtn.setAttribute("data-adsos-video-mute","1");mBtn.setAttribute("aria-label","Toggle mute");' +
       'mBtn.style.cssText="position:absolute;bottom:12px;right:10px;z-index:7;width:30px;height:30px;border-radius:999px;border:1px solid rgba(255,255,255,0.22);background:rgba(15,23,42,0.78);backdrop-filter:blur(6px);color:#fff;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;box-shadow:0 2px 8px rgba(0,0,0,0.3);";' +
@@ -2706,11 +2782,14 @@
     var docBg = sanitizeSafeCssColor((docOpts && docOpts.bgColor) || '') || (docDark ? '#0f172a' : 'transparent');
     var docText = sanitizeSafeCssColor((docOpts && docOpts.textColor) || '') || (docDark ? '#f8fafc' : '#0f172a');
     var docScheme = docDark ? 'dark' : 'light';
-    var docStyle = fluidHeight
-      ? ('html,body{margin:0;padding:0;width:100%;height:auto;overflow:visible;box-sizing:border-box;background:' + docBg + ';color:' + docText + ';color-scheme:' + docScheme + '}img{max-width:100%;height:auto}')
-      : responsiveFrame
-        ? ('html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;box-sizing:border-box;background:#0f172a;color:#f8fafc;color-scheme:dark}')
-        : ('html,body{margin:0;padding:0;width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';overflow:hidden;background:' + docBg + ';color:' + docText + ';color-scheme:' + docScheme + '}');
+    var compactNativeNoScroll = Boolean(docOpts && docOpts.compactNativeNoScroll);
+    var docStyle = compactNativeNoScroll
+      ? ('html,body{margin:0;padding:0;width:100%;height:' + height + 'px;max-height:' + height + 'px;overflow:hidden;box-sizing:border-box;background:' + docBg + ';color:' + docText + ';color-scheme:' + docScheme + '}img{max-width:100%;height:auto}')
+      : fluidHeight
+        ? ('html,body{margin:0;padding:0;width:100%;height:auto;overflow:visible;box-sizing:border-box;background:' + docBg + ';color:' + docText + ';color-scheme:' + docScheme + '}img{max-width:100%;height:auto}')
+        : responsiveFrame
+          ? ('html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;box-sizing:border-box;background:#0f172a;color:#f8fafc;color-scheme:dark}')
+          : ('html,body{margin:0;padding:0;width:' + width + 'px;height:' + height + 'px;aspect-ratio:' + width + '/' + height + ';overflow:hidden;background:' + docBg + ';color:' + docText + ';color-scheme:' + docScheme + '}');
     return (
       '<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
       csp +
@@ -5037,11 +5116,20 @@
             font: themeOpts.tokens.font_family || 'system-ui,-apple-system,sans-serif',
             border: themeOpts.tokens.border_color || '#e2e8f0',
           };
+      var isCompactNativeFrame = Boolean(
+        isNativeDecision && !isDpaDecision &&
+        (measuredWidth > 0 ? measuredWidth : width) < 480 &&
+        height > 0 && height <= 260
+      );
+      if (isCompactNativeFrame && iframe.style) {
+        iframe.style.overflow = 'hidden';
+      }
       iframe.srcdoc = wrapSandboxDocument(sandboxHtml, width, height, d.requestId || '', {
         externalDsp: externalDsp,
         allowHttpLandingUrls: allowHttpLandingUrls,
         endpoint: endpoint,
-        fluidHeight: isFluidFrame,
+        fluidHeight: isFluidFrame && !isCompactNativeFrame,
+        compactNativeNoScroll: isCompactNativeFrame,
         responsiveFrame: isRespFrame,
         autoplayVideo: isVideoCreative,
         videoStartMuted: zc.videoStartMuted !== false,
@@ -5380,7 +5468,7 @@
 
         var pill = document.createElement('div');
         pill.setAttribute('data-adsos-video-countdown', '1');
-        pill.style.cssText = 'position:absolute;top:10px;left:10px;z-index:6;padding:3px 9px;border-radius:999px;background:rgba(15,23,42,0.74);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,0.16);color:#f8fafc;font:600 11px/1.3 ' + ft.font + ';pointer-events:none;';
+        pill.style.cssText = 'position:absolute;bottom:12px;left:48px;z-index:6;padding:3px 9px;border-radius:999px;background:rgba(15,23,42,0.74);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,0.16);color:#f8fafc;font:600 11px/1.3 ' + ft.font + ';pointer-events:none;';
         pill.textContent = 'Ad';
         stage.appendChild(pill);
 

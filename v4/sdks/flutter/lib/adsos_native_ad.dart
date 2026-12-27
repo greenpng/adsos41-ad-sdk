@@ -221,19 +221,21 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
 
   Widget _buildMediaBox(String imageUrl, String sponsor, AdsosStyleTokens tokens, {required double height}) {
     final innerRadius = math.max(4.0, tokens.cornerRadius - 4.0);
-    final accentTint = Color((tokens.accentColorArgb & 0x00FFFFFF) | 0x24000000);
     return ClipRRect(
       borderRadius: BorderRadius.circular(innerRadius),
       child: Container(
         height: height,
         width: double.infinity,
         decoration: BoxDecoration(
-          color: accentTint,
+          color: const Color(0xFF0B2239),
           borderRadius: BorderRadius.circular(innerRadius),
         ),
         alignment: Alignment.center,
         child: imageUrl.isNotEmpty
-            ? Image.network(imageUrl, fit: BoxFit.cover, width: double.infinity, height: height)
+            ? AspectRatio(
+                aspectRatio: 16 / 9,
+                child: Image.network(imageUrl, fit: BoxFit.contain, width: double.infinity, height: height),
+              )
             : Text(
                 sponsor,
                 maxLines: 1,

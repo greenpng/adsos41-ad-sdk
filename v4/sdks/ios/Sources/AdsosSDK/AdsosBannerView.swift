@@ -1159,8 +1159,18 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
 
         let rawAdText = (comp?.ad_label_text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let compactLabel = !rawAdText.isEmpty ? rawAdText : (pack["adLabel"] ?? "Ad")
-        adLabel.isHidden = false
-        adLabel.text = "\(compactLabel) ·"
+        let bannerH = bounds.height > 0 ? bounds.height : CGFloat(decision.height ?? 50)
+        let isCompactBanner = bannerH <= 90
+        complianceBar.accessibilityLabel = "\(compactLabel) · AdChoices"
+        if isCompactBanner {
+            adLabel.isHidden = true
+            adLabel.text = ""
+            complianceBar.layoutMargins = UIEdgeInsets(top: 2, left: 5, bottom: 2, right: 5)
+        } else {
+            adLabel.isHidden = false
+            adLabel.text = "\(compactLabel) ·"
+            complianceBar.layoutMargins = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
+        }
 
         let showAI = comp?.ai_generated ?? false
         aiLabel.isHidden = !showAI
