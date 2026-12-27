@@ -73,10 +73,18 @@ function parseArgs(argv) {
     screenshotsDir: '',
     reportOut: 'real-multi-sdk-live-report.json',
     proxyReportOut: '',
+    auditNativePng: '',
+    specJson: '',
+    mergeWireReport: '',
+    selfTestPixelGate: false,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--live-display-origin' && argv[i + 1]) out.liveDisplayOrigin = argv[++i].replace(/\/+$/, '');
+    if (a === '--audit-native-png' && argv[i + 1]) out.auditNativePng = argv[++i].trim();
+    else if (a === '--spec-json' && argv[i + 1]) out.specJson = argv[++i];
+    else if (a === '--merge-wire-report' && argv[i + 1]) out.mergeWireReport = argv[++i].trim();
+    else if (a === '--self-test-pixel-gate') out.selfTestPixelGate = true;
+    else if (a === '--live-display-origin' && argv[i + 1]) out.liveDisplayOrigin = argv[++i].replace(/\/+$/, '');
     else if (a === '--live-probe-url' && argv[i + 1]) out.liveProbeUrl = argv[++i].trim();
     else if (a === '--upstream-ca' && argv[i + 1]) out.upstreamCa = argv[++i].trim();
     else if (a === '--expect-cdn-origin' && argv[i + 1]) out.expectCdnOrigin = argv[++i].replace(/\/+$/, '');
@@ -1274,11 +1282,12 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
   }
 }
 
-function pngLumaStddev(pngBuf) {
-  if (!Buffer.isBuffer(pngBuf) || pngBuf.length < 33) return 0;
+function decodePngRgb(pngBuf) {
+  if (!Buffer.isBuffer(pngBuf) || pngBuf.length < 33) return null;
   let off = 8;
   let width = 0;
   let height = 0;
+  let bitDepth = 8;
   let colorType = 6;
   const idats = [];
   while (off + 8 <= pngBuf.length) {
@@ -1288,6 +1297,7 @@ function pngLumaStddev(pngBuf) {
     if (type === 'IHDR') {
       width = data.readUInt32BE(0);
       height = data.readUInt32BE(4);
+      bitDepth = data[8];
       colorType = data[9];
     } else if (type === 'IDAT') {
       idats.push(data);
@@ -1297,11 +1307,12 @@ function pngLumaStddev(pngBuf) {
     off += 12 + len;
   }
   const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
-  if (!width || !height || !bpp || !idats.length) return 0;
+  if (!width || !height || bitDepth !== 8 || !bpp || !idats.length) return null;
   const raw = zlib.inflateSync(Buffer.concat(idats));
   const stride = width * bpp;
   const prev = Buffer.alloc(stride);
   const curr = Buffer.alloc(stride);
+  const rgb = Buffer.alloc(width * height * 3);
   const paeth = (a, b, c) => {
     const p = a + b - c;
     const pa = Math.abs(p - a);
@@ -1309,9 +1320,6 @@ function pngLumaStddev(pngBuf) {
     const pc = Math.abs(p - c);
     return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
   };
-  let sum = 0;
-  let sumSq = 0;
-  let count = 0;
   for (let y = 0; y < height; y++) {
     const rowOff = y * (stride + 1);
     const filter = raw[rowOff];
@@ -1326,20 +1334,242 @@ function pngLumaStddev(pngBuf) {
       else if (filter === 3) curr[x] = (f + ((a + b) >> 1)) & 0xff;
       else if (filter === 4) curr[x] = (f + paeth(a, b, c)) & 0xff;
     }
-    if (y % 2 === 0) {
-      for (let px = 0; px < width; px += 2) {
-        const i = px * bpp;
-        const lum = 0.2126 * curr[i] + 0.7152 * curr[i + 1] + 0.0722 * curr[i + 2];
-        sum += lum;
-        sumSq += lum * lum;
-        count++;
+    let dstOff = y * width * 3;
+    for (let px = 0; px < width; px++) {
+      const srcOff = px * bpp;
+      if (bpp === 4) {
+        const alpha = curr[srcOff + 3] / 255;
+        rgb[dstOff++] = Math.round(curr[srcOff] * alpha + 255 * (1 - alpha));
+        rgb[dstOff++] = Math.round(curr[srcOff + 1] * alpha + 255 * (1 - alpha));
+        rgb[dstOff++] = Math.round(curr[srcOff + 2] * alpha + 255 * (1 - alpha));
+      } else {
+        rgb[dstOff++] = curr[srcOff];
+        rgb[dstOff++] = curr[srcOff + 1];
+        rgb[dstOff++] = curr[srcOff + 2];
       }
     }
     curr.copy(prev);
   }
-  if (!count) return 0;
-  const mean = sum / count;
-  return Number(Math.sqrt(Math.max(0, sumSq / count - mean * mean)).toFixed(2));
+  return { width, height, rgb };
+}
+
+function analyzePngRect(img, box) {
+  const x1 = Math.max(0, Math.min(img.width - 1, Math.floor(box[0])));
+  const y1 = Math.max(0, Math.min(img.height - 1, Math.floor(box[1])));
+  const x2 = Math.max(x1 + 1, Math.min(img.width, Math.floor(box[2])));
+  const y2 = Math.max(y1 + 1, Math.min(img.height, Math.floor(box[3])));
+  const w = x2 - x1;
+  const h = y2 - y1;
+  const total = w * h;
+  const buckets = new Uint32Array(4096);
+  let sum = 0;
+  let sumSq = 0;
+  for (let y = y1; y < y2; y++) {
+    let rowBase = (y * img.width + x1) * 3;
+    for (let x = 0; x < w; x++) {
+      const r = img.rgb[rowBase];
+      const g = img.rgb[rowBase + 1];
+      const b = img.rgb[rowBase + 2];
+      rowBase += 3;
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      sum += lum;
+      sumSq += lum * lum;
+      buckets[((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)]++;
+    }
+  }
+  let distinct = 0;
+  let maxBucketCount = 0;
+  let bgIdx = 0;
+  for (let i = 0; i < 4096; i++) {
+    const c = buckets[i];
+    if (c > 0) {
+      distinct++;
+      if (c > maxBucketCount) {
+        maxBucketCount = c;
+        bgIdx = i;
+      }
+    }
+  }
+  const bgR = (bgIdx >> 8) & 0xf;
+  const bgG = (bgIdx >> 4) & 0xf;
+  const bgB = bgIdx & 0xf;
+  let fgCols = 0;
+  let multiTransCols = 0;
+  for (let x = x1; x < x2; x++) {
+    let prevFg = false;
+    let trans = 0;
+    let hasFg = false;
+    for (let y = y1; y < y2; y++) {
+      const off = (y * img.width + x) * 3;
+      const dr = Math.abs((img.rgb[off] >> 4) - bgR);
+      const dg = Math.abs((img.rgb[off + 1] >> 4) - bgG);
+      const db = Math.abs((img.rgb[off + 2] >> 4) - bgB);
+      const isFg = dr + dg + db >= 3;
+      if (isFg) hasFg = true;
+      if (isFg !== prevFg) {
+        trans++;
+        prevFg = isFg;
+      }
+    }
+    if (hasFg) {
+      fgCols++;
+      if (trans >= 4) multiTransCols++;
+    }
+  }
+  const mean = sum / Math.max(1, total);
+  const stddev = Number(Math.sqrt(Math.max(0, sumSq / Math.max(1, total) - mean * mean)).toFixed(2));
+  return {
+    rect: [x1, y1, x2, y2],
+    stddev,
+    quantized_colors: distinct,
+    dominant_color_ratio: Number((maxBucketCount / Math.max(1, total)).toFixed(3)),
+    fg_columns: fgCols,
+    glyph_complexity: Number((multiTransCols / Math.max(1, fgCols)).toFixed(3)),
+  };
+}
+
+function auditNativeHostPng(pngPath, spec) {
+  const failures = [];
+  if (!pngPath || !fs.existsSync(pngPath)) {
+    return { ok: false, png_path: pngPath, failures: ['png_file_missing'] };
+  }
+  const buf = fs.readFileSync(pngPath);
+  const img = decodePngRgb(buf);
+  if (!img) {
+    return { ok: false, png_path: pngPath, failures: ['png_decode_failed'] };
+  }
+  if (spec.expect_width && img.width !== spec.expect_width) {
+    failures.push(`width_mismatch:${img.width}!=${spec.expect_width}`);
+  }
+  if (spec.expect_height && img.height !== spec.expect_height) {
+    failures.push(`height_mismatch:${img.height}!=${spec.expect_height}`);
+  }
+  const full = analyzePngRect(img, [0, 0, img.width, img.height]);
+  if (full.stddev < (spec.min_full_stddev || 15)) {
+    failures.push(`full_screen_blank_or_low_variance:stddev=${full.stddev}`);
+  }
+  if (full.quantized_colors < (spec.min_full_colors || 24)) {
+    failures.push(`full_screen_low_color_diversity:colors=${full.quantized_colors}`);
+  }
+  const textAudits = {};
+  for (const tr of spec.text_regions || []) {
+    const m = analyzePngRect(img, tr.rect);
+    const minSd = tr.min_stddev ?? 8;
+    const minGc = tr.min_glyph_complexity ?? 0.06;
+    const trFails = [];
+    if (m.stddev < minSd || m.fg_columns < (tr.min_fg_columns ?? 20)) {
+      trFails.push(`missing_text:${tr.name}(stddev=${m.stddev},fg_cols=${m.fg_columns})`);
+    } else if (m.glyph_complexity < minGc) {
+      trFails.push(`tofu_block_glyphs_detected:${tr.name}(glyph_complexity=${m.glyph_complexity}<${minGc})`);
+    }
+    textAudits[tr.name] = { ok: trFails.length === 0, ...m, failures: trFails };
+    failures.push(...trFails);
+  }
+  const slotAudits = {};
+  for (const sl of spec.creative_slots || []) {
+    const interior = analyzePngRect(img, sl.interior_rect);
+    const pill = sl.pill_rect ? analyzePngRect(img, sl.pill_rect) : null;
+    const minSd = sl.min_stddev ?? 10;
+    const minCol = sl.min_colors ?? 12;
+    const maxDom = sl.max_dominant_ratio ?? 0.85;
+    const slFails = [];
+    const orphanPill = Boolean(
+      pill && pill.stddev >= 15 && (interior.stddev < minSd || interior.dominant_color_ratio > maxDom),
+    );
+    if (orphanPill) {
+      slFails.push(`orphan_compliance_pill_on_unpainted_slot:${sl.name}(pill_sd=${pill.stddev},interior_sd=${interior.stddev},dom=${interior.dominant_color_ratio})`);
+    }
+    if (interior.stddev < minSd) {
+      slFails.push(`creative_slot_unpainted_low_stddev:${sl.name}(stddev=${interior.stddev}<${minSd})`);
+    }
+    if (interior.quantized_colors < minCol) {
+      slFails.push(`creative_slot_flat_placeholder:${sl.name}(colors=${interior.quantized_colors}<${minCol})`);
+    }
+    if (interior.dominant_color_ratio > maxDom) {
+      slFails.push(`creative_slot_broken_or_empty_bg:${sl.name}(dominant_ratio=${interior.dominant_color_ratio}>${maxDom})`);
+    }
+    slotAudits[sl.name] = {
+      ok: slFails.length === 0,
+      orphan_pill_detected: orphanPill,
+      interior,
+      ...(pill ? { pill } : {}),
+      failures: slFails,
+    };
+    failures.push(...slFails);
+  }
+  return {
+    ok: failures.length === 0,
+    platform: spec.platform || 'native',
+    png_path: path.basename(pngPath),
+    png_bytes: buf.length,
+    width: img.width,
+    height: img.height,
+    full_screen: full,
+    text_regions: textAudits,
+    creative_slots: slotAudits,
+    failures,
+  };
+}
+
+function runPixelGateSelfTest() {
+  // 1. Rich synthetic creative must PASS
+  const richPng = buildRichFixturePng(320, 100);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'adsos4-pxgate-'));
+  try {
+    const richPath = path.join(tmpDir, 'rich.png');
+    fs.writeFileSync(richPath, richPng);
+    const passRes = auditNativeHostPng(richPath, {
+      platform: 'selftest_pass',
+      expect_width: 320,
+      expect_height: 100,
+      min_full_stddev: 12,
+      min_full_colors: 12,
+      creative_slots: [{ name: 'banner', interior_rect: [8, 8, 312, 92], min_stddev: 12, min_colors: 12, max_dominant_ratio: 0.85 }],
+    });
+    assert.equal(passRes.ok, true, `expected rich PNG to pass: ${JSON.stringify(passRes.failures)}`);
+
+    // 2. Blank / flat PNG must FAIL CLOSED
+    const flatBuf = (() => {
+      const w = 200, h = 100;
+      const raw = Buffer.alloc(h * (1 + w * 4), 250);
+      for (let y = 0; y < h; y++) raw[y * (1 + w * 4)] = 0;
+      const crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        crcTable[n] = c >>> 0;
+      }
+      const crc32 = (b) => {
+        let c = 0xffffffff;
+        for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const ch = (t, d) => {
+        const l = Buffer.alloc(4); l.writeUInt32BE(d.length, 0);
+        const tb = Buffer.from(t, 'ascii');
+        const cr = Buffer.alloc(4); cr.writeUInt32BE(crc32(Buffer.concat([tb, d])), 0);
+        return Buffer.concat([l, tb, d, cr]);
+      };
+      const ih = Buffer.alloc(13); ih.writeUInt32BE(w, 0); ih.writeUInt32BE(h, 4); ih[8] = 8; ih[9] = 6;
+      return Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]), ch('IHDR', ih), ch('IDAT', zlib.deflateSync(raw)), ch('IEND', Buffer.alloc(0))]);
+    })();
+    const flatPath = path.join(tmpDir, 'flat.png');
+    fs.writeFileSync(flatPath, flatBuf);
+    const failRes = auditNativeHostPng(flatPath, {
+      platform: 'selftest_fail',
+      creative_slots: [{ name: 'banner', interior_rect: [5, 5, 195, 95] }],
+    });
+    assert.equal(failRes.ok, false, 'expected blank PNG to fail closed');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  console.log('SELF-TEST PASS: auditNativeHostPng fail-closed pixel/slot/orphan-pill/tofu gate');
+}
+
+function pngLumaStddev(pngBuf) {
+  const img = decodePngRgb(pngBuf);
+  if (!img) return 0;
+  return analyzePngRect(img, [0, 0, img.width, img.height]).stddev;
 }
 
 function escapeHtmlBasic(s) {
@@ -1373,8 +1603,10 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
   const cocosBanner = await import(pathToFileURL(path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosBannerView.ts')).href);
 
   const fallbackImg = `${proxy.proxyOrigin}/assets/ad.png`;
+  const fallbackIcon = `${proxy.proxyOrigin}/assets/icon.png`;
   const pickDecision = (k) => {
     const d = capturedDecisions[k] || capturedDecisions.wechat_miniprogram || Object.values(capturedDecisions)[0] || {};
+    const hasDistinctIcon = Boolean(d.iconUrl && d.iconUrl !== d.imageUrl);
     return {
       requestId: d.requestId || `req_ui_${k}`,
       title: d.title || 'Aurora ANC Pro Studio Headphones',
@@ -1382,13 +1614,14 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
       cta: d.cta || 'Shop Now',
       sponsor: d.sponsor || 'Aurora Audio',
       imageUrl: d.imageUrl || fallbackImg,
-      iconUrl: d.iconUrl || d.imageUrl || fallbackImg,
+      iconUrl: hasDistinctIcon ? d.iconUrl : (args.offlineFixture ? fallbackIcon : ''),
+      hasDistinctIcon: hasDistinctIcon || args.offlineFixture,
       promoCode: d.promoCode || 'AURORA20',
       rewardPolicy: d.rewardPolicy || { rewardItem: 'Gems', rewardAmount: 500, verifyMode: 'client_timer' },
       zoneControls: d.zoneControls || { themeMode: 'light', borderRadiusPx: 12 },
       style: d.style || {},
-      width: d.width || 320,
-      height: d.height || 100,
+      width: d.width || 300,
+      height: d.height || 250,
       landingUrl: d.resolvedLandingUrl || d.landingUrl || 'https://advertiser.example.test/offer',
       compliance: d.compliance || { ad_label_required: true, ad_label_text: '广告', one_click_close_required: true },
       trackers: d.trackers || {
@@ -1409,6 +1642,17 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
       { id: 'douyin', title: '抖音 · 精选资讯小程序', cssFile: 'adsos-ad.ttss', key: 'douyin_miniprogram', tabBg: '#ffffff', accent: '#fe2c55' },
     ]) {
       const dec = pickDecision(mp.key);
+      const rawW = Number(dec.width) > 0 ? Number(dec.width) : 300;
+      const rawH = Number(dec.height) > 0 ? Number(dec.height) : 250;
+      const slotW = Math.min(350, rawW);
+      const slotH = Math.max(48, Math.round(slotW * (rawH / rawW)));
+      const isCompactSlot = slotH <= 90;
+      const pillLabel = isCompactSlot ? 'ⓘ' : '广告 · ⓘ';
+      const pillPad = isCompactSlot ? '1px 5px' : '2px 8px';
+      const monogram = String(dec.sponsor || dec.title || 'AD').replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || 'AD';
+      const avatarHtml = dec.hasDistinctIcon && dec.iconUrl
+        ? `<img src="${escapeHtmlBasic(dec.iconUrl)}" style="width:56px;height:56px;border-radius:12px;object-fit:contain;background:#0f172a;flex-shrink:0" alt="icon"/>`
+        : `<div style="width:56px;height:56px;border-radius:12px;background:linear-gradient(135deg,#1e293b,#334155);color:#f8fafc;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;flex-shrink:0">${escapeHtmlBasic(monogram)}</div>`;
       const mpMod = require(path.join(sdksRoot, 'miniprogram', mp.id, 'index.js'));
       const rawCss = fs.readFileSync(path.join(sdksRoot, 'miniprogram', mp.id, 'components', 'adsos-ad', mp.cssFile), 'utf8')
         .replace(/(\d+(?:\.\d+)?)rpx/g, (_, n) => `${(Number(n) / 2).toFixed(1)}px`);
@@ -1429,12 +1673,12 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           <header class="mp-nav" id="host-nav"><span style="font-weight:700;font-size:15px">${escapeHtmlBasic(mp.title)}</span><div class="mp-capsule" id="host-capsule">••• | ◎</div></header>
           <main class="mp-feed">
             <article class="article-card"><h3 style="margin:0 0 6px;font-size:15px">实时热点：开源多端渲染引擎性能跃升 2.4x</h3><p style="margin:0;font-size:13px;color:#4b5563;line-height:1.5">真实内容信息流卡片，验证广告不遮挡导航胶囊与底部导航栏。</p></article>
-            <div id="mp-ad-slot" class="adsos-mp-wrap" style="position:relative;width:300px;height:250px;margin:0 auto;border-radius:12px;overflow:hidden;background:#0f172a;${escapeHtmlBasic(styleVars)}">
-              <img src="${escapeHtmlBasic(dec.imageUrl)}" alt="ad" style="width:100%;height:100%;object-fit:cover;display:block"/>
-              <div class="adsos-mp-corner-pill" style="position:absolute;top:4px;right:4px;background:rgba(15,23,42,0.72);color:#f8fafc;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:600">广告 · ⓘ</div>
+            <div id="mp-ad-slot" class="adsos-mp-wrap" style="position:relative;width:${slotW}px;height:${slotH}px;margin:0 auto;border-radius:${isCompactSlot ? 10 : 12}px;overflow:hidden;background:#0f172a;${escapeHtmlBasic(styleVars)}">
+              <img src="${escapeHtmlBasic(dec.imageUrl)}" alt="ad" style="width:100%;height:100%;object-fit:contain;display:block"/>
+              <div class="adsos-mp-corner-pill" title="广告" style="position:absolute;top:3px;right:3px;background:rgba(15,23,42,0.72);color:#f8fafc;border-radius:999px;padding:${pillPad};font-size:10px;font-weight:600;line-height:1.2">${pillLabel}</div>
             </div>
             <div class="article-card" style="display:flex;gap:12px;align-items:center;border:1px solid #e2e8f0">
-              <img src="${escapeHtmlBasic(dec.iconUrl)}" style="width:56px;height:56px;border-radius:10px;object-fit:cover;flex-shrink:0" alt="icon"/>
+              ${avatarHtml}
               <div style="min-width:0;flex:1"><div style="font-size:11px;color:#64748b">Sponsored · ${escapeHtmlBasic(dec.sponsor)}</div><div style="font-size:14px;font-weight:700;margin:2px 0">${escapeHtmlBasic(dec.title)}</div><div style="font-size:12px;color:#475569">${escapeHtmlBasic(dec.body)}</div></div>
               <a href="${escapeHtmlBasic(dec.landingUrl)}" style="padding:7px 12px;border-radius:999px;background:${mp.accent};color:#fff;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap">${escapeHtmlBasic(dec.cta)}</a>
             </div>
@@ -1452,10 +1696,17 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           const cap = r('host-capsule');
           const tab = r('host-tabbar');
           const ad = r('mp-ad-slot');
-          const img = document.querySelector('#mp-ad-slot img').getBoundingClientRect();
+          const imgEl = document.querySelector('#mp-ad-slot img');
+          const img = imgEl.getBoundingClientRect();
+          const imgDecoded = Boolean(imgEl && imgEl.complete && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0);
+          const natRatio = imgDecoded ? imgEl.naturalWidth / imgEl.naturalHeight : 0;
+          const slotRatio = ad.width / Math.max(1, ad.height);
+          const aspectRelDiff = imgDecoded ? Number((Math.abs(natRatio - slotRatio) / Math.max(0.1, natRatio)).toFixed(3)) : 1;
           const overlap = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
           return {
             overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+            imgDecoded,
+            aspectRelDiff,
             imgClipped: img.bottom > ad.bottom + 1 || img.right > ad.right + 1,
             capsuleOccluded: overlap(cap, ad),
             navOccluded: overlap(nav, ad),
@@ -1467,7 +1718,7 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
         const sd = pngLumaStddev(shotBuf);
         const slotSd = pngLumaStddev(slotBuf);
         if (shotDir) fs.writeFileSync(path.join(shotDir, `host_ui_miniprogram_${mp.id}_2x.png`), shotBuf);
-        const ok = geom.overflowPx === 0 && !geom.imgClipped && !geom.capsuleOccluded && !geom.navOccluded && !geom.tabOccluded && sd > 5 && slotSd > 5;
+        const ok = geom.overflowPx === 0 && geom.imgDecoded && geom.aspectRelDiff <= 0.25 && !geom.imgClipped && !geom.capsuleOccluded && !geom.navOccluded && !geom.tabOccluded && sd > 5 && slotSd > 5;
         results[`miniprogram_${mp.id}`] = { ok, stddev: sd, adSlotStddev: slotSd, ...geom };
       } finally {
         await ctx.close();
@@ -1493,8 +1744,8 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           <header class="app-bar" id="app-header"><span>${escapeHtmlBasic(appSpec.name)}</span><span style="font-size:12px;color:#38bdf8">${escapeHtmlBasic(appSpec.rew?.unlockedLabel || '+500 Gems')}</span></header>
           <main class="app-body">
             <div id="ad-banner" style="position:relative;width:320px;height:50px;margin:0 auto;border-radius:${Number(appSpec.tokens.borderRadiusPx || 10)}px;overflow:hidden;background:#0f172a">
-              <img src="${escapeHtmlBasic(args.offlineFixture ? `${proxy.proxyOrigin}/assets/ad_320x50.png` : dec.imageUrl)}" style="width:100%;height:100%;object-fit:cover;display:block" alt="banner"/>
-              <span style="position:absolute;top:4px;right:4px;background:rgba(15,23,42,0.75);color:#fff;font-size:10px;padding:1px 6px;border-radius:999px">Ad · ⓘ</span>
+              <img src="${escapeHtmlBasic(args.offlineFixture ? `${proxy.proxyOrigin}/assets/ad_320x50.png` : dec.imageUrl)}" style="width:100%;height:100%;object-fit:contain;display:block" alt="banner"/>
+              <span title="AdChoices" style="position:absolute;top:3px;right:3px;background:rgba(15,23,42,0.75);color:#fff;font-size:10px;padding:1px 5px;border-radius:999px;line-height:1.2">ⓘ</span>
             </div>
             <section id="ad-native" style="background:${escapeHtmlBasic(appSpec.tokens.bgColor || '#ffffff')};color:${escapeHtmlBasic(appSpec.tokens.textColor || '#0f172a')};border:1px solid #e2e8f0;border-radius:${Number(appSpec.tokens.borderRadiusPx || 12)}px;padding:14px;display:flex;flex-direction:column;gap:8px">
               <div style="display:flex;justify-content:space-between;align-items:center"><span style="font-size:11px;font-weight:600;opacity:0.75">Sponsored · ${escapeHtmlBasic(dec.sponsor)}</span><button id="ad-close" type="button" style="width:44px;height:44px;border-radius:999px;border:1px solid #cbd5e1;background:transparent;cursor:pointer">✕</button></div>
@@ -1517,9 +1768,11 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           const ban = r('ad-banner');
           const nat = r('ad-native');
           const cls = r('ad-close');
+          const banImg = document.querySelector('#ad-banner img');
           const overlap = (a, b) => !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
           return {
             overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+            imgDecoded: Boolean(banImg && banImg.complete && banImg.naturalWidth > 0),
             bannerHeight: Math.round(ban.height),
             closeW: Math.round(cls.width),
             closeH: Math.round(cls.height),
@@ -1532,7 +1785,7 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
         const sd = pngLumaStddev(shotBuf);
         const banSd = pngLumaStddev(banBuf);
         if (shotDir) fs.writeFileSync(path.join(shotDir, `host_ui_${appSpec.id}_2x.png`), shotBuf);
-        const ok = geom.overflowPx === 0 && geom.bannerHeight === 50 && geom.closeW >= 44 && geom.closeH >= 44 && !geom.headerOccluded && !geom.tabOccluded && sd > 5 && banSd > 5;
+        const ok = geom.overflowPx === 0 && geom.imgDecoded && geom.bannerHeight === 50 && geom.closeW >= 44 && geom.closeH >= 44 && !geom.headerOccluded && !geom.tabOccluded && sd > 5 && banSd > 5;
         results[appSpec.id] = { ok, stddev: sd, adBannerStddev: banSd, ...geom };
       } finally {
         await ctx.close();
@@ -1695,6 +1948,25 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
 
 async function main() {
   const args = parseArgs(process.argv);
+  if (args.selfTestPixelGate) {
+    runPixelGateSelfTest();
+    return;
+  }
+  if (args.auditNativePng) {
+    const spec = args.specJson ? JSON.parse(args.specJson) : {};
+    const audit = auditNativeHostPng(args.auditNativePng, spec);
+    console.log(`[${audit.ok ? 'PASS' : 'FAIL'}] [native-pixel-gate] ${spec.platform || 'native'}: ${JSON.stringify(audit)}`);
+    if (args.mergeWireReport && fs.existsSync(args.mergeWireReport)) {
+      const wr = JSON.parse(fs.readFileSync(args.mergeWireReport, 'utf8'));
+      wr.visual_audit = audit;
+      if (!audit.ok) wr.ok = false;
+      fs.writeFileSync(args.mergeWireReport, JSON.stringify(wr, null, 2) + '\n', 'utf8');
+    }
+    if (!audit.ok) {
+      throw new Error(`Native host PNG pixel gate failed for ${args.auditNativePng}: ${audit.failures.join('; ')}`);
+    }
+    return;
+  }
   let fixture = null;
   let upstreamOrigin = args.liveDisplayOrigin;
   if (args.offlineFixture) {

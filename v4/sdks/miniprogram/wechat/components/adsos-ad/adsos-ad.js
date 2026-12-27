@@ -59,6 +59,8 @@ Component({
     visible: true,
     decision: null,
     presentationMode: 'banner',
+    imageMode: 'aspectFit',
+    mediaWrapStyle: '',
     styleVars: buildStyleVarString(null),
     slotSizeStyle: '',
     passbackHtml: '',
@@ -124,6 +126,13 @@ Component({
       const styleVars = buildStyleVarString(dec.style || null, { zoneControls: zc });
       const w = Number(this.data.width || dec.width || 0);
       const h = Number(this.data.height || dec.height || 0);
+      const dw = Number(dec.width || w || 0);
+      const dh = Number(dec.height || h || 0);
+      const isWideBanner = (dw > 0 && dh > 0 && (dw / dh) > 2.1) || /^(?:320x50|728x90|468x60|970x90)$/i.test(String(dec.format || ''));
+      const imageMode = (mode === 'banner' || isWideBanner) ? 'aspectFit' : 'aspectFill';
+      const mediaWrapStyle = (mode !== 'banner' && isWideBanner && dw > 0 && dh > 0)
+        ? ('height:auto;min-height:50px;aspect-ratio:' + dw + '/' + dh + ';')
+        : '';
       const slotSizeStyle = mode === 'banner' && w > 0 && h > 0 ? ('width:' + w + 'px;height:' + h + 'px;') : '';
       const rawSponsor = String(dec.sponsor || dec.sponsorName || dec.brandName || (isZh ? '精选品牌' : 'Sponsored'));
       const initials = rawSponsor.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
@@ -140,6 +149,8 @@ Component({
       this.setData({
         decision: dec,
         presentationMode: mode,
+        imageMode: imageMode,
+        mediaWrapStyle: mediaWrapStyle,
         styleVars: styleVars,
         slotSizeStyle: slotSizeStyle,
         adLabel: lbl,

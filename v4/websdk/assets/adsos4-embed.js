@@ -26,9 +26,41 @@
     (document.head || document.documentElement).appendChild(s);
   }
 
+  function loadScriptWithFallback(primarySrc, fallbackSrc, onload, onerror) {
+    if (!primarySrc) {
+      if (onerror) onerror();
+      return;
+    }
+    loadScript(primarySrc, onload, function () {
+      if (fallbackSrc && fallbackSrc !== primarySrc) {
+        loadScript(fallbackSrc, onload, onerror || onload);
+      } else if (onerror) {
+        onerror();
+      } else if (onload) {
+        onload();
+      }
+    });
+  }
+
+  function isCmpModeOff(mode) {
+    var m = String(mode || '').toLowerCase().trim();
+    return m === 'off' || m === 'none' || m === 'false' || m === '0' || m === 'disabled';
+  }
+
+  function resolveEmbedScriptEl(scriptEl) {
+    if (scriptEl) return scriptEl;
+    if (typeof document !== 'undefined' && document.currentScript) return document.currentScript;
+    if (bootScriptEl) return bootScriptEl;
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      var list = document.querySelectorAll('script[src*="adsos4-embed.js"]');
+      if (list && list.length) return list[list.length - 1];
+    }
+    return null;
+  }
+
   function inferOriginFromScript(scriptEl) {
     if (typeof document === 'undefined') return '';
-    var sc = scriptEl || document.currentScript || bootScriptEl;
+    var sc = resolveEmbedScriptEl(scriptEl);
     if (!sc || !sc.src) return '';
     try {
       return new URL(sc.src, typeof location !== 'undefined' ? location.href : 'https://localhost').origin;
@@ -56,7 +88,7 @@
   }
 
   function normalizeConfig(config, scriptEl) {
-    var sc = scriptEl || ((typeof document !== 'undefined' && document.currentScript) ? document.currentScript : bootScriptEl);
+    var sc = resolveEmbedScriptEl(scriptEl);
     var cfg = config || root.__ADSOS4_SHOPIFY_CONFIG__ || {};
     var origin = String(
       cfg.displayOrigin ||
@@ -64,6 +96,14 @@
       cfg.endpoint ||
       (sc && sc.getAttribute && (sc.getAttribute('data-endpoint') || sc.getAttribute('data-origin'))) ||
       inferOriginFromScript(sc) ||
+      ''
+    ).replace(/\/+$/, '');
+    var sdkOrigin = String(
+      cfg.sdkOrigin ||
+      cfg.sdk_origin ||
+      (sc && sc.getAttribute && (sc.getAttribute('data-sdk-origin') || sc.getAttribute('data-adsos-sdk-origin'))) ||
+      inferOriginFromScript(sc) ||
+      origin ||
       ''
     ).replace(/\/+$/, '');
     var proxyBase = String(cfg.proxyBase || cfg.proxy_base || (sc && sc.getAttribute && sc.getAttribute('data-proxy-base')) || '').replace(/\/+$/, '');
@@ -84,6 +124,7 @@
     var cmpWaitTimeoutMs = typeof rawWaitMs === 'number' && rawWaitMs >= 0 ? rawWaitMs : 2000;
     return {
       displayOrigin: origin,
+      sdkOrigin: sdkOrigin,
       eventsOrigin: eventsOrigin,
       publisherApiOrigin: String(cfg.publisherApiOrigin || cfg.publisher_api_origin || '').replace(/\/+$/, ''),
       proxyBase: proxyBase,
@@ -138,9 +179,12 @@
     }
     for (var i = 0; i < zoneNodes.length; i++) {
       var node = zoneNodes[i];
-      if (node.getAttribute && node.getAttribute('data-adsos-mounted') === '1') continue;
+      if (node.getAttribute && (node.getAttribute('data-adsos-mounted') === '1' || node.getAttribute('data-adsos-universal-mounted') === '1')) continue;
       var z = node.getAttribute('data-adsos-zone');
       if (!z) continue;
+      if (typeof node.setAttribute === 'function') {
+        node.setAttribute('data-adsos-mounted', '1');
+      }
       initialized = true;
       var cfg = {
         endpoint: sdkBase,
@@ -217,12 +261,13 @@
     var endpoint = norm.displayOrigin;
     if (!endpoint) return;
     var sdkBase = norm.antiAdblockProxy && norm.proxyBase ? norm.proxyBase : endpoint;
+    var scriptBase = norm.antiAdblockProxy && norm.proxyBase ? norm.proxyBase : (norm.sdkOrigin || sdkBase);
     var rtActivated = false;
 
     function activateRetargeting(consentPayload) {
       if (rtActivated || !isConsentGrantedForTracking(consentPayload)) return;
       rtActivated = true;
-      loadScript(sdkBase + '/sdk/adsos-rt.js', function () {
+      loadScriptWithFallback(scriptBase + '/sdk/adsos-rt.js', sdkBase + '/sdk/adsos-rt.js', function () {
         if (!root.AdsOSRT) return;
         var rtCfg = {
           endpoint: sdkBase,
@@ -258,7 +303,8 @@
     var preConsent = (config && config.consent) || (preCmp && typeof preCmp.getConsent === 'function' ? preCmp.getConsent() : null);
     var zonesStarted = false;
     var adsReady = Boolean(root.AdsOS && typeof root.AdsOS.init === 'function');
-    var needCmpWait = Boolean(!hasDecidedCmpConsent(preConsent) && !preCmp && norm.cmpEnabled && norm.cmpMode !== 'off');
+    var cmpActive = Boolean(norm.cmpEnabled && !isCmpModeOff(norm.cmpMode));
+    var needCmpWait = Boolean(!hasDecidedCmpConsent(preConsent) && !preCmp && cmpActive);
     var cmpReady = !needCmpWait;
     var cmpTimer = null;
 
@@ -279,7 +325,7 @@
 
     if (hasDecidedCmpConsent(preConsent)) {
       activateRetargeting(preConsent);
-    } else if (preCmp && norm.cmpEnabled && norm.cmpMode !== 'off') {
+    } else if (preCmp && cmpActive) {
       if (typeof preCmp.init === 'function') {
         preCmp.init({
           endpoint: sdkBase,
@@ -296,7 +342,8 @@
       if (typeof setTimeout === 'function') {
         cmpTimer = setTimeout(finishCmpReady, norm.cmpWaitTimeoutMs);
       }
-      loadScript(
+      loadScriptWithFallback(
+        scriptBase + '/sdk/adsos-cmp.js',
         sdkBase + '/sdk/adsos-cmp.js',
         function () {
           var cmpApi = root.AdsOSCMP || root.AdsosCMP;
@@ -321,7 +368,7 @@
     if (adsReady) {
       maybeStartZones();
     } else {
-      loadScript(sdkBase + '/sdk/adsos.js', function () {
+      loadScriptWithFallback(scriptBase + '/sdk/adsos.js', sdkBase + '/sdk/adsos.js', function () {
         adsReady = true;
         maybeStartZones();
       });
@@ -339,19 +386,30 @@
     module.exports = api;
   }
 
+  var autoScriptEl = resolveEmbedScriptEl(bootScriptEl);
+  var hasDomZones = Boolean(
+    autoScriptEl &&
+    autoScriptEl.src &&
+    typeof document !== 'undefined' &&
+    typeof document.querySelector === 'function' &&
+    document.querySelector('[data-adsos-zone], ins.adsos-slot, ins[data-revive-zoneid]')
+  );
   if (
     root.__ADSOS4_SHOPIFY_CONFIG__ ||
-    (bootScriptEl && (
-      bootScriptEl.getAttribute('data-zone') ||
-      bootScriptEl.getAttribute('data-adsos-zone') ||
-      bootScriptEl.getAttribute('data-site') ||
-      bootScriptEl.getAttribute('data-adsos-site')
+    hasDomZones ||
+    (autoScriptEl && autoScriptEl.getAttribute && (
+      autoScriptEl.getAttribute('data-zone') ||
+      autoScriptEl.getAttribute('data-adsos-zone') ||
+      autoScriptEl.getAttribute('data-site') ||
+      autoScriptEl.getAttribute('data-adsos-site') ||
+      autoScriptEl.getAttribute('data-endpoint') ||
+      autoScriptEl.getAttribute('data-origin')
     ))
   ) {
     if (typeof document !== 'undefined' && document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', function () { bootShopifyEmbed(undefined, bootScriptEl); });
+      document.addEventListener('DOMContentLoaded', function () { bootShopifyEmbed(undefined, autoScriptEl); });
     } else {
-      bootShopifyEmbed(undefined, bootScriptEl);
+      bootShopifyEmbed(undefined, autoScriptEl);
     }
   }
 })(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this);

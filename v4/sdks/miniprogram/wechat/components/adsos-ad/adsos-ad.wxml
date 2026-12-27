@@ -5,7 +5,7 @@
   <!-- 1. BANNER: Full-bleed unclipped media + in-frame translucent corner pill (0px height inflation) -->
   <block wx:if="{{presentationMode === 'banner'}}">
     <view class="adsos-mp-banner-frame" bindtap="onTap">
-      <image class="adsos-mp-img" wx:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" bindload="onAssetLoad" binderror="onAssetError" />
+      <image class="adsos-mp-img" wx:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="{{imageMode}}" bindload="onAssetLoad" binderror="onAssetError" />
       <video class="adsos-mp-video" wx:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" muted="{{videoMuted}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" />
       <rich-text class="adsos-mp-rich" wx:elif="{{decision.html}}" nodes="{{decision.html}}" />
       <view class="adsos-mp-fallback" wx:else>
@@ -22,8 +22,8 @@
   <!-- 2. NATIVE: Editorial feed card with brand icon, title, body, rounded media, pill CTA -->
   <block wx:elif="{{presentationMode === 'native'}}">
     <view class="adsos-mp-native-card" bindtap="onTap">
-      <view class="adsos-mp-native-media-wrap" wx:if="{{decision.imageUrl || decision.videoUrl}}">
-        <image class="adsos-mp-native-img" wx:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" bindload="onAssetLoad" binderror="onAssetError" />
+      <view class="adsos-mp-native-media-wrap" style="{{mediaWrapStyle}}" wx:if="{{decision.imageUrl || decision.videoUrl}}">
+        <image class="adsos-mp-native-img" style="{{mediaWrapStyle}}" wx:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="{{imageMode}}" bindload="onAssetLoad" binderror="onAssetError" />
         <video class="adsos-mp-native-video" wx:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" muted="{{videoMuted}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" />
         <view class="adsos-mp-corner-pill" catchtap="onOpenFeedback">
           <text class="adsos-mp-pill-label">{{adLabel}} · ⓘ</text>
@@ -56,8 +56,8 @@
   <block wx:elif="{{presentationMode === 'interstitial'}}">
     <view class="adsos-mp-modal-backdrop">
       <view class="adsos-mp-modal-card">
-        <view class="adsos-mp-modal-hero" bindtap="onTap">
-          <image class="adsos-mp-modal-img" wx:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" bindload="onAssetLoad" binderror="onAssetError" />
+        <view class="adsos-mp-modal-hero" style="{{mediaWrapStyle}}" bindtap="onTap">
+          <image class="adsos-mp-modal-img" style="{{mediaWrapStyle}}" wx:if="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="{{imageMode}}" bindload="onAssetLoad" binderror="onAssetError" />
           <video class="adsos-mp-modal-video" wx:elif="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" muted="{{videoMuted}}" bindloadedmetadata="onAssetLoad" binderror="onAssetError" />
           <view class="adsos-mp-corner-pill adsos-mp-corner-pill-left" catchtap="onOpenFeedback">
             <text class="adsos-mp-pill-label">{{adLabel}} · ⓘ</text>
@@ -104,7 +104,7 @@
           </view>
         </view>
         <view class="adsos-mp-endcard" wx:if="{{showEndCard}}" bindtap="onTap">
-          <image class="adsos-mp-endcard-icon" wx:if="{{decision.iconUrl || decision.imageUrl}}" src="{{decision.iconUrl || decision.imageUrl}}" mode="aspectFill" />
+          <image class="adsos-mp-endcard-icon" wx:if="{{decision.iconUrl}}" src="{{decision.iconUrl}}" mode="aspectFill" />
           <view class="adsos-mp-endcard-monogram" wx:else><text>{{brandInitials}}</text></view>
           <text class="adsos-mp-endcard-title">{{decision.title || sponsorName}}</text>
           <text class="adsos-mp-endcard-sub">{{decision.body || sponsorName}}</text>
@@ -113,7 +113,7 @@
         </view>
         <view class="adsos-mp-modal-hero" wx:else bindtap="onTap">
           <video class="adsos-mp-modal-video" wx:if="{{decision.videoUrl}}" src="{{decision.videoUrl}}" controls="{{true}}" autoplay="{{true}}" muted="{{videoMuted}}" bindloadedmetadata="onAssetLoad" bindended="onVideoEnded" binderror="onAssetError" />
-          <image class="adsos-mp-modal-img" wx:elif="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="aspectFill" bindload="onAssetLoad" binderror="onAssetError" />
+          <image class="adsos-mp-modal-img" style="{{mediaWrapStyle}}" wx:elif="{{decision.imageUrl}}" src="{{decision.imageUrl}}" mode="{{imageMode}}" bindload="onAssetLoad" binderror="onAssetError" />
           <view class="adsos-mp-modal-body">
             <text class="adsos-mp-modal-title">{{decision.title || sponsorName}}</text>
             <view class="adsos-mp-cta-pill adsos-mp-cta-pill-full"><text>{{ctaText}}</text></view>

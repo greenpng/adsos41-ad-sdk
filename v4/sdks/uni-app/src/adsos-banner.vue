@@ -23,9 +23,9 @@
       <image
         v-if="decision.imageUrl"
         :src="decision.imageUrl"
-        mode="aspectFill"
+        :mode="creativeImageMode"
         class="adsos-banner-img"
-        :style="{ width: width + 'px', height: height + 'px' }"
+        :style="bannerImgStyle"
         @load="onImageLoad"
         @error="onImageError"
       />
@@ -54,11 +54,13 @@
         <view
           v-if="(blk === 'media' || blk === 'image') && decision.imageUrl"
           class="adsos-native-media-wrap"
+          :style="nativeMediaWrapStyle"
         >
           <image
             :src="decision.imageUrl"
-            mode="aspectFill"
+            :mode="creativeImageMode"
             class="adsos-native-img"
+            :style="nativeMediaImgStyle"
             @load="onImageLoad"
             @error="onImageError"
           />
@@ -139,12 +141,13 @@
     <!-- 4. INTERSTITIAL: Frosted dark modal card with countdown -> 44x44 circular close -->
     <view v-else-if="presentationMode === 'interstitial'" class="adsos-modal-backdrop">
       <view class="adsos-modal-card">
-        <view class="adsos-modal-hero" @tap="handleClick">
+        <view class="adsos-modal-hero" :style="nativeMediaWrapStyle" @tap="handleClick">
           <image
             v-if="decision.imageUrl"
             :src="decision.imageUrl"
-            mode="aspectFill"
+            :mode="creativeImageMode"
             class="adsos-modal-img"
+            :style="nativeMediaImgStyle"
             @load="onImageLoad"
             @error="onImageError"
           />
@@ -184,7 +187,7 @@
           </view>
         </view>
         <view v-if="showEndCard" class="adsos-endcard" @tap="handleClick">
-          <image v-if="decision.iconUrl || decision.imageUrl" :src="decision.iconUrl || decision.imageUrl" mode="aspectFill" class="adsos-endcard-icon" />
+          <image v-if="decision.iconUrl" :src="decision.iconUrl" mode="aspectFill" class="adsos-endcard-icon" />
           <view v-else class="adsos-endcard-monogram"><text>{{ brandInitials }}</text></view>
           <text class="adsos-endcard-title">{{ decision.title || sponsorName }}</text>
           <text class="adsos-endcard-sub">{{ decision.body || sponsorName }}</text>
@@ -206,8 +209,9 @@
           <image
             v-else-if="decision.imageUrl"
             :src="decision.imageUrl"
-            mode="aspectFill"
+            :mode="creativeImageMode"
             class="adsos-modal-img"
+            :style="nativeMediaImgStyle"
             @load="onImageLoad"
             @error="onImageError"
           />
@@ -319,16 +323,55 @@ export default {
     promoCode() {
       return String((this.decision && (this.decision.promoCode || this.decision.promo_code)) || '').trim().slice(0, 40);
     },
+    isWideBannerCreative() {
+      const dw = Number((this.decision && this.decision.width) || this.width || 0);
+      const dh = Number((this.decision && this.decision.height) || this.height || 0);
+      if (dw > 0 && dh > 0 && (dw / dh) > 2.1) return true;
+      return /^(?:320x50|728x90|468x60|970x90)$/i.test(String((this.decision && this.decision.format) || ''));
+    },
+    creativeImageMode() {
+      return (this.presentationMode === 'banner' || this.isWideBannerCreative) ? 'aspectFit' : 'aspectFill';
+    },
+    effectiveBannerWidth() {
+      const dw = Number(this.decision && this.decision.width);
+      return dw > 0 ? dw : (this.width || 320);
+    },
+    effectiveBannerHeight() {
+      const dh = Number(this.decision && this.decision.height);
+      return dh > 0 ? dh : (this.height || 50);
+    },
     bannerContainerStyle() {
       return Object.assign(
         {},
         this.rootStyle,
         {
-          width: this.width + 'px',
-          height: this.height + 'px',
+          width: this.effectiveBannerWidth + 'px',
+          height: this.effectiveBannerHeight + 'px',
           borderRadius: this.styleTokens.borderRadius,
         },
       );
+    },
+    bannerImgStyle() {
+      return {
+        width: this.effectiveBannerWidth + 'px',
+        height: this.effectiveBannerHeight + 'px',
+      };
+    },
+    nativeMediaWrapStyle() {
+      if (!this.isWideBannerCreative) return {};
+      return {
+        height: 'auto',
+        minHeight: '50px',
+        aspectRatio: this.effectiveBannerWidth + ' / ' + this.effectiveBannerHeight,
+      };
+    },
+    nativeMediaImgStyle() {
+      if (!this.isWideBannerCreative) return {};
+      return {
+        width: '100%',
+        height: 'auto',
+        aspectRatio: this.effectiveBannerWidth + ' / ' + this.effectiveBannerHeight,
+      };
     },
     nativeCardStyle() {
       return {

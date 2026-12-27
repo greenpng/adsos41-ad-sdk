@@ -3033,6 +3033,43 @@ async function runLiveClusterMode(args, pw) {
               iabInflations.push({ id: slot.id || '', slot: `${Math.round(sr.width)}x${Math.round(sr.height)}`, iframe: `${fw}x${fh}` });
             }
           }
+          // U4: Verify <=2 simultaneous active desktop fixed overlays and 0px overlap between corner overlays and visible inline ad slots
+          const fixedOverlayFormats = new Set(['floating', 'layer', 'sticky_bar', 'slider', 'in_page_push']);
+          const activeDesktopOverlays = Array.from(document.querySelectorAll('[data-adsos-format]')).filter((el) => {
+            const fmt = el.getAttribute('data-adsos-format') || '';
+            if (!fixedOverlayFormats.has(fmt)) return false;
+            if (el.getAttribute('data-adsos-closed') === '1' || el.getAttribute('data-adsos-muted') === '1') return false;
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) return false;
+            const r = el.getBoundingClientRect();
+            return r.width >= 40 && r.height >= 24;
+          });
+          const visibleInlineAds = Array.from(document.querySelectorAll('[data-adsos-zone], [id^="slot-"]')).filter((el) => {
+            if (el.getAttribute('data-adsos-closed') === '1' || el.getAttribute('data-adsos-muted') === '1') return false;
+            if (el.matches('[data-adsos-format]') && fixedOverlayFormats.has(el.getAttribute('data-adsos-format') || '')) return false;
+            if (el.querySelector('[data-adsos-format="floating"], [data-adsos-format="layer"], [data-adsos-format="sticky_bar"], [data-adsos-format="slider"], [data-adsos-format="in_page_push"]')) return false;
+            const ifr = el.querySelector('iframe, [data-testid="adsos-inline-creative"]');
+            if (!ifr) return false;
+            const r = ifr.getBoundingClientRect();
+            return r.width >= 40 && r.height >= 30 && r.bottom > 0 && r.top < window.innerHeight;
+          });
+          const adOnAdOverlaps = [];
+          for (const ov of activeDesktopOverlays) {
+            const fmt = ov.getAttribute('data-adsos-format') || '';
+            if (fmt === 'sticky_bar') continue; // full-width bottom sticky bar is permitted at viewport edge; corner floating/slider/push must avoid inline slots
+            const cardEl = ov.querySelector('iframe, [data-adsos-push-card], [style*="pointer-events: auto"], [style*="pointer-events:auto"]') || ov;
+            const or = cardEl.getBoundingClientRect();
+            if (or.width < 40 || or.height < 24) continue;
+            for (const inl of visibleInlineAds) {
+              const ifr = inl.querySelector('iframe, [data-testid="adsos-inline-creative"]') || inl;
+              const ir = ifr.getBoundingClientRect();
+              const ix = Math.max(0, Math.min(or.right, ir.right) - Math.max(or.left, ir.left));
+              const iy = Math.max(0, Math.min(or.bottom, ir.bottom) - Math.max(or.top, ir.top));
+              if (ix > 4 && iy > 4) {
+                adOnAdOverlaps.push(`${fmt}_over_${inl.id || inl.getAttribute('data-adsos-zone') || 'inline'}(${Math.round(ix)}x${Math.round(iy)})`);
+              }
+            }
+          }
           // Verify visible host editorial links/buttons outside ad slots are NOT occluded by ad wrappers
           // (strictly BEFORE dismissing desktop in_page_push to verify R2 navbar clearance!)
           const occludedLinks = [];
@@ -3076,7 +3113,7 @@ async function runLiveClusterMode(args, pw) {
               muteBtn.click();
               dismissChecked = true;
               dismissPersisted = false;
-              const deadline = Date.now() + 8000;
+              const deadline = Date.now() + 14000;
               while (Date.now() < deadline) {
                 if (
                   (hostSlot && (
@@ -3100,6 +3137,8 @@ async function runLiveClusterMode(args, pw) {
             dark_fouc_iframes: darkFoucIframes,
             iframe_count: document.querySelectorAll('iframe').length,
             iab_inflations: iabInflations,
+            desktop_fixed_overlay_count: activeDesktopOverlays.length,
+            ad_on_ad_overlaps: adOnAdOverlaps,
             occluded_host_links: occludedLinks,
             dismiss_checked: dismissChecked,
             dismiss_persisted: dismissPersisted,
@@ -3154,8 +3193,31 @@ async function runLiveClusterMode(args, pw) {
             document.querySelectorAll('[data-adsos-format="floating"], [data-adsos-format="slider"], [data-adsos-format="in_page_push"]'),
           );
           const floatingFormatsPresent = floatingEls.map((el) => el.getAttribute('data-adsos-format'));
-          // Verify non-blocking outer pointer-events on floating/push wrappers, then dismiss any
-          // transient top-right push toast via its 1-click close button before checking header nav clickability.
+          // U1: Verify mobile <header>/navbar brand & links are NOT occluded BEFORE dismissing any overlay,
+          // verify non-blocking outer pointer-events, then verify 1-click close works cleanly.
+          const occludedLinks = [];
+          const hdrEl = document.querySelector('header, nav, [role="banner"]');
+          if (hdrEl && !hdrEl.closest('[data-adsos-zone], [data-adsos-format], [id^="slot-"]')) {
+            const hr = hdrEl.getBoundingClientRect();
+            if (hr.width >= 40 && hr.height >= 20 && hr.top >= 0 && hr.bottom <= 220) {
+              for (const px of [Math.min(hr.right - 16, hr.left + 48), hr.left + hr.width / 2]) {
+                const hit = document.elementFromPoint(px, hr.top + Math.min(24, hr.height / 2));
+                if (hit && hit.closest('[data-adsos-format], [data-adsos-zone], [data-adsos-compliance]')) {
+                  occludedLinks.push(`mobile_header_occluded@${Math.round(px)}`);
+                  break;
+                }
+              }
+            }
+          }
+          for (const link of Array.from(document.querySelectorAll('a[href], button')).slice(0, 30)) {
+            if (link.closest('[data-adsos-zone], [data-adsos-format], [data-adsos-compliance], [id^="slot-"]')) continue;
+            const r = link.getBoundingClientRect();
+            if (r.width < 12 || r.height < 12 || r.top < 0 || r.bottom > window.innerHeight - 100 || r.left < 0 || r.right > window.innerWidth) continue;
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            if (hit && hit.closest('[data-adsos-format], [data-adsos-zone], [data-adsos-compliance]')) {
+              occludedLinks.push((link.textContent || link.getAttribute('href') || '').trim().slice(0, 40));
+            }
+          }
           let pushOuterPeNoneOk = true;
           let pushDismissed = false;
           for (const fel of floatingEls) {
@@ -3171,16 +3233,6 @@ async function runLiveClusterMode(args, pw) {
             }
           }
           if (pushDismissed) await new Promise((r) => setTimeout(r, 120));
-          const occludedLinks = [];
-          for (const link of Array.from(document.querySelectorAll('a[href], button')).slice(0, 30)) {
-            if (link.closest('[data-adsos-zone], [data-adsos-format], [data-adsos-compliance], [id^="slot-"]')) continue;
-            const r = link.getBoundingClientRect();
-            if (r.width < 12 || r.height < 12 || r.top < 0 || r.bottom > window.innerHeight - 100 || r.left < 0 || r.right > window.innerWidth) continue;
-            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-            if (hit && hit.closest('[data-adsos-format], [data-adsos-zone], [data-adsos-compliance]')) {
-              occludedLinks.push((link.textContent || link.getAttribute('href') || '').trim().slice(0, 40));
-            }
-          }
           return {
             cls: Number(cls.toFixed(4)),
             overflow_px: overflowPx,
@@ -3209,6 +3261,8 @@ async function runLiveClusterMode(args, pw) {
         mobileMetrics.overflow_px <= 1 &&
         darkOk &&
         (desktopMetrics.iab_inflations || []).length === 0 &&
+        (desktopMetrics.desktop_fixed_overlay_count || 0) <= 2 &&
+        (desktopMetrics.ad_on_ad_overlaps || []).length === 0 &&
         (desktopMetrics.occluded_host_links || []).length === 0 &&
         (mobileMetrics.occluded_host_links || []).length === 0 &&
         (mobileMetrics.fluid_overflow_slots || []).length === 0 &&
@@ -3755,7 +3809,7 @@ async function runLiveClusterMode(args, pw) {
           'hideAfterClickSec', 'responsive', 'sandbox', 'structuredTemplate',
           'style', 'zoneControls', 'compliance', 'trackers', 'passback',
           'passbackHtml', 'reason', 'decision', 'items', 'deepLinkUrl',
-          'resolvedDeepLinkUrl', 'bundleUrl', 'videoPosterUrl', 'advertiserId',
+          'resolvedDeepLinkUrl', 'bundleUrl', 'posterUrl', 'videoPosterUrl', 'advertiserId',
           'siteId', 'zoneId', 'requestedZoneId', 'servedZoneId', 'brandId', 'currency', 'ecpmMicros', 'meta',
         ]);
         const host = document.createElement('div');

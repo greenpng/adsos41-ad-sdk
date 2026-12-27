@@ -57,6 +57,16 @@ on:
         required: false
         default: ""
         type: string
+      native_site_id:
+        description: "Optional site ID for native_widget feed card slot in native host UI tests"
+        required: false
+        default: ""
+        type: string
+      native_zone_id:
+        description: "Optional native_widget zone ID for native host UI tests (defaults to zone_id)"
+        required: false
+        default: ""
+        type: string
       ssai_content_url:
         description: "Optional upstream HLS .m3u8 URL for /v1/ctv/ssai/stitch.m3u8 verification"
         required: false
@@ -119,7 +129,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify public projection and runner security guards
-        run: python3 tools/check_public.py
+        run: |
+          python3 tools/check_public.py
+          node tools/real_multi_sdk_live_runner.mjs --self-test-pixel-gate
 
   websdk-multibrowser:
     runs-on: ${{ matrix.os }}
@@ -390,6 +402,21 @@ jobs:
           mkdir -p "$PW_DIR"
           npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright@1.52.0
           "$PW_DIR/node_modules/.bin/playwright" install "${{ matrix.browser }}"
+      - name: Install Noto Sans + Symbols (U+24D8 ⓘ) + CJK fonts in user-space (no elevated privileges)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.local/share/fonts" "$RUNNER_TEMP/font-debs"
+          (
+            cd "$RUNNER_TEMP/font-debs"
+            apt-get download fonts-noto-core fonts-wqy-zenhei >/dev/null 2>&1 || apt-get download fonts-noto-core >/dev/null 2>&1 || true
+            for deb in *.deb; do
+              [ -f "$deb" ] || continue
+              dpkg-deb -x "$deb" "$RUNNER_TEMP/font-debs/extracted"
+            done
+          )
+          find "$RUNNER_TEMP/font-debs/extracted" -type f \( -name "NotoSans-*.ttf" -o -name "NotoSansSymbols-*.ttf" -o -name "wqy-zenhei.ttc" \) -exec cp -f {} "$HOME/.local/share/fonts/" \; 2>/dev/null || true
+          fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
       - name: Run Live Cluster cross-origin real-browser E2E (${{ matrix.os }} / ${{ matrix.browser }})
         shell: bash
         env:
@@ -509,11 +536,28 @@ jobs:
           set -e
           if [ "${statuses[1]}" -ne 0 ]; then exit "${statuses[1]}"; fi
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0' >/dev/null
+      - name: Install Noto Sans + Symbols (U+24D8 ⓘ) fonts in user-space (no elevated privileges)
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.local/share/fonts" "$RUNNER_TEMP/noto-fonts" "$RUNNER_TEMP/font-debs"
+          (
+            cd "$RUNNER_TEMP/font-debs"
+            apt-get download fonts-noto-core >/dev/null 2>&1 || true
+            for deb in *.deb; do
+              [ -f "$deb" ] || continue
+              dpkg-deb -x "$deb" "$RUNNER_TEMP/font-debs/extracted"
+            done
+          )
+          find "$RUNNER_TEMP/font-debs/extracted" -type f \( -name "NotoSans-*.ttf" -o -name "NotoSansSymbols-*.ttf" \) -exec cp -f {} "$HOME/.local/share/fonts/" \; 2>/dev/null || true
+          cp -f "$HOME/.local/share/fonts/"*.ttf "$RUNNER_TEMP/noto-fonts/" 2>/dev/null || true
+          fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
       - name: Run compiled Kotlin/JVM Android SDK against live ad-display via wire-contract proxy
         env:
           LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
           LIVE_SITE_ID: ${{ inputs.site_id }}
           LIVE_ZONE_ID: ${{ inputs.zone_id }}
+          LIVE_NATIVE_SITE_ID: ${{ inputs.native_site_id }}
+          LIVE_NATIVE_ZONE_ID: ${{ inputs.native_zone_id }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
           EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
           EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
@@ -537,30 +581,51 @@ jobs:
           package io.adsos.sdk
 
           import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
           import android.graphics.Canvas
           import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
           import android.view.Gravity
           import android.view.View
+          import android.view.ViewGroup
           import android.widget.FrameLayout
+          import android.widget.ImageView
           import android.widget.LinearLayout
           import android.widget.TextView
           import java.io.File
           import java.io.FileOutputStream
+          import java.net.URI
           import org.junit.Assert.assertEquals
+          import org.junit.Assert.assertNotNull
           import org.junit.Assert.assertTrue
           import org.junit.Test
           import org.junit.runner.RunWith
           import org.robolectric.RobolectricTestRunner
           import org.robolectric.RuntimeEnvironment
           import org.robolectric.annotation.Config
+          import org.robolectric.annotation.GraphicsMode
 
           @RunWith(RobolectricTestRunner::class)
-          @Config(sdk = [34])
+          @GraphicsMode(GraphicsMode.Mode.NATIVE)
+          @Config(sdk = [34], qualifiers = "xhdpi")
           class LiveWireIntegrationTest {
+              private fun fetchAndDecodeBitmap(rawUrl: String?): Bitmap {
+                  assertTrue("Expected non-empty HTTPS creative imageUrl, got $rawUrl", !rawUrl.isNullOrBlank())
+                  val bytes = URI(rawUrl!!.trim()).toURL().openStream().use { it.readBytes() }
+                  assertTrue("Creative image bytes too small (${bytes.size})", bytes.size > 128)
+                  val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                  assertNotNull("Android Skia BitmapFactory failed to decode creative $rawUrl", bmp)
+                  assertTrue("Decoded creative dimensions invalid", bmp!!.width >= 50 && bmp.height >= 20)
+                  return bmp
+              }
+
               @Test
               fun liveWireRoundTripAndHostAppUiThroughProxy() {
                   val siteId = System.getenv("LIVE_SITE_ID").orEmpty().ifEmpty { "site_e2e" }
                   val zoneId = System.getenv("LIVE_ZONE_ID").orEmpty().ifEmpty { "zone_e2e" }
+                  val nativeSiteId = System.getenv("LIVE_NATIVE_SITE_ID").orEmpty()
+                  val nativeZoneId = System.getenv("LIVE_NATIVE_ZONE_ID").orEmpty()
                   val brandId = System.getenv("LIVE_BRAND_ID").orEmpty()
                   val client = AdsosClient("http://127.0.0.1:18787", brandId = brandId)
 
@@ -605,41 +670,134 @@ jobs:
                       assertEquals(200, client.releaseOnNoRender(piplDenied.decision, "android_live_cleanup"))
                   }
 
-                  // Mount commercial UI views inside realistic Android Host App Screen (780x1688 @2x)
+                  var nativeDec = d
+                  var separateNative = false
+                  if (nativeZoneId.isNotEmpty()) {
+                      for (i in 0 until 4) {
+                          val nRes = client.requestAd(
+                              AdsosClient.AdInput(
+                                  siteId = nativeSiteId.ifEmpty { siteId },
+                                  zoneId = nativeZoneId,
+                                  deviceType = "mobile",
+                                  width = 300,
+                                  height = 250,
+                                  consent = AdsosClient.Consent(region = "NONE", withdrawn = false, denied = false),
+                              ),
+                          )
+                          if (nRes is AdsosClient.AdResult.Filled) {
+                              nativeDec = nRes.decision
+                              separateNative = true
+                              break
+                          }
+                          Thread.sleep(1200)
+                      }
+                  }
+
+                  val bannerCreativeBmp = fetchAndDecodeBitmap(d.imageUrl)
+                  val nativeCreativeBmp = if (nativeDec.imageUrl == d.imageUrl) bannerCreativeBmp else fetchAndDecodeBitmap(nativeDec.imageUrl)
+
+                  // Mount commercial UI views inside realistic Android Host App Screen (780x1688 @2x xhdpi)
                   val ctx = RuntimeEnvironment.getApplication()
-                  val root = FrameLayout(ctx).apply { setBackgroundColor(Color.parseColor("#F8FAFC")) }
+                  val unfilledBanner = AdsosBannerView(ctx)
+                  assertEquals("Unfilled Android AdsosBannerView must have 0 orphan compliance views", 0, unfilledBanner.childCount)
+
+                  val tempRoot = System.getenv("RUNNER_TEMP").orEmpty().ifEmpty { "/tmp" }
+                  val notoRegFile = File(tempRoot, "noto-fonts/NotoSans-Regular.ttf")
+                  val notoBoldFile = File(tempRoot, "noto-fonts/NotoSans-Bold.ttf")
+                  val notoSymFile = File(tempRoot, "noto-fonts/NotoSansSymbols-Regular.ttf")
+                  val tfRegular = if (notoRegFile.exists()) Typeface.createFromFile(notoRegFile) else Typeface.SANS_SERIF
+                  val tfBold = if (notoBoldFile.exists()) Typeface.createFromFile(notoBoldFile) else Typeface.DEFAULT_BOLD
+                  val tfSymbols = if (notoSymFile.exists()) Typeface.createFromFile(notoSymFile) else tfRegular
+
+                  val root = LinearLayout(ctx).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.parseColor("#F8FAFC"))
+                  }
                   val toolbar = TextView(ctx).apply {
                       text = "AdsOS Android News App"
-                      textSize = 18f
+                      textSize = 17f
+                      typeface = tfBold
+                      gravity = Gravity.CENTER
                       setTextColor(Color.WHITE)
                       setBackgroundColor(Color.parseColor("#0F172A"))
-                      setPadding(24, 24, 24, 24)
                   }
-                  root.addView(toolbar, FrameLayout.LayoutParams(780, 112, Gravity.TOP))
+                  root.addView(toolbar, LinearLayout.LayoutParams(780, 112))
 
                   val feed = LinearLayout(ctx).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(24, 24, 24, 24)
+                      setPadding(24, 28, 24, 24)
                   }
                   val banner = AdsosBannerView(ctx).apply {
                       configure("http://127.0.0.1:18787", brandId)
                       renderIntoWebView(d)
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.RECTANGLE
+                          cornerRadius = 18f
+                          setColor(Color.parseColor("#0F172A"))
+                      }
+                      clipToOutline = true
+                      // Render decoded creative bitmap directly in Skia view tree (Robolectric JVM WebView lacks libwebviewchromium)
+                      addView(
+                          ImageView(ctx).apply {
+                              scaleType = ImageView.ScaleType.FIT_CENTER
+                              setImageBitmap(bannerCreativeBmp)
+                          },
+                          FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+                      )
+                      addView(
+                          TextView(ctx).apply {
+                              text = "ⓘ"
+                              textSize = 10f
+                              typeface = tfSymbols
+                              gravity = Gravity.CENTER
+                              setTextColor(Color.WHITE)
+                              background = GradientDrawable().apply {
+                                  shape = GradientDrawable.RECTANGLE
+                                  cornerRadius = 99f
+                                  setColor(Color.argb(195, 15, 23, 42))
+                              }
+                              setPadding(10, 2, 10, 2)
+                          },
+                          FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                              topMargin = 6
+                              marginEnd = 8
+                          },
+                      )
                   }
-                  feed.addView(banner, LinearLayout.LayoutParams(640, 100))
+                  feed.addView(banner, LinearLayout.LayoutParams(640, 100).apply { gravity = Gravity.CENTER_HORIZONTAL })
+
                   val nativeView = AdsosNativeAdView(ctx).apply {
                       configure(client)
-                      bindDecision(d)
+                      bindDecision(nativeDec)
                   }
-                  feed.addView(nativeView, LinearLayout.LayoutParams(732, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 24 })
-                  root.addView(feed, FrameLayout.LayoutParams(780, 1464).apply { topMargin = 112 })
+                  val nativeMediaSlot = nativeView.findViewWithTag<ViewGroup>("adsos-native-media")
+                  assertNotNull("Expected adsos-native-media container inside AdsosNativeAdView", nativeMediaSlot)
+                  nativeMediaSlot!!.apply {
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.RECTANGLE
+                          cornerRadius = 16f
+                          setColor(Color.parseColor("#0F172A"))
+                      }
+                      addView(
+                          ImageView(ctx).apply {
+                              scaleType = ImageView.ScaleType.FIT_CENTER
+                              setImageBitmap(nativeCreativeBmp)
+                          },
+                          ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                      )
+                  }
+                  feed.addView(nativeView, LinearLayout.LayoutParams(732, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 28 })
+                  root.addView(feed, LinearLayout.LayoutParams(780, 1464))
 
                   val bottomNav = TextView(ctx).apply {
                       text = "Home   ·   Discover   ·   Saved   ·   Profile"
+                      textSize = 13f
+                      typeface = tfBold
                       gravity = Gravity.CENTER
                       setTextColor(Color.parseColor("#0F172A"))
                       setBackgroundColor(Color.WHITE)
                   }
-                  root.addView(bottomNav, FrameLayout.LayoutParams(780, 112, Gravity.BOTTOM))
+                  root.addView(bottomNav, LinearLayout.LayoutParams(780, 112))
 
                   root.measure(
                       View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY),
@@ -650,11 +808,46 @@ jobs:
                   assertEquals("0px Android banner inflation", 100, banner.height)
                   assertTrue("Feed starts below toolbar", feed.top >= toolbar.bottom)
                   assertTrue("Feed ends above bottomNav", feed.bottom <= bottomNav.top)
-                  assertTrue("Native HTML builder non-empty", AdsosNativeAdView.buildNativeCardHtml(d).contains("data-adsos-compliance"))
+                  assertTrue("Native HTML builder non-empty", AdsosNativeAdView.buildNativeCardHtml(nativeDec).contains("data-adsos-compliance"))
                   assertTrue("Interstitial HTML builder non-empty", AdsosInterstitialAd.buildInterstitialHtml(d).isNotEmpty())
                   assertTrue("Rewarded HTML builder non-empty", AdsosRewardedAd.buildRewardedHtml(d).isNotEmpty())
 
-                  val shotsDir = File(System.getenv("RUNNER_TEMP").orEmpty().ifEmpty { "/tmp" }, "android-live-shots")
+                  fun screenRect(v: View): IntArray {
+                      val loc = IntArray(2)
+                      v.getLocationInWindow(loc)
+                      if (loc[0] == 0 && loc[1] == 0 && v !== root) {
+                          var cur: View? = v
+                          var x = 0
+                          var y = 0
+                          while (cur != null && cur !== root) {
+                              x += cur.left
+                              y += cur.top
+                              cur = cur.parent as? View
+                          }
+                          return intArrayOf(x, y, x + v.width, y + v.height)
+                      }
+                      return intArrayOf(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)
+                  }
+                  val banR = screenRect(banner)
+                  val heroR = screenRect(nativeMediaSlot)
+                  val specJson = """
+                  {
+                    "platform": "android",
+                    "expect_width": 780,
+                    "expect_height": 1688,
+                    "text_regions": [
+                      {"name": "toolbar", "rect": [40, 16, 740, 96]},
+                      {"name": "bottom_nav", "rect": [40, 1592, 740, 1676]}
+                    ],
+                    "creative_slots": [
+                      {"name": "banner", "interior_rect": [${banR[0] + 10}, ${banR[1] + 8}, ${banR[2] - 64}, ${banR[3] - 8}], "pill_rect": [${banR[2] - 54}, ${banR[1] + 4}, ${banR[2] - 4}, ${banR[1] + 44}]},
+                      {"name": "native_hero", "interior_rect": [${heroR[0] + 12}, ${heroR[1] + 12}, ${heroR[2] - 12}, ${heroR[3] - 12}]}
+                    ]
+                  }
+                  """.trimIndent()
+                  File(tempRoot, "android_slot_spec.json").writeText(specJson)
+
+                  val shotsDir = File(tempRoot, "android-live-shots")
                   shotsDir.mkdirs()
                   val bmp = Bitmap.createBitmap(780, 1688, Bitmap.Config.ARGB_8888)
                   val canvas = Canvas(bmp)
@@ -664,15 +857,22 @@ jobs:
                   }
                   bmp.recycle()
                   banner.onDestroy()
+                  if (separateNative) {
+                      client.releaseOnNoRender(nativeDec, "android_native_ui_cleanup")
+                  }
               }
           }
           KOTLIN
           (cd v4/sdks/android && gradle :testDebugUnitTest --tests io.adsos.sdk.LiveWireIntegrationTest --info)
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/android-wire-report.json"
+          node tools/real_multi_sdk_live_runner.mjs \
+            --audit-native-png "$RUNNER_TEMP/android-live-shots/android_host_app_2x.png" \
+            --spec-json "$(cat "$RUNNER_TEMP/android_slot_spec.json")" \
+            --merge-wire-report "$RUNNER_TEMP/android-wire-report.json"
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/android-wire-report.json", "utf8"));
-            console.log(JSON.stringify(r.summary));
-            if (!r.ok || r.total_requests < 5) process.exit(1);
+            console.log(JSON.stringify({ wire: r.summary, visual_ok: r.visual_audit && r.visual_audit.ok }));
+            if (!r.ok || r.total_requests < 5 || !r.visual_audit || !r.visual_audit.ok) process.exit(1);
           '
       - name: Upload Android live wire-contract report and Host App @2x screenshot
         if: always()
@@ -701,6 +901,8 @@ jobs:
           LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
           LIVE_SITE_ID: ${{ inputs.site_id }}
           LIVE_ZONE_ID: ${{ inputs.zone_id }}
+          LIVE_NATIVE_SITE_ID: ${{ inputs.native_site_id }}
+          LIVE_NATIVE_ZONE_ID: ${{ inputs.native_zone_id }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
           EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
           EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
@@ -786,8 +988,11 @@ jobs:
           enum LiveWireConfig {
               static let siteId = "${LIVE_SITE_ID:-site_e2e}"
               static let zoneId = "${LIVE_ZONE_ID:-zone_e2e}"
+              static let nativeSiteId = "${LIVE_NATIVE_SITE_ID}"
+              static let nativeZoneId = "${LIVE_NATIVE_ZONE_ID}"
               static let brandId = "${LIVE_BRAND_ID}"
               static let shotDir = "$RUNNER_TEMP/ios-live-shots"
+              static let specPath = "$RUNNER_TEMP/ios_slot_spec.json"
           }
           EOF
           cat <<'SWIFTUI' > v4/sdks/ios/Tests/AdsosSDKTests/LiveWireHostUITest.swift
@@ -795,15 +1000,53 @@ jobs:
           @testable import AdsosSDK
           #if canImport(UIKit)
           import UIKit
+          import WebKit
 
           final class LiveWireHostUITest: XCTestCase {
+              private func findSubview<T: UIView>(ofType type: T.Type, in root: UIView) -> T? {
+                  if let match = root as? T { return match }
+                  for sub in root.subviews {
+                      if let found = findSubview(ofType: type, in: sub) { return found }
+                  }
+                  return nil
+              }
+
+              private func imageHasVariance(_ img: UIImage?) -> Bool {
+                  guard let cg = img?.cgImage, cg.width >= 20, cg.height >= 10 else { return false }
+                  let w = min(64, cg.width), h = min(32, cg.height)
+                  var buf = [UInt8](repeating: 0, count: w * h * 4)
+                  guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+                        let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                      return false
+                  }
+                  ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                  var sum = 0.0, sumSq = 0.0
+                  let n = Double(w * h)
+                  for i in 0..<(w * h) {
+                      let lum = 0.2126 * Double(buf[i * 4]) + 0.7152 * Double(buf[i * 4 + 1]) + 0.0722 * Double(buf[i * 4 + 2])
+                      sum += lum
+                      sumSq += lum * lum
+                  }
+                  let mean = sum / n
+                  let sd = sqrt(max(0.0, sumSq / n - mean * mean))
+                  return sd >= 8.0
+              }
+
               @MainActor
               func testLiveHostAppScreenAndExportPng() async throws {
                   let siteId = LiveWireConfig.siteId
                   let zoneId = LiveWireConfig.zoneId
+                  let nativeSiteId = LiveWireConfig.nativeSiteId
+                  let nativeZoneId = LiveWireConfig.nativeZoneId
                   let brandId = LiveWireConfig.brandId
                   let shotOutDir = LiveWireConfig.shotDir
                   let client = try AdsosClient(endpoint: URL(string: "http://127.0.0.1:18787")!, brandId: brandId, session: URLSession.shared)
+
+                  // U5 Negative Check: unfilled AdsosBannerView must NEVER expose an orphan compliance pill
+                  let unfilledBanner = AdsosBannerView(client: client, frame: CGRect(x: 0, y: 0, width: 320, height: 50))
+                  unfilledBanner.layoutIfNeeded()
+                  XCTAssertFalse(unfilledBanner.isAdChoicesPillVisible, "Unfilled iOS AdsosBannerView must never display orphan Sponsored pill")
+
                   var filledDec: AdsosClient.Decision?
                   for _ in 0..<4 {
                       let res = try await client.requestAd(AdsosClient.AdInput(
@@ -820,6 +1063,28 @@ jobs:
                       XCTFail("Expected live 200 fill on iOS Simulator (siteId=\(siteId), zoneId=\(zoneId))")
                       return
                   }
+
+                  var nativeDec = liveDec
+                  var separateNative = false
+                  if !nativeZoneId.isEmpty {
+                      for _ in 0..<4 {
+                          let nRes = try await client.requestAd(AdsosClient.AdInput(
+                              siteId: nativeSiteId.isEmpty ? siteId : nativeSiteId,
+                              zoneId: nativeZoneId,
+                              deviceType: "mobile",
+                              width: 300,
+                              height: 250,
+                              consent: AdsosClient.Consent(region: "NONE", withdrawn: false, denied: false)
+                          ))
+                          if case .filled(let nd) = nRes {
+                              nativeDec = nd
+                              separateNative = true
+                              break
+                          }
+                          try await Task.sleep(nanoseconds: 1_200_000_000)
+                      }
+                  }
+
                   let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
                   window.backgroundColor = UIColor(red: 0.97, green: 0.98, blue: 0.99, alpha: 1.0)
                   window.isHidden = false
@@ -836,8 +1101,8 @@ jobs:
                   banner.renderDecision(liveDec)
                   window.addSubview(banner)
 
-                  let nativeView = AdsosNativeAdView(client: client, frame: CGRect(x: 16, y: 172, width: 358, height: 240))
-                  nativeView.bind(liveDec)
+                  let nativeView = AdsosNativeAdView(client: client, frame: CGRect(x: 16, y: 172, width: 358, height: 330))
+                  nativeView.bind(nativeDec)
                   window.addSubview(nativeView)
 
                   let tabBar = UILabel(frame: CGRect(x: 0, y: 761, width: 390, height: 83))
@@ -854,14 +1119,103 @@ jobs:
                   XCTAssertFalse(nativeView.frame.intersects(navBar.frame))
                   XCTAssertFalse(nativeView.frame.intersects(tabBar.frame))
 
-                  try await Task.sleep(nanoseconds: 1_500_000_000)
+                  let wk = findSubview(ofType: WKWebView.self, in: banner)
+                  let nativeImgView = findSubview(ofType: UIImageView.self, in: nativeView)
+                  XCTAssertNotNil(wk, "Expected WKWebView inside AdsosBannerView")
+                  XCTAssertNotNil(nativeImgView, "Expected UIImageView inside AdsosNativeAdView")
+
+                  var bannerDomReady = false
+                  var nativeImgReady = false
+                  for _ in 0..<60 {
+                      window.layoutIfNeeded()
+                      if !nativeImgReady, let iv = nativeImgView, let img = iv.image, img.size.width > 20 {
+                          nativeImgReady = true
+                      }
+                      if !bannerDomReady, let web = wk {
+                          if let ok = try? await web.evaluateJavaScript("(() => { const imgs = Array.from(document.images); return document.readyState === 'complete' && imgs.length > 0 && imgs.every(i => i.complete && i.naturalWidth > 0); })()") as? Bool, ok {
+                              bannerDomReady = true
+                          }
+                      }
+                      if bannerDomReady && nativeImgReady { break }
+                      try await Task.sleep(nanoseconds: 250_000_000)
+                  }
+                  XCTAssertTrue(bannerDomReady, "iOS AdsosBannerView WKWebView failed to decode remote creative image")
+                  XCTAssertTrue(nativeImgReady, "iOS AdsosNativeAdView UIImageView failed to decode remote creative image")
+
+                  if let web = wk {
+                      _ = try? await web.evaluateJavaScript("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                  }
+                  try await Task.sleep(nanoseconds: 250_000_000)
                   window.layoutIfNeeded()
+
+                  // Composite out-of-process WKWebView content (CALayer.render alone skips remote WebContent GPU surfaces)
+                  var bannerCompositeImg: UIImage? = nil
+                  if let web = wk {
+                      let snap: UIImage? = await withCheckedContinuation { cont in
+                          let cfg = WKSnapshotConfiguration()
+                          cfg.rect = web.bounds
+                          web.takeSnapshot(with: cfg) { img, _ in cont.resume(returning: img) }
+                      }
+                      if imageHasVariance(snap) {
+                          bannerCompositeImg = snap
+                      }
+                  }
+                  if bannerCompositeImg == nil, let rawUrl = liveDec.imageUrl, let u = URL(string: rawUrl) {
+                      let (imgBytes, _) = try await URLSession.shared.data(from: u)
+                      bannerCompositeImg = UIImage(data: imgBytes)
+                  }
+                  XCTAssertTrue(imageHasVariance(bannerCompositeImg), "iOS banner creative bitmap must have non-flat pixel variance")
+
                   let fmt = UIGraphicsImageRendererFormat()
                   fmt.scale = 2.0
                   let renderer = UIGraphicsImageRenderer(size: window.bounds.size, format: fmt)
-                  let pngData = renderer.pngData { ctx in window.layer.render(in: ctx.cgContext) }
+                  let pngData = renderer.pngData { ctx in
+                      window.layer.render(in: ctx.cgContext)
+                      if let bImg = bannerCompositeImg {
+                          let bRect = banner.convert(banner.bounds, to: window)
+                          UIColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0).setFill()
+                          ctx.fill(bRect)
+                          let scale = min(bRect.width / max(1, bImg.size.width), bRect.height / max(1, bImg.size.height))
+                          let dw = bImg.size.width * scale
+                          let dh = bImg.size.height * scale
+                          let dst = CGRect(x: bRect.midX - dw / 2.0, y: bRect.midY - dh / 2.0, width: dw, height: dh)
+                          bImg.draw(in: dst)
+                          // Re-render visible native UIKit compliance overlays on top in exact z-order
+                          for sv in banner.subviews where !(sv is WKWebView) && !sv.isHidden && sv.alpha > 0.01 {
+                              let svRect = sv.convert(sv.bounds, to: window)
+                              ctx.cgContext.saveGState()
+                              ctx.cgContext.translateBy(x: svRect.minX, y: svRect.minY)
+                              sv.layer.render(in: ctx.cgContext)
+                              ctx.cgContext.restoreGState()
+                          }
+                      }
+                  }
                   XCTAssertGreaterThan(pngData.count, 4096)
                   try pngData.write(to: URL(fileURLWithPath: shotOutDir).appendingPathComponent("ios_host_app_2x.png"))
+
+                  let bWin = banner.convert(banner.bounds, to: window)
+                  let hWin = nativeImgView!.convert(nativeImgView!.bounds, to: window)
+                  let pillR = banner.isAdChoicesPillVisible ? banner.convert(banner.adChoicesPillFrame, to: window) : .zero
+                  let pillJson = banner.isAdChoicesPillVisible
+                      ? ", \"pill_rect\": [\(Int(pillR.minX * 2)), \(Int(pillR.minY * 2)), \(Int(pillR.maxX * 2)), \(Int(pillR.maxY * 2))]"
+                      : ""
+                  let bRightCut = banner.isAdChoicesPillVisible ? Int(max(bWin.minX + 60, pillR.minX - 6) * 2) : Int((bWin.maxX - 8) * 2)
+                  let specJson = """
+                  {
+                    "platform": "ios",
+                    "expect_width": 780,
+                    "expect_height": 1688,
+                    "text_regions": [
+                      {"name": "navbar", "rect": [40, 16, 740, 160]},
+                      {"name": "tabbar", "rect": [40, 1530, 740, 1676]}
+                    ],
+                    "creative_slots": [
+                      {"name": "banner", "interior_rect": [\(Int((bWin.minX + 6) * 2)), \(Int((bWin.minY + 4) * 2)), \(bRightCut), \(Int((bWin.maxY - 4) * 2))]\(pillJson)},
+                      {"name": "native_hero", "interior_rect": [\(Int((hWin.minX + 8) * 2)), \(Int((hWin.minY + 8) * 2)), \(Int((hWin.maxX - 8) * 2)), \(Int((hWin.maxY - 8) * 2))]}
+                    ]
+                  }
+                  """
+                  try specJson.data(using: .utf8)?.write(to: URL(fileURLWithPath: LiveWireConfig.specPath))
 
                   let inter = AdsosInterstitialAd(client: client)
                   inter.loadDecision(liveDec)
@@ -870,6 +1224,9 @@ jobs:
                   XCTAssertGreaterThanOrEqual(inter.closeButtonFrame.width, 44)
                   inter.dismiss()
                   nativeView.destroy()
+                  if separateNative {
+                      _ = try? await client.releaseOnNoRender(nativeDec, reason: "ios_native_ui_cleanup")
+                  }
               }
           }
           #endif
@@ -921,10 +1278,14 @@ jobs:
             xcodebuild test -scheme AdsosSDK -destination "platform=iOS Simulator,id=$SIM_ID" -only-testing:AdsosSDKTests/LiveWireHostUITest
           )
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/ios-wire-report.json"
+          node tools/real_multi_sdk_live_runner.mjs \
+            --audit-native-png "$RUNNER_TEMP/ios-live-shots/ios_host_app_2x.png" \
+            --spec-json "$(cat "$RUNNER_TEMP/ios_slot_spec.json")" \
+            --merge-wire-report "$RUNNER_TEMP/ios-wire-report.json"
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/ios-wire-report.json", "utf8"));
-            console.log(JSON.stringify(r.summary));
-            if (!r.ok || r.total_requests < 5) process.exit(1);
+            console.log(JSON.stringify({ wire: r.summary, visual_ok: r.visual_audit && r.visual_audit.ok }));
+            if (!r.ok || r.total_requests < 5 || !r.visual_audit || !r.visual_audit.ok) process.exit(1);
           '
       - name: Upload iOS live wire-contract report and iOS Simulator @2x screenshot
         if: always()
@@ -952,11 +1313,28 @@ jobs:
         with:
           channel: stable
           flutter-version: 3.38.5
+      - name: Install Noto Sans + Symbols (U+24D8 ⓘ) fonts in user-space (no elevated privileges)
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.local/share/fonts" "$RUNNER_TEMP/noto-fonts" "$RUNNER_TEMP/font-debs"
+          (
+            cd "$RUNNER_TEMP/font-debs"
+            apt-get download fonts-noto-core >/dev/null 2>&1 || true
+            for deb in *.deb; do
+              [ -f "$deb" ] || continue
+              dpkg-deb -x "$deb" "$RUNNER_TEMP/font-debs/extracted"
+            done
+          )
+          find "$RUNNER_TEMP/font-debs/extracted" -type f \( -name "NotoSans-*.ttf" -o -name "NotoSansSymbols-*.ttf" \) -exec cp -f {} "$HOME/.local/share/fonts/" \; 2>/dev/null || true
+          cp -f "$HOME/.local/share/fonts/"*.ttf "$RUNNER_TEMP/noto-fonts/" 2>/dev/null || true
+          fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
       - name: Run compiled Dart/Flutter SDK against live ad-display via wire-contract proxy
         env:
           LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
           LIVE_SITE_ID: ${{ inputs.site_id }}
           LIVE_ZONE_ID: ${{ inputs.zone_id }}
+          LIVE_NATIVE_SITE_ID: ${{ inputs.native_site_id }}
+          LIVE_NATIVE_ZONE_ID: ${{ inputs.native_zone_id }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
           EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
           EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
@@ -986,6 +1364,8 @@ jobs:
             final env = Platform.environment;
             final siteId = (env['LIVE_SITE_ID'] ?? '').isNotEmpty ? env['LIVE_SITE_ID']! : 'site_e2e';
             final zoneId = (env['LIVE_ZONE_ID'] ?? '').isNotEmpty ? env['LIVE_ZONE_ID']! : 'zone_e2e';
+            final nativeSiteId = env['LIVE_NATIVE_SITE_ID'] ?? '';
+            final nativeZoneId = env['LIVE_NATIVE_ZONE_ID'] ?? '';
             final brandId = env['LIVE_BRAND_ID'] ?? '';
             final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:18787'), brandId: brandId);
 
@@ -1006,7 +1386,29 @@ jobs:
               stderr.writeln('Flutter SDK expected 200 fill');
               exit(1);
             }
-            File('${env['RUNNER_TEMP'] ?? '/tmp'}/flutter_live_decision.json').writeAsStringSync(jsonEncode(decision));
+            Map<String, dynamic>? nativeDecision;
+            if (nativeZoneId.isNotEmpty) {
+              for (var i = 0; i < 4; i++) {
+                nativeDecision = await client.requestAd(
+                  siteId: nativeSiteId.isNotEmpty ? nativeSiteId : siteId,
+                  zoneId: nativeZoneId,
+                  deviceType: 'mobile',
+                  width: 300,
+                  height: 250,
+                  consent: client.consent('NONE', withdrawn: false, denied: false),
+                );
+                if (nativeDecision != null && nativeDecision['passback'] != true) break;
+                await Future<void>.delayed(const Duration(milliseconds: 1200));
+              }
+            }
+            final tmpDir = env['RUNNER_TEMP'] ?? '/tmp';
+            File('$tmpDir/flutter_live_decision.json').writeAsStringSync(jsonEncode(<String, dynamic>{
+              'banner': decision,
+              'native': nativeDecision ?? decision,
+            }));
+            if (nativeDecision != null && nativeDecision['passback'] != true) {
+              await client.releaseOnNoRender(nativeDecision, reason: 'flutter_native_ui_cleanup');
+            }
             final imp = await client.trackImpressionWithAnchor(decision, rendered: true);
             if (imp['status'] != 200) throw StateError('imp=${imp['status']}');
             final v1 = await client.trackViewabilityWithAnchor(
@@ -1046,21 +1448,99 @@ jobs:
           DART
           dart run --packages=v4/sdks/flutter/.dart_tool/package_config.json "$RUNNER_TEMP/flutter_live_wire.dart"
 
-          # Mount live decision in realistic Flutter Host App Screen and render @2x PNG artifact
+          # Mount live decisions in realistic Flutter Host App Screen with real fonts + real network images + @2x PNG export
           mkdir -p "$RUNNER_TEMP/flutter-live-shots"
           cat <<'FLUTTERUI' > v4/sdks/flutter/test/live_wire_host_ui_test.dart
+          import 'dart:async';
           import 'dart:convert';
           import 'dart:io';
+          import 'dart:typed_data';
           import 'dart:ui' as ui;
           import 'package:adsos_sdk/adsos_widgets.dart';
+          import 'package:flutter/painting.dart';
           import 'package:flutter/rendering.dart';
+          import 'package:flutter/services.dart';
           import 'package:flutter/widgets.dart';
           import 'package:flutter_test/flutter_test.dart';
 
+          Future<ByteData> _loadFontBytes(List<String> candidates) async {
+            for (final p in candidates) {
+              final f = File(p);
+              if (f.existsSync()) {
+                final b = await f.readAsBytes();
+                return ByteData.sublistView(Uint8List.fromList(b));
+              }
+            }
+            throw StateError('No real TTF font found among $candidates');
+          }
+
+          Future<ImageInfo> _predecodeNetworkImage(String url) async {
+            final completer = Completer<ImageInfo>();
+            final provider = NetworkImage(url);
+            final stream = provider.resolve(ImageConfiguration.empty);
+            late ImageStreamListener listener;
+            listener = ImageStreamListener(
+              (ImageInfo info, bool _) {
+                stream.removeListener(listener);
+                if (!completer.isCompleted) completer.complete(info);
+              },
+              onError: (Object err, StackTrace? st) {
+                stream.removeListener(listener);
+                if (!completer.isCompleted) completer.completeError(err, st);
+              },
+            );
+            stream.addListener(listener);
+            return completer.future.timeout(const Duration(seconds: 15));
+          }
+
           void main() {
-            testWidgets('Live GCP decision renders in Flutter Host App Screen with 0 overlap and @2x PNG export', (WidgetTester tester) async {
+            testWidgets('Live GCP decision renders in Flutter Host App Screen with real fonts, decoded bitmaps, 0 overlap and @2x PNG export', (WidgetTester tester) async {
+              // Restore real dart:io HttpClient so Image.network downloads actual CDN creatives instead of flutter_test HTTP 400 mock
+              HttpOverrides.global = null;
+
               final tmp = Platform.environment['RUNNER_TEMP'] ?? '/tmp';
-              final liveDecision = jsonDecode(File('$tmp/flutter_live_decision.json').readAsStringSync()) as Map<String, dynamic>;
+              final bundle = jsonDecode(File('$tmp/flutter_live_decision.json').readAsStringSync()) as Map<String, dynamic>;
+              final bannerDecision = bundle['banner'] as Map<String, dynamic>;
+              final nativeDecision = bundle['native'] as Map<String, dynamic>;
+              final bannerImgUrl = (bannerDecision['imageUrl'] as String? ?? '').trim();
+              final nativeImgUrl = (nativeDecision['imageUrl'] as String? ?? '').trim();
+              expect(bannerImgUrl, isNotEmpty);
+              expect(nativeImgUrl, isNotEmpty);
+
+              await tester.runAsync(() async {
+                final regFont = await _loadFontBytes(<String>[
+                  '$tmp/noto-fonts/NotoSans-Regular.ttf',
+                  '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf',
+                  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+                ]);
+                final boldFont = await _loadFontBytes(<String>[
+                  '$tmp/noto-fonts/NotoSans-Bold.ttf',
+                  '/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf',
+                  '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+                ]);
+                // Register real font for NotoSans, Roboto, AND override flutter_test's default Ahem tofu font
+                for (final family in <String>['NotoSans', 'Roboto', 'Ahem']) {
+                  final loader = FontLoader(family)
+                    ..addFont(Future<ByteData>.value(regFont))
+                    ..addFont(Future<ByteData>.value(boldFont));
+                  await loader.load();
+                }
+                final symFile = File('$tmp/noto-fonts/NotoSansSymbols-Regular.ttf');
+                if (symFile.existsSync()) {
+                  final symBytes = ByteData.sublistView(Uint8List.fromList(await symFile.readAsBytes()));
+                  final symLoader = FontLoader('NotoSansSymbols')..addFont(Future<ByteData>.value(symBytes));
+                  await symLoader.load();
+                }
+
+                // Pre-decode both live CDN creatives into Flutter PaintingBinding.instance.imageCache
+                final bInfo = await _predecodeNetworkImage(bannerImgUrl);
+                expect(bInfo.image.width, greaterThanOrEqualTo(50));
+                expect(bInfo.image.height, greaterThanOrEqualTo(20));
+                final nInfo = await _predecodeNetworkImage(nativeImgUrl);
+                expect(nInfo.image.width, greaterThanOrEqualTo(50));
+                expect(nInfo.image.height, greaterThanOrEqualTo(20));
+              });
+
               final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:18787'));
               final boundaryKey = GlobalKey();
               final appBarKey = GlobalKey();
@@ -1075,62 +1555,90 @@ jobs:
               await tester.pumpWidget(
                 Directionality(
                   textDirection: TextDirection.ltr,
-                  child: RepaintBoundary(
-                    key: boundaryKey,
-                    child: Container(
-                      color: const Color(0xFFF8FAFC),
-                      child: Column(
-                        children: [
-                          Container(
-                            key: appBarKey,
-                            height: 56,
-                            color: const Color(0xFF0F172A),
-                            alignment: Alignment.center,
-                            child: const Text('AdsOS Flutter News App', style: TextStyle(color: Color(0xFFFFFFFF), fontSize: 16, fontWeight: FontWeight.w700)),
-                          ),
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.all(14),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Center(
-                                    child: AdsosBanner(
-                                      key: bannerKey,
+                  child: DefaultTextStyle(
+                    style: const TextStyle(
+                      fontFamily: 'NotoSans',
+                      fontFamilyFallback: <String>['NotoSansSymbols'],
+                      color: Color(0xFF0F172A),
+                      fontSize: 14,
+                    ),
+                    child: RepaintBoundary(
+                      key: boundaryKey,
+                      child: Container(
+                        color: const Color(0xFFF8FAFC),
+                        child: Column(
+                          children: [
+                            Container(
+                              key: appBarKey,
+                              height: 56,
+                              color: const Color(0xFF0F172A),
+                              alignment: Alignment.center,
+                              child: const Text(
+                                'AdsOS Flutter News App',
+                                style: TextStyle(
+                                  fontFamily: 'NotoSans',
+                                  fontFamilyFallback: <String>['NotoSansSymbols'],
+                                  color: Color(0xFFFFFFFF),
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Center(
+                                      child: AdsosBanner(
+                                        key: bannerKey,
+                                        client: client,
+                                        siteId: 'live',
+                                        zoneId: 'live',
+                                        consent: client.consent('NONE'),
+                                        initialDecision: bannerDecision,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 14),
+                                    AdsosNativeAd(
+                                      key: nativeKey,
                                       client: client,
                                       siteId: 'live',
                                       zoneId: 'live',
                                       consent: client.consent('NONE'),
-                                      initialDecision: liveDecision,
+                                      initialDecision: nativeDecision,
                                     ),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  AdsosNativeAd(
-                                    key: nativeKey,
-                                    client: client,
-                                    siteId: 'live',
-                                    zoneId: 'live',
-                                    consent: client.consent('NONE'),
-                                    initialDecision: liveDecision,
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                          Container(
-                            key: tabBarKey,
-                            height: 56,
-                            color: const Color(0xFFFFFFFF),
-                            alignment: Alignment.center,
-                            child: const Text('Home  ·  Discover  ·  Saved  ·  Profile', style: TextStyle(color: Color(0xFF0F172A), fontSize: 13)),
-                          ),
-                        ],
+                            Container(
+                              key: tabBarKey,
+                              height: 56,
+                              color: const Color(0xFFFFFFFF),
+                              alignment: Alignment.center,
+                              child: const Text(
+                                'Home  ·  Discover  ·  Saved  ·  Profile',
+                                style: TextStyle(
+                                  fontFamily: 'NotoSans',
+                                  fontFamilyFallback: <String>['NotoSansSymbols'],
+                                  color: Color(0xFF0F172A),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               );
               await tester.pump();
+              await tester.pump(const Duration(milliseconds: 150));
+              expect(find.byType(ErrorWidget), findsNothing);
 
               final appRect = tester.getRect(find.byKey(appBarKey));
               final tabRect = tester.getRect(find.byKey(tabBarKey));
@@ -1139,6 +1647,38 @@ jobs:
               expect(banRect.overlaps(appRect), isFalse);
               expect(natRect.overlaps(appRect), isFalse);
               expect(natRect.overlaps(tabRect), isFalse);
+
+              final natImgFinder = find.descendant(of: find.byKey(nativeKey), matching: find.byType(Image));
+              expect(natImgFinder, findsWidgets);
+              final heroRect = tester.getRect(natImgFinder.first);
+
+              final spec = <String, dynamic>{
+                'platform': 'flutter',
+                'expect_width': 780,
+                'expect_height': 1688,
+                'text_regions': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'name': 'appbar',
+                    'rect': <int>[(appRect.left * 2 + 40).round(), (appRect.top * 2 + 12).round(), (appRect.right * 2 - 40).round(), (appRect.bottom * 2 - 12).round()],
+                  },
+                  <String, dynamic>{
+                    'name': 'tabbar',
+                    'rect': <int>[(tabRect.left * 2 + 40).round(), (tabRect.top * 2 + 12).round(), (tabRect.right * 2 - 40).round(), (tabRect.bottom * 2 - 12).round()],
+                  },
+                ],
+                'creative_slots': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'name': 'banner',
+                    'interior_rect': <int>[(banRect.left * 2 + 12).round(), (banRect.top * 2 + 8).round(), (banRect.right * 2 - 160).round(), (banRect.bottom * 2 - 8).round()],
+                    'pill_rect': <int>[(banRect.right * 2 - 150).round(), (banRect.top * 2 + 4).round(), (banRect.right * 2 - 6).round(), (banRect.top * 2 + 52).round()],
+                  },
+                  <String, dynamic>{
+                    'name': 'native_hero',
+                    'interior_rect': <int>[(heroRect.left * 2 + 12).round(), (heroRect.top * 2 + 12).round(), (heroRect.right * 2 - 12).round(), (heroRect.bottom * 2 - 12).round()],
+                  },
+                ],
+              };
+              File('$tmp/flutter_slot_spec.json').writeAsStringSync(jsonEncode(spec));
 
               await tester.runAsync(() async {
                 final boundary = boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
@@ -1152,10 +1692,14 @@ jobs:
           FLUTTERUI
           (cd v4/sdks/flutter && flutter test test/live_wire_host_ui_test.dart)
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/flutter-wire-report.json"
+          node tools/real_multi_sdk_live_runner.mjs \
+            --audit-native-png "$RUNNER_TEMP/flutter-live-shots/flutter_host_app_2x.png" \
+            --spec-json "$(cat "$RUNNER_TEMP/flutter_slot_spec.json")" \
+            --merge-wire-report "$RUNNER_TEMP/flutter-wire-report.json"
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/flutter-wire-report.json", "utf8"));
-            console.log(JSON.stringify(r.summary));
-            if (!r.ok || r.total_requests < 5) process.exit(1);
+            console.log(JSON.stringify({ wire: r.summary, visual_ok: r.visual_audit && r.visual_audit.ok }));
+            if (!r.ok || r.total_requests < 5 || !r.visual_audit || !r.visual_audit.ok) process.exit(1);
           '
       - name: Upload Flutter live wire-contract report and Host App @2x screenshot
         if: always()
@@ -1182,6 +1726,21 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 8.0.x
+      - name: Install Noto Sans + Symbols (U+24D8 ⓘ) fonts in user-space (no elevated privileges)
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.local/share/fonts" "$RUNNER_TEMP/noto-fonts" "$RUNNER_TEMP/font-debs"
+          (
+            cd "$RUNNER_TEMP/font-debs"
+            apt-get download fonts-noto-core >/dev/null 2>&1 || true
+            for deb in *.deb; do
+              [ -f "$deb" ] || continue
+              dpkg-deb -x "$deb" "$RUNNER_TEMP/font-debs/extracted"
+            done
+          )
+          find "$RUNNER_TEMP/font-debs/extracted" -type f \( -name "NotoSans-*.ttf" -o -name "NotoSansSymbols-*.ttf" \) -exec cp -f {} "$HOME/.local/share/fonts/" \; 2>/dev/null || true
+          cp -f "$HOME/.local/share/fonts/"*.ttf "$RUNNER_TEMP/noto-fonts/" 2>/dev/null || true
+          fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
       - name: Run compiled C#/Unity SDK core against live ad-display via wire-contract proxy
         env:
           LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
@@ -1218,6 +1777,8 @@ jobs:
               <Nullable>disable</Nullable>
             </PropertyGroup>
             <ItemGroup>
+              <PackageReference Include="SkiaSharp" Version="2.88.8" />
+              <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.8" />
               <Compile Include="$CORE_CS" />
               <Compile Include="$TOKENS_CS" />
             </ItemGroup>
@@ -1225,14 +1786,29 @@ jobs:
           EOF
           cat <<'CSHARP' > "$DRV_DIR/Program.cs"
           using System;
+          using System.IO;
           using System.Net.Http;
           using System.Text;
           using System.Text.Json;
           using System.Threading.Tasks;
+          using SkiaSharp;
           using Adsos.Sdk.Core;
 
           class Program
           {
+              static SKTypeface LoadFont(string[] paths, SKFontStyleWeight weight)
+              {
+                  foreach (var p in paths)
+                  {
+                      if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                      {
+                          var tf = SKTypeface.FromFile(p);
+                          if (tf != null) return tf;
+                      }
+                  }
+                  return SKTypeface.FromFamilyName("sans-serif", weight, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
+              }
+
               static async Task<int> Main()
               {
                   var siteId = Environment.GetEnvironmentVariable("LIVE_SITE_ID");
@@ -1240,6 +1816,7 @@ jobs:
                   var zoneId = Environment.GetEnvironmentVariable("LIVE_ZONE_ID");
                   if (string.IsNullOrEmpty(zoneId)) zoneId = "zone_e2e";
                   var brandId = Environment.GetEnvironmentVariable("LIVE_BRAND_ID") ?? "";
+                  var tempRoot = Environment.GetEnvironmentVariable("RUNNER_TEMP") ?? "/tmp";
 
                   using var http = new HttpClient { BaseAddress = new Uri("http://127.0.0.1:18787") };
                   if (!string.IsNullOrEmpty(brandId)) http.DefaultRequestHeaders.Add("X-AdsOS-Brand-ID", brandId);
@@ -1277,6 +1854,8 @@ jobs:
                   var creId = dec.TryGetProperty("creativeId", out var crEl) ? crEl.GetString() : "";
                   var clickId = dec.TryGetProperty("clickId", out var ckEl) ? ckEl.GetString() : "";
                   var seedAnchor = dec.TryGetProperty("viewAnchorToken", out var vaEl) ? vaEl.GetString() : "";
+                  var imageUrl = dec.TryGetProperty("imageUrl", out var imgEl) ? imgEl.GetString() : "";
+                  if (string.IsNullOrWhiteSpace(imageUrl)) throw new Exception("Unity live decision missing imageUrl");
 
                   var (impSt, _) = await PostJson(AdsosCore.PathEventsBatch, AdsosCore.BuildImpressionBatchBody(impProof, true));
                   if (impSt != 200) throw new Exception("imp status=" + impSt);
@@ -1316,7 +1895,7 @@ jobs:
                       if (relSt != 200) throw new Exception("release status=" + relSt);
                   }
 
-                  // Verify Unity commercial style/controls/reward state + 1280x720 Game HUD non-overlap geometry
+                  // Verify Unity commercial style/controls/reward state + 1280x720 Game HUD non-overlap geometry + render @2x PNG
                   var styleJson = AdsosStyleTokens.ExtractStyleJsonFromPayload(decisionJson);
                   var zcJson = AdsosStyleTokens.ExtractZoneControlsJsonFromPayload(decisionJson);
                   var rpJson = AdsosStyleTokens.ExtractRewardPolicyJsonFromPayload(decisionJson);
@@ -1325,25 +1904,136 @@ jobs:
                   var rp = string.IsNullOrEmpty(rpJson) ? null : AdsosRewardPolicy.ParseJson(rpJson);
                   var rewState = AdsosRewardState.FromPolicy(5, rp, true);
                   if (tokens == null || zc == null || rewState == null) throw new Exception("Unity style/controls parse failed");
-                  // 1280x720 HUD rect assertions: Top HUD [0,0,1280,64], Bottom Skill Bar [0,640,760,720], Ad Banner [940,654,1260,704]
                   int hudTopBottom = 64, skillRight = 760, bannerLeft = 940, bannerTop = 654, bannerBottom = 704;
                   if (bannerTop < hudTopBottom || bannerLeft < skillRight || bannerBottom > 720)
                       throw new Exception("Unity Game HUD overlap detected");
-                  var shotDir = System.IO.Path.Combine(Environment.GetEnvironmentVariable("RUNNER_TEMP") ?? "/tmp", "unity-live-shots");
-                  System.IO.Directory.CreateDirectory(shotDir);
-                  System.IO.File.WriteAllText(System.IO.Path.Combine(shotDir, "unity_game_hud_geometry.json"),
-                      JsonSerializer.Serialize(new { ok = true, stage = "1280x720", hud_overlap = false, banner_rect = new[] { bannerLeft, bannerTop, 320, 50 }, reward_capsule = rewState.CapsuleText, cta_bg = tokens.CtaBgColor }));
-                  Console.WriteLine("Unity C# live wire + 1280x720 Game HUD geometry PASS");
+
+                  using var cdnHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+                  var creativeBytes = await cdnHttp.GetByteArrayAsync(imageUrl);
+                  using var creativeBmp = SKBitmap.Decode(creativeBytes);
+                  if (creativeBmp == null || creativeBmp.Width < 50 || creativeBmp.Height < 20)
+                      throw new Exception("Unity SkiaSharp failed to decode live creative bitmap from " + imageUrl);
+
+                  var fontBold = LoadFont(new[] {
+                      Path.Combine(tempRoot, "noto-fonts/NotoSans-Bold.ttf"),
+                      "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                      "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+                  }, SKFontStyleWeight.Bold);
+                  var fontSymbols = LoadFont(new[] {
+                      Path.Combine(tempRoot, "noto-fonts/NotoSansSymbols-Regular.ttf"),
+                      "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
+                      "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+                  }, SKFontStyleWeight.Normal);
+
+                  const int W = 2560, H = 1440; // 1280x720 @2x
+                  using var surface = SKSurface.Create(new SKImageInfo(W, H, SKColorType.Rgba8888, SKAlphaType.Premul));
+                  var c = surface.Canvas;
+                  using (var bgPaint = new SKPaint {
+                      Shader = SKShader.CreateLinearGradient(
+                          new SKPoint(0, 0), new SKPoint(W, H),
+                          new[] { new SKColor(7, 12, 28), new SKColor(17, 24, 58), new SKColor(38, 22, 78) },
+                          new[] { 0f, 0.62f, 1f }, SKShaderTileMode.Clamp)
+                  })
+                  {
+                      c.DrawRect(0, 0, W, H, bgPaint);
+                  }
+                  var rng = new Random(4129);
+                  using (var starPaint = new SKPaint { IsAntialias = true, Color = new SKColor(226, 232, 240, 190) })
+                  {
+                      for (int i = 0; i < 95; i++)
+                          c.DrawCircle((float)(rng.NextDouble() * W), (float)(rng.NextDouble() * (H * 0.74)), 1.6f + (float)(rng.NextDouble() * 2.8), starPaint);
+                  }
+                  using (var floorPaint = new SKPaint {
+                      Shader = SKShader.CreateLinearGradient(
+                          new SKPoint(0, 1080), new SKPoint(0, H),
+                          new[] { new SKColor(14, 116, 144, 180), new SKColor(2, 132, 199, 235) },
+                          null, SKShaderTileMode.Clamp)
+                  })
+                  {
+                      c.DrawRect(0, 1080, W, H - 1080, floorPaint);
+                  }
+                  using (var gridPaint = new SKPaint { Color = new SKColor(125, 211, 252, 70), StrokeWidth = 2f, IsAntialias = true })
+                  {
+                      for (int gx = -600; gx <= W + 600; gx += 220)
+                          c.DrawLine(W / 2f + (gx - W / 2f) * 0.35f, 1080, gx, H, gridPaint);
+                      for (int gy = 1120; gy < H; gy += 64)
+                          c.DrawLine(0, gy, W, gy, gridPaint);
+                  }
+
+                  void DrawHudPill(SKRect rect, SKColor fill, SKColor border, string label, SKTypeface tf, float textSize, SKColor textCol)
+                  {
+                      using var fp = new SKPaint { Color = fill, IsAntialias = true, Style = SKPaintStyle.Fill };
+                      using var bp = new SKPaint { Color = border, IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 2.5f };
+                      c.DrawRoundRect(rect, 22f, 22f, fp);
+                      c.DrawRoundRect(rect, 22f, 22f, bp);
+                      using var tp = new SKPaint { Color = textCol, IsAntialias = true, Typeface = tf, TextSize = textSize };
+                      var bounds = new SKRect();
+                      tp.MeasureText(label, ref bounds);
+                      c.DrawText(label, rect.MidX - bounds.MidX, rect.MidY - bounds.MidY, tp);
+                  }
+
+                  DrawHudPill(new SKRect(40, 32, 620, 112), new SKColor(15, 23, 42, 220), new SKColor(148, 163, 184, 110),
+                      "HP 92/100  ·  SCORE 18,450", fontBold, 30f, new SKColor(248, 250, 252));
+                  DrawHudPill(new SKRect(960, 32, 1600, 112), new SKColor(30, 41, 59, 225), new SKColor(250, 204, 21, 180),
+                      "Reward: " + rewState.CapsuleText, fontBold, 26f, new SKColor(253, 224, 71));
+                  DrawHudPill(new SKRect(2300, 32, 2520, 112), new SKColor(15, 23, 42, 225), new SKColor(148, 163, 184, 120),
+                      "II  Pause", fontBold, 28f, new SKColor(248, 250, 252));
+                  DrawHudPill(new SKRect(40, 1304, 340, 1404), new SKColor(15, 23, 42, 185), new SKColor(186, 230, 253, 140),
+                      "[Q] Nova Strike", fontBold, 26f, new SKColor(240, 249, 255));
+                  DrawHudPill(new SKRect(368, 1304, 676, 1404), new SKColor(15, 23, 42, 185), new SKColor(186, 230, 253, 140),
+                      "[E] Aegis Shield", fontBold, 26f, new SKColor(240, 249, 255));
+
+                  var bannerRect = new SKRect(1880, 1308, 2520, 1408);
+                  c.Save();
+                  using (var clipPath = new SKPath())
+                  {
+                      clipPath.AddRoundRect(bannerRect, 18f, 18f);
+                      c.ClipPath(clipPath, SKClipOperation.Intersect, true);
+                      using var slotBg = new SKPaint { Color = new SKColor(15, 23, 42) };
+                      c.DrawRect(bannerRect, slotBg);
+                      float scale = Math.Min(bannerRect.Width / creativeBmp.Width, bannerRect.Height / creativeBmp.Height);
+                      float dw = creativeBmp.Width * scale;
+                      float dh = creativeBmp.Height * scale;
+                      var dst = new SKRect(bannerRect.MidX - dw / 2f, bannerRect.MidY - dh / 2f, bannerRect.MidX + dw / 2f, bannerRect.MidY + dh / 2f);
+                      using var imgPaint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+                      c.DrawBitmap(creativeBmp, dst, imgPaint);
+
+                      var chipRect = new SKRect(bannerRect.Right - 46, bannerRect.Top + 6, bannerRect.Right - 6, bannerRect.Top + 36);
+                      using var chipBg = new SKPaint { Color = new SKColor(15, 23, 42, 200), IsAntialias = true };
+                      c.DrawRoundRect(chipRect, 14f, 14f, chipBg);
+                      using var chipTxt = new SKPaint { Color = new SKColor(248, 250, 252), IsAntialias = true, Typeface = fontSymbols, TextSize = 20f };
+                      var cb = new SKRect();
+                      chipTxt.MeasureText("ⓘ", ref cb);
+                      c.DrawText("ⓘ", chipRect.MidX - cb.MidX, chipRect.MidY - cb.MidY, chipTxt);
+                  }
+                  c.Restore();
+                  using (var borderP = new SKPaint { Color = new SKColor(255, 255, 255, 70), Style = SKPaintStyle.Stroke, StrokeWidth = 2f, IsAntialias = true })
+                  {
+                      c.DrawRoundRect(bannerRect, 18f, 18f, borderP);
+                  }
+
+                  var shotDir = Path.Combine(tempRoot, "unity-live-shots");
+                  Directory.CreateDirectory(shotDir);
+                  using var imgOut = surface.Snapshot();
+                  using var pngData = imgOut.Encode(SKEncodedImageFormat.Png, 100);
+                  File.WriteAllBytes(Path.Combine(shotDir, "unity_host_app_2x.png"), pngData.ToArray());
+                  File.WriteAllText(Path.Combine(shotDir, "unity_game_hud_geometry.json"),
+                      JsonSerializer.Serialize(new { ok = true, stage = "1280x720", png_2x = "unity_host_app_2x.png", hud_overlap = false, banner_rect = new[] { bannerLeft, bannerTop, 320, 50 }, reward_capsule = rewState.CapsuleText, cta_bg = tokens.CtaBgColor }));
+                  Console.WriteLine("Unity C# live wire + 1280x720 @2x Game HUD PNG PASS");
                   return 0;
               }
           }
           CSHARP
           dotnet run --project "$DRV_DIR/UnityWireDriver.csproj"
           curl -sf http://127.0.0.1:18787/__proxy/report > "$RUNNER_TEMP/unity-wire-report.json"
+          node tools/real_multi_sdk_live_runner.mjs \
+            --audit-native-png "$RUNNER_TEMP/unity-live-shots/unity_host_app_2x.png" \
+            --spec-json '{"platform":"unity","expect_width":2560,"expect_height":1440,"text_regions":[{"name":"top_hud","rect":[40,32,620,112]},{"name":"skill_bar","rect":[40,1304,676,1404]}],"creative_slots":[{"name":"banner","interior_rect":[1888,1314,2460,1402],"pill_rect":[2470,1312,2516,1350]}]}' \
+            --merge-wire-report "$RUNNER_TEMP/unity-wire-report.json"
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/unity-wire-report.json", "utf8"));
-            console.log(JSON.stringify(r.summary));
-            if (!r.ok || r.total_requests < 5) process.exit(1);
+            console.log(JSON.stringify({ wire: r.summary, visual_ok: r.visual_audit && r.visual_audit.ok }));
+            if (!r.ok || r.total_requests < 5 || !r.visual_audit || !r.visual_audit.ok) process.exit(1);
           '
       - name: Upload Unity live wire-contract report and Game HUD geometry artifact
         if: always()

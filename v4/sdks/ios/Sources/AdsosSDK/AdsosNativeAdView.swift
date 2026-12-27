@@ -33,8 +33,19 @@ public enum AdsosNativeAdHTMLBuilder {
             return "<div class=\"adsos-products\" data-adsos-products=\"1\">\(cards)</div>"
         }()
         let safeImg = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl)?.absoluteString ?? ""
+        let isWideBannerMedia: Bool = {
+            guard let w = decision.width, let h = decision.height, w > 0, h > 0 else { return false }
+            return (Double(w) / Double(h)) > 2.2
+        }()
+        let mediaWrapStyle = isWideBannerMedia ? " style=\"min-height:0;background:transparent\"" : ""
+        let mediaImgStyle: String = {
+            if isWideBannerMedia, let w = decision.width, let h = decision.height, w > 0, h > 0 {
+                return " style=\"width:100%;height:auto;aspect-ratio:\(w)/\(h);object-fit:contain;display:block\""
+            }
+            return ""
+        }()
         let mediaBlock = !safeImg.isEmpty
-            ? "<div class=\"adsos-media\"><img src=\"\(AdsosStyleTokens.escapeHTML(safeImg))\" alt=\"\"/></div>"
+            ? "<div class=\"adsos-media\"\(mediaWrapStyle)><img src=\"\(AdsosStyleTokens.escapeHTML(safeImg))\" alt=\"\"\(mediaImgStyle)/></div>"
             : "<div class=\"adsos-media adsos-media-placeholder\">\(sponsor)</div>"
         let aiBadge = (decision.compliance?.ai_generated == true)
             ? "<span class=\"adsos-ai\">\(AdsosStyleTokens.escapeHTML(decision.compliance?.ai_disclosure_text ?? (pack["aiLabel"] ?? "AI")))</span>"
@@ -247,7 +258,8 @@ public final class AdsosNativeAdView: UIView {
         cardTap.cancelsTouchesInView = false
         mainStack.addGestureRecognizer(cardTap)
 
-        // Sleek translucent floating AdChoices corner pill ("Ad · ⓘ").
+        // Sleek translucent floating AdChoices corner pill ("Ad · ⓘ"), hidden until a decision binds.
+        adPillView.isHidden = true
         adPillView.translatesAutoresizingMaskIntoConstraints = false
         adPillView.layer.cornerRadius = 9
         adPillView.layer.borderWidth = 0.5
@@ -381,6 +393,9 @@ public final class AdsosNativeAdView: UIView {
         activeInput = input
         rendered = false
         renderedAt = nil
+        adPillView.isHidden = true
+        closeButton.isHidden = true
+        feedbackOverlay.isHidden = true
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -392,11 +407,17 @@ public final class AdsosNativeAdView: UIView {
                         self.onFilled?(decision)
                     case .passback, .noFill:
                         self.activeDecision = nil
+                        self.adPillView.isHidden = true
+                        self.closeButton.isHidden = true
                         self.onNoFill?()
                     }
                 }
             } catch {
-                await MainActor.run { self.onError?(error) }
+                await MainActor.run {
+                    self.adPillView.isHidden = true
+                    self.closeButton.isHidden = true
+                    self.onError?(error)
+                }
             }
         }
     }
@@ -459,6 +480,7 @@ public final class AdsosNativeAdView: UIView {
         ctaButton.configuration = cfg
 
         let showClose = (comp?.one_click_close_required == true) || (decision.zoneControls?.closeable == true)
+        adPillView.isHidden = false
         closeButton.isHidden = !showClose
         pillTrailingToEdge?.isActive = !showClose
         pillTrailingToClose?.isActive = showClose
@@ -466,6 +488,15 @@ public final class AdsosNativeAdView: UIView {
         feedbackWhyButton.isHidden = !((comp?.why_this_ad_required == true) && !(comp?.why_this_ad_url ?? "").isEmpty)
         feedbackDnsButton.isHidden = !(comp?.do_not_sell_link == true)
         feedbackOverlay.isHidden = true
+
+        if let dw = decision.width, let dh = decision.height, dw > 0, dh > 0, (Double(dw) / Double(dh)) > 2.2 {
+            mediaImageView.contentMode = .scaleAspectFit
+            let availW = bounds.width > 24 ? (bounds.width - 24) : 296
+            mediaHeightConstraint?.constant = max(48, min(96, (availW * CGFloat(dh) / CGFloat(dw)).rounded()))
+        } else {
+            mediaImageView.contentMode = .scaleAspectFill
+            mediaHeightConstraint?.constant = 96
+        }
 
         if let imgUrl = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl) {
             mediaImageView.isHidden = false
@@ -553,6 +584,14 @@ public final class AdsosNativeAdView: UIView {
                   let image = UIImage(data: data) else { return }
             await MainActor.run {
                 guard let self, self.activeDecision?.requestId == expectedRequestId else { return }
+                let aspect = image.size.width / max(1.0, image.size.height)
+                if aspect > 2.2 {
+                    self.mediaImageView.contentMode = .scaleAspectFit
+                    let availW = self.bounds.width > 24 ? (self.bounds.width - 24) : 296
+                    self.mediaHeightConstraint?.constant = max(48, min(120, (availW / aspect).rounded()))
+                } else {
+                    self.mediaImageView.contentMode = .scaleAspectFill
+                }
                 self.mediaImageView.image = image
             }
         }

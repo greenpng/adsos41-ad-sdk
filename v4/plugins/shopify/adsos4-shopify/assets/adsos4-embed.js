@@ -217,6 +217,27 @@
     (document.head || document.documentElement).appendChild(s);
   }
 
+  function loadScriptWithFallback(primarySrc, fallbackSrc, onload, onerror) {
+    if (!primarySrc) {
+      if (onerror) onerror();
+      return;
+    }
+    loadScript(primarySrc, onload, function () {
+      if (fallbackSrc && fallbackSrc !== primarySrc) {
+        loadScript(fallbackSrc, onload, onerror || onload);
+      } else if (onerror) {
+        onerror();
+      } else if (onload) {
+        onload();
+      }
+    });
+  }
+
+  function isCmpModeOff(mode) {
+    var m = String(mode || '').toLowerCase().trim();
+    return m === 'off' || m === 'none' || m === 'false' || m === '0' || m === 'disabled';
+  }
+
   function extractShopifyContext() {
     var analytics = root.ShopifyAnalytics && root.ShopifyAnalytics.meta ? root.ShopifyAnalytics.meta : {};
     var product = analytics.product || {};
@@ -242,7 +263,8 @@
     var bundled = loadBundledConfig();
     var cfg = Object.assign({}, bundled, root.__ADSOS4_SHOPIFY_CONFIG__ || {}, config || {});
     var ctx = extractShopifyContext();
-    var displayOrigin = String(cfg.display_origin || cfg.displayOrigin || cfg.sdk_origin || cfg.endpoint || '').replace(/\/$/, '');
+    var displayOrigin = String(cfg.display_origin || cfg.displayOrigin || cfg.endpoint || cfg.sdk_origin || cfg.sdkOrigin || '').replace(/\/$/, '');
+    var sdkOrigin = String(cfg.sdk_origin || cfg.sdkOrigin || displayOrigin).replace(/\/$/, '');
     var publisherApiOrigin = String(cfg.publisher_api_origin || cfg.publisherApiOrigin || displayOrigin).replace(/\/$/, '');
     var brandId = String(cfg.brand_id || cfg.brandId || '');
     var siteId = String(cfg.site_id || cfg.siteId || ctx.shopDomain || '');
@@ -257,6 +279,7 @@
     return {
       ctx: ctx,
       displayOrigin: displayOrigin,
+      sdkOrigin: sdkOrigin,
       publisherApiOrigin: publisherApiOrigin,
       brandId: brandId,
       siteId: siteId,
@@ -374,9 +397,12 @@
     }
     for (var i = 0; i < zoneNodes.length; i++) {
       var node = zoneNodes[i];
-      if (node.getAttribute && node.getAttribute('data-adsos-mounted') === '1') continue;
+      if (node.getAttribute && (node.getAttribute('data-adsos-mounted') === '1' || node.getAttribute('data-adsos-universal-mounted') === '1')) continue;
       var z = node.getAttribute('data-adsos-zone');
       if (!z) continue;
+      if (typeof node.setAttribute === 'function') {
+        node.setAttribute('data-adsos-mounted', '1');
+      }
       initialized = true;
       var cfg = {
         endpoint: sdkBase,
@@ -418,6 +444,7 @@
     var endpoint = norm.displayOrigin;
     if (!endpoint) return;
     var sdkBase = norm.antiAdblockProxy && norm.proxyBase ? norm.proxyBase : endpoint;
+    var scriptBase = norm.antiAdblockProxy && norm.proxyBase ? norm.proxyBase : (norm.sdkOrigin || sdkBase);
 
     var trackingActivated = false;
     var cmpSettled = false;
@@ -431,7 +458,7 @@
       if (attribution.clickId || attribution.promoCode) {
         void syncShopifyCartAttributes(attribution, norm.commissionAmountBasis);
       }
-      loadScript(sdkBase + '/sdk/adsos-rt.js', function () {
+      loadScriptWithFallback(scriptBase + '/sdk/adsos-rt.js', sdkBase + '/sdk/adsos-rt.js', function () {
         if (!root.AdsOSRT) return;
         var rtCfg = {
           endpoint: sdkBase,
@@ -483,7 +510,8 @@
     var preConsent = norm.consent || (preCmpApi && typeof preCmpApi.getConsent === 'function' ? preCmpApi.getConsent() : null);
     var zonesStarted = false;
     var adsReady = Boolean(root.AdsOS && typeof root.AdsOS.init === 'function');
-    var needCmpLoad = Boolean(!hasDecidedCmpConsent(preConsent) && !preCmpApi && norm.cmpEnabled && norm.cmpMode !== 'off');
+    var cmpActive = Boolean(norm.cmpEnabled && !isCmpModeOff(norm.cmpMode));
+    var needCmpLoad = Boolean(!hasDecidedCmpConsent(preConsent) && !preCmpApi && cmpActive);
     var cmpInitDone = !needCmpLoad;
 
     function maybeStartZones() {
@@ -499,7 +527,7 @@
 
     if (hasDecidedCmpConsent(preConsent)) {
       evaluateConsent(preConsent);
-    } else if (preCmpApi && norm.cmpEnabled && norm.cmpMode !== 'off') {
+    } else if (preCmpApi && cmpActive) {
       if (typeof preCmpApi.init === 'function') {
         preCmpApi.init({
           endpoint: sdkBase,
@@ -520,7 +548,8 @@
         }
         markCmpInitDone();
       }, norm.cmpWaitTimeoutMs);
-      loadScript(
+      loadScriptWithFallback(
+        scriptBase + '/sdk/adsos-cmp.js',
         sdkBase + '/sdk/adsos-cmp.js',
         function () {
           var cmpApi = root.AdsOSCMP || root.AdsosCMP;
@@ -547,7 +576,7 @@
     if (adsReady) {
       maybeStartZones();
     } else {
-      loadScript(sdkBase + '/sdk/adsos.js', function () {
+      loadScriptWithFallback(scriptBase + '/sdk/adsos.js', sdkBase + '/sdk/adsos.js', function () {
         adsReady = true;
         maybeStartZones();
       });

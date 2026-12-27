@@ -723,6 +723,8 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     private var rendered = false
     private var renderFailed = false
     private var passbackActive = false
+    private var pendingShowClose = false
+    private var deferComplianceReveal = false
     private var foreground = true
     private var anchored = false
     private var viewAnchorSig: String = ""
@@ -933,11 +935,16 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         rendered = false
         renderFailed = false
         passbackActive = false
+        pendingShowClose = false
+        deferComplianceReveal = false
         anchored = false
         viewAnchorSig = ""
         firstViewableAt = ""
         continuousVisibleMs = 0
         renderedAt = nil
+        complianceBar.isHidden = true
+        closeButton.isHidden = true
+        feedbackOverlay.isHidden = true
         cleanupBox.invalidateTimer()
         Task { [weak self] in
             guard let self else { return }
@@ -947,6 +954,9 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
                     switch result {
                     case .noFill:
                         self.activeDecision = nil
+                        self.complianceBar.isHidden = true
+                        self.closeButton.isHidden = true
+                        self.feedbackOverlay.isHidden = true
                         self.onNoFill?()
                     case .passback(let html, _, _, _):
                         self.activeDecision = nil
@@ -964,6 +974,9 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
                 }
             } catch {
                 await MainActor.run {
+                    self.complianceBar.isHidden = true
+                    self.closeButton.isHidden = true
+                    self.feedbackOverlay.isHidden = true
                     self.onError?(error)
                 }
             }
@@ -1165,7 +1178,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         reportButton.setTitle(pack["reportOrMute"] ?? "Report", for: .normal)
 
         let showClose = (comp?.one_click_close_required ?? false) || (decision.zoneControls?.closeable == true)
-        closeButton.isHidden = !showClose
+        pendingShowClose = showClose
         let closeDelay = (comp?.one_click_close_required == true) ? 0 : max(0, min(5, decision.zoneControls?.closeDelaySec ?? 0))
         closeButton.isEnabled = (closeDelay == 0)
         closeButton.alpha = (closeDelay == 0) ? 1.0 : 0.45
@@ -1182,9 +1195,25 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         pillTrailingToCloseConstraint?.isActive = showClose
 
         feedbackOverlay.isHidden = true
+        if deferComplianceReveal && !assetLoaded {
+            complianceBar.isHidden = true
+            closeButton.isHidden = true
+        } else {
+            complianceBar.isHidden = false
+            closeButton.isHidden = !showClose
+            bringSubviewToFront(complianceBar)
+            if showClose {
+                bringSubviewToFront(closeButton)
+            }
+        }
+    }
+
+    private func revealComplianceChromeIfReady() {
+        guard activeDecision != nil, assetLoaded, !renderFailed, !passbackActive else { return }
         complianceBar.isHidden = false
+        closeButton.isHidden = !pendingShowClose
         bringSubviewToFront(complianceBar)
-        if showClose {
+        if pendingShowClose {
             bringSubviewToFront(closeButton)
         }
     }
@@ -1470,13 +1499,24 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
                 clickTargetURL: decision.clickRedirectUrl ?? decision.trackers.click
             )
             : nil
-        if isBundleCreative && resolvedBundleURL == nil && (decision.html ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let hasHtmlContent = !(decision.html ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasImageAsset = !(decision.imageUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasVideoAsset = !(decision.videoUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasTitleOrProducts = !(decision.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(decision.products ?? []).isEmpty
+        if !hasHtmlContent && !hasImageAsset && !hasVideoAsset && resolvedBundleURL == nil && !hasTitleOrProducts {
+            complianceBar.isHidden = true
+            closeButton.isHidden = true
+            handleAssetLoadFailure(URLError(.cannotParseResponse))
+            return
+        }
+        if isBundleCreative && resolvedBundleURL == nil && !hasHtmlContent {
             // Fail closed: NEVER render a blank <body></body> and bill an empty impression!
+            complianceBar.isHidden = true
+            closeButton.isHidden = true
             handleAssetLoadFailure(URLError(.badURL))
             return
         }
 
-        applyComplianceUI(decision)
         let metrics = buildMraidMetrics()
         let env = buildMraidEnv()
         let doc = AdsosMraidBridge.buildCreativeDocument(
@@ -1487,6 +1527,9 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             env: env,
             metrics: metrics
         )
+        let htmlHasRemoteMedia = doc.html.range(of: "<img ", options: .caseInsensitive) != nil || doc.html.range(of: "<video ", options: .caseInsensitive) != nil
+        deferComplianceReveal = hasImageAsset || hasVideoAsset || resolvedBundleURL != nil || htmlHasRemoteMedia
+        applyComplianceUI(decision)
         mraidEnabledForActiveCreative = doc.mraidEnabled
         // Disable full-banner UITapGestureRecognizer when MRAID/rich-media is active so creative touches are never hijacked.
         creativeTapRecognizer?.isEnabled = !doc.mraidEnabled && resolvedBundleURL == nil
@@ -1553,7 +1596,30 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !passbackActive, let decision = activeDecision, !assetLoaded, !renderFailed else { return }
+        if activeBundleEntryURL == nil && deferComplianceReveal {
+            let expectedReq = decision.requestId
+            webView.evaluateJavaScript(
+                "(function(){var imgs=Array.from(document.images||[]);if(imgs.length===0)return true;return imgs.every(function(i){return i.complete&&i.naturalWidth>0;});})()"
+            ) { [weak self] result, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.passbackActive, !self.assetLoaded, !self.renderFailed,
+                          let current = self.activeDecision, current.requestId == expectedReq else { return }
+                    if let ok = result as? Bool, !ok {
+                        self.handleAssetLoadFailure(URLError(.cannotDecodeContentData))
+                        return
+                    }
+                    self.completeWebViewAssetLoaded(current)
+                }
+            }
+            return
+        }
+        completeWebViewAssetLoaded(decision)
+    }
+
+    private func completeWebViewAssetLoaded(_ decision: AdsosClient.Decision) {
+        guard !passbackActive, !assetLoaded, !renderFailed else { return }
         assetLoaded = true
+        revealComplianceChromeIfReady()
         viewAnchorSig = decision.viewAnchorToken ?? ""
         if mraidEnabledForActiveCreative {
             mraidState = "default"
@@ -1575,6 +1641,9 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
     }
 
     private func handleAssetLoadFailure(_ error: Error) {
+        complianceBar.isHidden = true
+        closeButton.isHidden = true
+        feedbackOverlay.isHidden = true
         guard !passbackActive, !renderFailed, !rendered, let decision = activeDecision else { return }
         renderFailed = true
         cleanupBox.invalidateTimer()

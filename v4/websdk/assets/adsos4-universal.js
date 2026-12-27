@@ -104,9 +104,26 @@
     (document.head || document.documentElement).appendChild(s);
   }
 
+  function loadScriptWithFallback(primarySrc, fallbackSrc, cb) {
+    loadScript(primarySrc, function (err) {
+      if (err && fallbackSrc && fallbackSrc !== primarySrc) {
+        loadScript(fallbackSrc, cb);
+        return;
+      }
+      if (cb) cb(err);
+    });
+  }
+
+  function isCmpDisabled(mode) {
+    var m = String(mode || '').toLowerCase().trim();
+    return m === 'off' || m === 'none' || m === 'false' || m === '0' || m === 'disabled';
+  }
+
   function mountConfig(cfg) {
     var rawEndpoint = cfg.endpoint || inferEndpoint(cfg.src) || '';
     var origin = rawEndpoint.indexOf('?') >= 0 ? String(rawEndpoint).trim() : String(rawEndpoint).replace(/\/+$/, '');
+    var rawSdkEndpoint = cfg.sdkOrigin || cfg.sdk_origin || (cfg.src ? inferEndpoint(cfg.src) : '') || origin;
+    var sdkOrigin = rawSdkEndpoint.indexOf('?') >= 0 ? String(rawSdkEndpoint).trim() : String(rawSdkEndpoint).replace(/\/+$/, '');
     var eventsOrigin = String(cfg.eventsOrigin || cfg.events_origin || '').trim();
     var probeScriptUrl = String(cfg.probeScriptUrl || cfg.probe_script || '').trim();
     var brandId = cfg.brandId || '';
@@ -151,7 +168,7 @@
       if (typeof document === 'undefined') return;
 
       var scriptInHead = isNodeInHead(cfg.scriptEl);
-      var hasExplicitScriptZone = Boolean(zoneId && cfg.scriptEl && cfg.scriptEl.parentNode && !scriptInHead);
+      var hasInlineAutoSlotZone = Boolean(zoneId && !cfg.container && cfg.scriptEl && cfg.scriptEl.parentNode && !scriptInHead);
 
       if (scriptInHead && !cfg.container && !document.body && document.readyState === 'loading' && typeof document.addEventListener === 'function') {
         if (!waitingDomReady) {
@@ -218,10 +235,10 @@
         var el = typeof cfg.container === 'string' ? document.querySelector(cfg.container) : cfg.container;
         if (el && zoneId) pushTarget(el, zoneId, siteId, brandId, locale, eventsOrigin, probeScriptUrl, presentation);
       }
-      if (!hasExplicitScriptZone) {
+      if (!hasInlineAutoSlotZone) {
         scanExplicitZoneElements();
       }
-      var insSlots = (!hasExplicitScriptZone && typeof document.querySelectorAll === 'function' && typeof adsosApi.scanSlots === 'function')
+      var insSlots = (!hasInlineAutoSlotZone && typeof document.querySelectorAll === 'function' && typeof adsosApi.scanSlots === 'function')
         ? document.querySelectorAll('ins.adsos-slot, ins[data-adsos-zone], ins[data-revive-zoneid]')
         : null;
       var hasVisibleInsSlots = false;
@@ -233,7 +250,7 @@
           }
         }
       }
-      if (targets.length === 0 && hasExplicitScriptZone) {
+      if (targets.length === 0 && hasInlineAutoSlotZone) {
         var prevEl = cfg.scriptEl.previousElementSibling;
         if (
           prevEl &&
@@ -317,25 +334,33 @@
     function ensureCMPAndStart() {
       var cmpRef = root.AdsOSCMP || root.AdsosCMP;
       var cmpInitOpts = { endpoint: origin, brandId: brandId, siteId: siteId, zoneId: zoneId, locale: locale, autoOpen: cmpMode === 'modal' };
-      if (cmpMode !== 'off' && !cmpRef && origin) {
-        loadScript(buildEndpointUrl(origin, '/sdk/adsos-cmp.js'), function () {
-          var loadedCmp = root.AdsOSCMP || root.AdsosCMP;
-          if (loadedCmp && typeof loadedCmp.init === 'function') {
-            loadedCmp.init(cmpInitOpts);
+      if (!isCmpDisabled(cmpMode) && !cmpRef && (sdkOrigin || origin)) {
+        loadScriptWithFallback(
+          buildEndpointUrl(sdkOrigin || origin, '/sdk/adsos-cmp.js'),
+          origin && sdkOrigin !== origin ? buildEndpointUrl(origin, '/sdk/adsos-cmp.js') : '',
+          function () {
+            var loadedCmp = root.AdsOSCMP || root.AdsosCMP;
+            if (loadedCmp && typeof loadedCmp.init === 'function') {
+              loadedCmp.init(cmpInitOpts);
+            }
+            startSDK();
           }
-          startSDK();
-        });
+        );
         return;
       }
-      if (cmpMode !== 'off' && cmpRef && typeof cmpRef.init === 'function') {
+      if (!isCmpDisabled(cmpMode) && cmpRef && typeof cmpRef.init === 'function') {
         cmpRef.init(cmpInitOpts);
       }
       startSDK();
     }
 
     var hasAdsOS = Boolean(root.AdsOS || (root.AdsOSSdk && root.AdsOSSdk.AdsOS));
-    if (!hasAdsOS && origin) {
-      loadScript(buildEndpointUrl(origin, '/sdk/adsos.js'), ensureCMPAndStart);
+    if (!hasAdsOS && (sdkOrigin || origin)) {
+      loadScriptWithFallback(
+        buildEndpointUrl(sdkOrigin || origin, '/sdk/adsos.js'),
+        origin && sdkOrigin !== origin ? buildEndpointUrl(origin, '/sdk/adsos.js') : '',
+        ensureCMPAndStart
+      );
     } else {
       ensureCMPAndStart();
     }
@@ -359,6 +384,7 @@
       scriptEl: el,
       src: src,
       endpoint: el.getAttribute('data-endpoint') || qp.endpoint || '',
+      sdkOrigin: el.getAttribute('data-sdk-origin') || el.getAttribute('data-adsos-sdk-origin') || qp.sdk_origin || qp.sdkOrigin || '',
       eventsOrigin: el.getAttribute('data-adsos-events-origin') || el.getAttribute('data-events-origin') || qp.events_origin || qp.eventsOrigin || '',
       probeScriptUrl: el.getAttribute('data-adsos-probe-script') || el.getAttribute('data-probe-script') || qp.probe_script || qp.probeScriptUrl || '',
       brandId: el.getAttribute('data-brand') || el.getAttribute('data-brand-id') || qp.brand || qp.brand_id || '',
