@@ -398,9 +398,13 @@
     }
     if (typeof c.width !== 'number' && attrW > 0) out.width = attrW;
     if (typeof c.height !== 'number' && attrH > 0) out.height = attrH;
-    var cw = (typeof c.containerWidth === 'number' && c.containerWidth > 0)
-      ? Math.floor(c.containerWidth)
-      : measureSlotContainerWidth(slot);
+    if (typeof c.containerWidth === 'number' && c.containerWidth > 0) {
+      out.containerWidth = Math.floor(c.containerWidth);
+    }
+    if (!isFluidReq && !isSizeSetReq) {
+      return out;
+    }
+    var cw = out.containerWidth > 0 ? out.containerWidth : measureSlotContainerWidth(slot);
     if (cw > 0) {
       out.containerWidth = cw;
     }
@@ -7009,6 +7013,17 @@
               if ((isoType === 'isolated-origin' || isoType === 'html5-bundle') && !el.contentWindow && !frameSettled && !settled) {
                 frameSettled = true;
                 markOneLoaded(isoType);
+              } else if (isoType === 'html5-bundle' && !frameSettled && !settled) {
+                // 500ms post-load grace fallback for legacy/third-party HTML5 bundles without
+                // /bundle-bridge.js; bundles emitting adsos-sandbox-render (ok:true/false) settle
+                // immediately on postMessage and still fail closed on ok:false.
+                var bundleGrace = setTimeout(function () {
+                  if (!frameSettled && !settled) {
+                    frameSettled = true;
+                    markOneLoaded('html5-bundle');
+                  }
+                }, 500);
+                cleanups.push(function () { clearTimeout(bundleGrace); });
               }
             }, { once: true });
             el.addEventListener('error', function () {
