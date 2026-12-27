@@ -69,7 +69,7 @@
     {
       "path": "tools/websdk_browser_e2e.mjs",
       "type": "distribution",
-      "sha256": "fc8cd661ba7f97afbc14daf80fb1c9903cd861be3b0a6868523c4fc3e79218e2"
+      "sha256": "106cb89242cebb56e29e5c9ea23f6a67cfa2c8cdcc4b90408535eadb2773c3ef"
     },
     {
       "path": "v4/plugins/discourse/discourse-adsos4.zip",

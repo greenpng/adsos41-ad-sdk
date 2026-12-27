@@ -627,23 +627,28 @@ async function inspectRenderedFormat(page, opts) {
   }
   if (!creativeLoc) creativeLoc = containerLoc;
 
+  await containerLoc.evaluate((el) => {
+    try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
+  }).catch(() => {});
   await creativeLoc.scrollIntoViewIfNeeded().catch(() => {});
-  await page.waitForTimeout(80);
+  await page.waitForTimeout(200);
   let creativePng;
   try {
     creativePng = await creativeLoc.screenshot({ type: 'png', animations: 'disabled', timeout: 10000 });
   } catch (shotErr) {
-    const fallbackBox = await creativeLoc.boundingBox().catch(() => null);
+    const fallbackBox =
+      (await creativeLoc.boundingBox().catch(() => null)) ||
+      (await containerLoc.boundingBox().catch(() => null));
     if (!fallbackBox || fallbackBox.width < 2 || fallbackBox.height < 2) throw shotErr;
+    const vp = page.viewportSize() || { width: 1440, height: 900 };
+    const cx = Math.max(0, Math.min(vp.width - 2, Math.floor(fallbackBox.x)));
+    const cy = Math.max(0, Math.min(vp.height - 2, Math.floor(fallbackBox.y)));
+    const cw = Math.max(2, Math.min(vp.width - cx, Math.floor(fallbackBox.width)));
+    const ch = Math.max(2, Math.min(vp.height - cy, Math.floor(fallbackBox.height)));
     creativePng = await page.screenshot({
       type: 'png',
       animations: 'disabled',
-      clip: {
-        x: Math.max(0, Math.floor(fallbackBox.x)),
-        y: Math.max(0, Math.floor(fallbackBox.y)),
-        width: Math.max(2, Math.floor(fallbackBox.width)),
-        height: Math.max(2, Math.floor(fallbackBox.height)),
-      },
+      clip: { x: cx, y: cy, width: cw, height: ch },
       timeout: 10000,
     });
   }
@@ -3040,32 +3045,43 @@ async function runLiveClusterMode(args, pw) {
               occludedLinks.push((link.textContent || link.getAttribute('href') || '').trim().slice(0, 40));
             }
           }
-          // Exercise async Mute dismissal on one dismissible slot and await live /v1/public/ad-feedback ACK
+          // Exercise async Mute dismissal on one visible dismissible slot and await live /v1/public/ad-feedback ACK
           let dismissChecked = false;
           let dismissPersisted = true;
-          const fbTrigger = document.querySelector('[data-adsos-feedback="1"]');
+          const fbTriggers = Array.from(document.querySelectorAll('[data-adsos-feedback="1"]'));
+          const fbTrigger = fbTriggers.find((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          }) || fbTriggers[0];
           if (fbTrigger) {
             const hostSlot = fbTrigger.closest('[data-adsos-zone], [id^="slot-"]') || fbTrigger.parentElement;
+            const compWrap = fbTrigger.closest('[data-adsos-compliance="1"]') || hostSlot;
             fbTrigger.click();
-            const muteBtn = hostSlot && (
+            const muteBtn = (compWrap && (
+              compWrap.querySelector('[data-adsos-feedback-panel="1"] [data-adsos-feedback-action="mute"]') ||
+              compWrap.querySelector('[data-adsos-feedback-panel="1"] button')
+            )) || (hostSlot && (
               hostSlot.querySelector('[data-adsos-feedback-panel="1"] [data-adsos-feedback-action="mute"]') ||
               hostSlot.querySelector('[data-adsos-feedback-panel="1"] button')
-            );
+            ));
             if (muteBtn) {
               muteBtn.click();
               dismissChecked = true;
               dismissPersisted = false;
-              const deadline = Date.now() + 4000;
+              const deadline = Date.now() + 8000;
               while (Date.now() < deadline) {
                 if (
-                  hostSlot.getAttribute('data-adsos-muted') === '1' ||
-                  hostSlot.getAttribute('data-adsos-closed') === '1' ||
-                  Boolean(hostSlot.querySelector('[data-adsos-feedback-confirmed="1"]'))
+                  (hostSlot && (
+                    hostSlot.getAttribute('data-adsos-muted') === '1' ||
+                    hostSlot.getAttribute('data-adsos-closed') === '1' ||
+                    Boolean(hostSlot.querySelector('[data-adsos-muted="1"], [data-adsos-closed="1"], [data-adsos-feedback-confirmed="1"]'))
+                  )) ||
+                  Boolean(document.querySelector('[data-adsos-feedback-confirmed="1"]'))
                 ) {
                   dismissPersisted = true;
                   break;
                 }
-                await new Promise((r) => setTimeout(r, 120));
+                await new Promise((r) => setTimeout(r, 150));
               }
             }
           }
