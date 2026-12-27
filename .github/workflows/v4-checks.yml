@@ -47,6 +47,16 @@ on:
         required: false
         default: ""
         type: string
+      interstitial_site_id:
+        description: "Optional site ID for interstitial zone when distinct from site_id"
+        required: false
+        default: ""
+        type: string
+      interstitial_zone_id:
+        description: "Optional interstitial zone ID for real_multi_sdk_live_runner (defaults to zone_id)"
+        required: false
+        default: ""
+        type: string
       ssai_content_url:
         description: "Optional upstream HLS .m3u8 URL for /v1/ctv/ssai/stitch.m3u8 verification"
         required: false
@@ -431,6 +441,8 @@ jobs:
           LIVE_VIDEO_SITE_ID: ${{ inputs.video_site_id }}
           LIVE_OFFERWALL_ZONE_ID: ${{ inputs.offerwall_zone_id }}
           LIVE_REWARDED_ZONE_ID: ${{ inputs.rewarded_zone_id }}
+          LIVE_INTERSTITIAL_SITE_ID: ${{ inputs.interstitial_site_id }}
+          LIVE_INTERSTITIAL_ZONE_ID: ${{ inputs.interstitial_zone_id }}
           LIVE_BRAND_ID: ${{ inputs.brand_id }}
           EXPECT_CDN_ORIGIN: ${{ inputs.expect_cdn_origin }}
           EXPECT_CLICK_ORIGIN: ${{ inputs.expect_click_origin }}
@@ -450,6 +462,8 @@ jobs:
           if [ -n "$LIVE_VIDEO_SITE_ID" ]; then ARGS+=(--vast-site-id "$LIVE_VIDEO_SITE_ID" --offerwall-site-id "$LIVE_VIDEO_SITE_ID" --rewarded-site-id "$LIVE_VIDEO_SITE_ID"); fi
           if [ -n "$LIVE_OFFERWALL_ZONE_ID" ]; then ARGS+=(--offerwall-zone-id "$LIVE_OFFERWALL_ZONE_ID"); fi
           if [ -n "$LIVE_REWARDED_ZONE_ID" ]; then ARGS+=(--rewarded-zone-id "$LIVE_REWARDED_ZONE_ID"); fi
+          if [ -n "$LIVE_INTERSTITIAL_SITE_ID" ]; then ARGS+=(--interstitial-site-id "$LIVE_INTERSTITIAL_SITE_ID"); fi
+          if [ -n "$LIVE_INTERSTITIAL_ZONE_ID" ]; then ARGS+=(--interstitial-zone-id "$LIVE_INTERSTITIAL_ZONE_ID"); fi
           if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
           if [ -n "$EXPECT_CDN_ORIGIN" ]; then ARGS+=(--expect-cdn-origin "$EXPECT_CDN_ORIGIN"); fi
           if [ -n "$EXPECT_CLICK_ORIGIN" ]; then ARGS+=(--expect-click-origin "$EXPECT_CLICK_ORIGIN"); fi

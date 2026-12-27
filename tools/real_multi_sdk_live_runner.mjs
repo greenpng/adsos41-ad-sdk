@@ -62,6 +62,8 @@ function parseArgs(argv) {
     offerwallSiteId: '',
     rewardedZoneId: '',
     rewardedSiteId: '',
+    interstitialZoneId: '',
+    interstitialSiteId: '',
     brandId: '',
     publisherId: '',
     publisherIdExplicit: false,
@@ -87,6 +89,8 @@ function parseArgs(argv) {
     else if (a === '--offerwall-site-id' && argv[i + 1]) out.offerwallSiteId = argv[++i].trim();
     else if (a === '--rewarded-zone-id' && argv[i + 1]) out.rewardedZoneId = argv[++i].trim();
     else if (a === '--rewarded-site-id' && argv[i + 1]) out.rewardedSiteId = argv[++i].trim();
+    else if (a === '--interstitial-zone-id' && argv[i + 1]) out.interstitialZoneId = argv[++i].trim();
+    else if (a === '--interstitial-site-id' && argv[i + 1]) out.interstitialSiteId = argv[++i].trim();
     else if (a === '--brand-id' && argv[i + 1]) out.brandId = argv[++i].trim();
     else if (a === '--publisher-id' && argv[i + 1]) {
       out.publisherId = argv[++i].trim();
@@ -109,6 +113,8 @@ function parseArgs(argv) {
     if (out.rewardedZoneId === out.zoneId) out.rewardedSiteId = out.siteId;
     else if (out.rewardedZoneId === out.vastZoneId) out.rewardedSiteId = out.vastSiteId;
   }
+  if (!out.interstitialZoneId) out.interstitialZoneId = out.zoneId;
+  if (!out.interstitialSiteId && out.interstitialZoneId === out.zoneId) out.interstitialSiteId = out.siteId;
   return out;
 }
 
@@ -932,11 +938,13 @@ async function runCocosRealSdks(proxyOrigin, nativeFetch, args, record, captured
     const proof = cocosCreator.parseTrackerProof(rew.body.decision.trackers.impression);
     const rel = await adapter.releaseOnNoRender(proof.rid, proof.exp, proof.sig, 'cocos_cleanup');
     assert.equal(rel, 200);
+    const interZone = args.interstitialZoneId || args.zoneId;
+    const interSite = args.interstitialSiteId || (interZone === args.zoneId ? args.siteId : '');
     const inter = await retryOnColdLease(
       () =>
         adapter.requestInterstitialAd({
-          siteId: args.siteId,
-          zoneId: args.zoneId,
+          siteId: interSite,
+          zoneId: interZone,
           ...pubOpt,
           userKey: `cocos_inter_${runNonce}`,
         }),
