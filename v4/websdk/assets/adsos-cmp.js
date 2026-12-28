@@ -481,6 +481,7 @@
 
   function getConsentPayload() {
     var sig = buildConsentSignal(state);
+    var cmode = (state.receipt && state.receipt.consent_mode) || (sig.consentModeV2 && sig.consentModeV2.ad_personalization === 'granted' ? 'personalized' : (state.decided ? 'denied' : 'contextual_only'));
     return {
       consent: sig,
       receipt_id: state.receiptId || '',
@@ -490,7 +491,8 @@
       brand_id: cmpConfig.brandId || '',
       site_id: cmpConfig.siteId || '',
       zone_id: cmpConfig.zoneId || '',
-      consent_mode: (state.receipt && state.receipt.consent_mode) || (sig.consentModeV2 && sig.consentModeV2.ad_personalization === 'granted' ? 'personalized' : (state.decided ? 'denied' : 'contextual_only')),
+      consent_mode: cmode,
+      mode: cmode === 'personalized' ? 'personalized' : 'contextual_only',
       updated_at: state.updatedAt || 0
     };
   }

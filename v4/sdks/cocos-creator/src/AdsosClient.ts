@@ -668,6 +668,15 @@ export class AdsosClient {
   readonly requestIdPrefix: string;
   readonly now: () => number;
   private sdkConfig: SdkConfigResponse | null;
+  private readonly claimedRewardRequests = new Set<string>();
+  private readonly rewardClaimInFlight = new Map<string, Promise<{
+    status: number;
+    ok: boolean;
+    rewardClaimed: boolean;
+    rewardStatus: string;
+    rewardId: string;
+    body: Record<string, unknown> | null;
+  }>>();
 
   constructor(cfg: CocosClientConfig) {
     this.endpoint = cfg.endpoint.replace(/\/$/, '');
@@ -855,40 +864,70 @@ export class AdsosClient {
     const proof = parseTrackerProof(
       decision.trackers.progress || decision.trackers.complete || decision.trackers.viewability || decision.trackers.impression,
     );
-    const resp = await this.fetchImpl(this.getEventsBatchUrl(), {
-      method: 'POST',
-      headers: this.buildHeaders(),
-      body: JSON.stringify({
-        events: [{
-          request_id: proof.rid,
-          event_type: eventType,
-          exp: proof.exp,
-          sig: proof.sig,
-          publisher_type: 'in_game',
-          completion_pct_bps: completionPctBps,
-          visible_ratio_bps: 10000,
-          page_visible: true,
-        }],
-      }),
-    });
-    const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
-    const results = body && Array.isArray(body.results) ? body.results : [];
-    const first = (results[0] && typeof results[0] === 'object' ? results[0] : body) as Record<string, unknown> | null;
-    const rewardStatus = String(first?.reward_status || body?.reward_status || '').trim().toLowerCase();
-    const rewardId = String(first?.reward_id || body?.reward_id || '').trim();
-    const explicitClaim = first && typeof first.reward_claimed === 'boolean'
-      ? first.reward_claimed
-      : (body && typeof body.reward_claimed === 'boolean' ? body.reward_claimed : undefined);
-    const httpOk = resp.status >= 200 && resp.status < 300;
-    const rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || (first && first.ok === false) || (body && body.ok === false);
-    const strictVerify = String(decision.rewardPolicy?.verifyMode || decision.reward_policy?.verify_mode || '').toLowerCase() === 'server_strict';
-    const rewardClaimed = !rejected && (
-      explicitClaim === true ||
-      rewardStatus === 'claimed' ||
-      rewardStatus === 'replay' ||
-      (!strictVerify && explicitClaim === undefined && httpOk)
-    );
-    return { status: resp.status, ok: httpOk && !rejected, rewardClaimed, rewardStatus, rewardId, body };
+    const reqKey = String(decision.requestId || proof.rid || '').trim();
+    if (reqKey && this.claimedRewardRequests.has(reqKey)) {
+      return { status: 200, ok: true, rewardClaimed: false, rewardStatus: 'replay', rewardId: '', body: null };
+    }
+    if (reqKey && this.rewardClaimInFlight.has(reqKey)) {
+      const shared = await this.rewardClaimInFlight.get(reqKey)!;
+      return {
+        ...shared,
+        rewardClaimed: false,
+        rewardStatus: shared.rewardClaimed ? 'replay' : shared.rewardStatus,
+      };
+    }
+
+    const runClaim = (async () => {
+      const resp = await this.fetchImpl(this.getEventsBatchUrl(), {
+        method: 'POST',
+        headers: this.buildHeaders(),
+        body: JSON.stringify({
+          events: [{
+            request_id: proof.rid,
+            event_type: eventType,
+            exp: proof.exp,
+            sig: proof.sig,
+            publisher_type: 'in_game',
+            completion_pct_bps: completionPctBps,
+            visible_ratio_bps: 10000,
+            page_visible: true,
+          }],
+        }),
+      });
+      const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+      const results = body && Array.isArray(body.results) ? body.results : [];
+      const first = (results[0] && typeof results[0] === 'object' ? results[0] : body) as Record<string, unknown> | null;
+      const rewardStatus = String(first?.reward_status || body?.reward_status || '').trim().toLowerCase();
+      const rewardId = String(first?.reward_id || body?.reward_id || '').trim();
+      const explicitClaim = first && typeof first.reward_claimed === 'boolean'
+        ? first.reward_claimed
+        : (body && typeof body.reward_claimed === 'boolean' ? body.reward_claimed : undefined);
+      const reasons = Array.isArray(first?.reasons) ? first.reasons.map((r) => String(r).toLowerCase()) : [];
+      const isReplay = rewardStatus === 'replay' || first?.replay === true || reasons.includes('duplicate_completion');
+      const httpOk = resp.status >= 200 && resp.status < 300;
+      const rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || rewardStatus === 'failed' || (first && first.ok === false) || (body && body.ok === false);
+      const strictVerify = String(decision.rewardPolicy?.verifyMode || decision.reward_policy?.verify_mode || '').toLowerCase() === 'server_strict';
+      const rewardClaimed = !rejected && !isReplay && (
+        explicitClaim === true ||
+        rewardStatus === 'claimed' ||
+        (!strictVerify && explicitClaim === undefined && httpOk)
+      );
+      if (reqKey && rewardClaimed) {
+        this.claimedRewardRequests.add(reqKey);
+      }
+      return { status: resp.status, ok: httpOk && !rejected, rewardClaimed, rewardStatus: isReplay && !rewardStatus ? 'replay' : rewardStatus, rewardId, body };
+    })();
+
+    if (reqKey) {
+      this.rewardClaimInFlight.set(reqKey, runClaim);
+    }
+    try {
+      return await runClaim;
+    } finally {
+      if (reqKey && this.rewardClaimInFlight.get(reqKey) === runClaim) {
+        this.rewardClaimInFlight.delete(reqKey);
+      }
+    }
   }
 
   async trackVastComplete(decision: Decision, completionPctBps = 10000): Promise<number> {
