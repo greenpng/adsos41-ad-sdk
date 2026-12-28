@@ -5443,10 +5443,21 @@
         if (typeof document !== 'undefined' && document.body && document.body.style) {
           document.body.style.overflow = 'hidden';
         }
+        var getModalFocusables = function () {
+          if (typeof wrapper.querySelectorAll !== 'function') return [];
+          var nodes = wrapper.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+          var list = [];
+          for (var fi = 0; fi < nodes.length; fi++) {
+            var fn = nodes[fi];
+            if (!fn) continue;
+            if (typeof fn.getClientRects === 'function' && fn.getClientRects().length === 0) continue;
+            list.push(fn);
+          }
+          return list;
+        };
         var tabTrapListener = function (ev) {
           if (!ev || ev.key !== 'Tab') return;
-          if (typeof wrapper.querySelectorAll !== 'function') return;
-          var focusables = wrapper.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+          var focusables = getModalFocusables();
           if (!focusables || focusables.length === 0) {
             if (typeof ev.preventDefault === 'function') ev.preventDefault();
             if (typeof wrapper.focus === 'function') wrapper.focus();
@@ -5455,6 +5466,13 @@
           var firstEl = focusables[0];
           var lastEl = focusables[focusables.length - 1];
           var activeEl = document.activeElement;
+          var insideWrapper = Boolean(activeEl && typeof wrapper.contains === 'function' && wrapper.contains(activeEl));
+          if (!insideWrapper) {
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            var targetEl = ev.shiftKey ? lastEl : firstEl;
+            if (typeof targetEl.focus === 'function') targetEl.focus();
+            return;
+          }
           if (ev.shiftKey) {
             if (activeEl === firstEl || activeEl === wrapper) {
               if (typeof ev.preventDefault === 'function') ev.preventDefault();
@@ -5467,12 +5485,23 @@
             }
           }
         };
+        var focusInTrapListener = function (ev) {
+          var target = ev && ev.target ? ev.target : (typeof document !== 'undefined' ? document.activeElement : null);
+          if (!target || (typeof wrapper.contains === 'function' && wrapper.contains(target))) return;
+          var focusables = getModalFocusables();
+          var fallbackFocus = (focusables && focusables.length > 0) ? focusables[0] : wrapper;
+          if (fallbackFocus && typeof fallbackFocus.focus === 'function') {
+            try { fallbackFocus.focus(); } catch (_) {}
+          }
+        };
         if (typeof document.addEventListener === 'function') {
           document.addEventListener('keydown', tabTrapListener);
+          document.addEventListener('focusin', focusInTrapListener, true);
         }
         modalA11yCleanup = function () {
           if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
             document.removeEventListener('keydown', tabTrapListener);
+            document.removeEventListener('focusin', focusInTrapListener, true);
           }
           if (prevBodyOverflow !== null && typeof document !== 'undefined' && document.body && document.body.style) {
             document.body.style.overflow = prevBodyOverflow;
