@@ -903,19 +903,23 @@ export class AdsosClient {
         ? first.reward_claimed
         : (body && typeof body.reward_claimed === 'boolean' ? body.reward_claimed : undefined);
       const reasons = Array.isArray(first?.reasons) ? first.reasons.map((r) => String(r).toLowerCase()) : [];
-      const isReplay = rewardStatus === 'replay' || first?.replay === true || reasons.includes('duplicate_completion');
+      const isRewardReplay = rewardStatus === 'replay';
+      const isBillingReplay = first?.replay === true || reasons.includes('duplicate_completion');
       const httpOk = resp.status >= 200 && resp.status < 300;
       const rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || rewardStatus === 'failed' || (first && first.ok === false) || (body && body.ok === false);
       const strictVerify = String(decision.rewardPolicy?.verifyMode || decision.reward_policy?.verify_mode || '').toLowerCase() === 'server_strict';
-      const rewardClaimed = !rejected && !isReplay && (
-        explicitClaim === true ||
-        rewardStatus === 'claimed' ||
-        (!strictVerify && explicitClaim === undefined && httpOk)
+      // Distinguish billing-event replay (e.g., retry-after-503 returning replay:true + reward_status:"claimed")
+      // from reward-claim replay (reward_status:"replay" or billing replay with no fresh reward_claimed).
+      const freshRewardClaim = explicitClaim === true || rewardStatus === 'claimed';
+      const rewardClaimed = !rejected && !isRewardReplay && (
+        freshRewardClaim ||
+        (!isBillingReplay && !strictVerify && explicitClaim === undefined && httpOk)
       );
       if (reqKey && rewardClaimed) {
         this.claimedRewardRequests.add(reqKey);
       }
-      return { status: resp.status, ok: httpOk && !rejected, rewardClaimed, rewardStatus: isReplay && !rewardStatus ? 'replay' : rewardStatus, rewardId, body };
+      const effectiveRewardStatus = rewardStatus || (isRewardReplay || (isBillingReplay && !freshRewardClaim) ? 'replay' : '');
+      return { status: resp.status, ok: httpOk && !rejected, rewardClaimed, rewardStatus: effectiveRewardStatus, rewardId, body };
     })();
 
     if (reqKey) {
