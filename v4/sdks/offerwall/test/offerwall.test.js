@@ -111,6 +111,16 @@ test('Offerwall mountOfferwall wires requestOffer, startOffer, submitTaskCallbac
         }));
         return;
       }
+      if (req.url === '/v1/offerwall/callback') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          event_id: 'ev_ow_srv_1',
+          task_id: body.task_id,
+          user_id: body.user_id
+        }));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
     });

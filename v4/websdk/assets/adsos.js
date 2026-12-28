@@ -4217,6 +4217,9 @@
       var retryHttp = st === 0 || st === 408 || st === 429 || st >= 500;
       return { ok: false, delivered: false, terminal: !retryHttp, retryable: retryHttp, status: st, error: 'http_' + st };
     }
+    if (typeof eid !== 'string' || !eid.trim()) {
+      return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'missing_expected_event_id' };
+    }
     var parsed = null;
     if (rawOrParsed && typeof rawOrParsed === 'object') {
       parsed = rawOrParsed;
@@ -4231,56 +4234,61 @@
         return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'malformed_batch_response' };
       }
     }
-    if (!parsed || typeof parsed !== 'object') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'malformed_batch_response' };
     }
     var results = Array.isArray(parsed.results) ? parsed.results : null;
     if (!results) {
       return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'missing_batch_results' };
     }
-    var match = null;
+    // Wave 42 R-03: Index results strictly by exact string event_id; NEVER fall back when event_id
+    // is missing/non-string/mismatched, and reject duplicate/contradictory entries order-independently.
+    var matches = [];
     for (var i = 0; i < results.length; i++) {
       var it = results[i];
       if (!it || typeof it !== 'object') continue;
-      if (eid && it.event_id && String(it.event_id) === String(eid)) {
-        match = it;
-        break;
+      if (typeof it.event_id === 'string' && it.event_id === eid) {
+        matches.push(it);
       }
     }
-    if (!match && results.length === 1 && results[0] && typeof results[0] === 'object' && !results[0].event_id) {
-      match = results[0];
+    if (matches.length === 0) {
+      return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'missing_click_receipt' };
     }
-    var accepted = typeof parsed.accepted === 'number' ? parsed.accepted : (match && match.ok === true ? 1 : 0);
-    if (accepted >= 1 && match && match.ok === true) {
+    if (matches.length > 1) {
+      return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'ambiguous_click_receipt' };
+    }
+    var match = matches[0];
+    var acceptedOk = typeof parsed.accepted === 'number' ? parsed.accepted >= 1 : true;
+    if (match.ok === true && acceptedOk) {
       return { ok: true, delivered: true, terminal: false, retryable: false, status: st, item: match };
     }
-    if (match && match.ok === false) {
-      var errStr = String(match.error || '').toLowerCase();
-      var itemRetryable = false;
-      if (typeof match.retryable === 'boolean') {
-        itemRetryable = match.retryable;
-      } else if (errStr === 'unavailable' || errStr === 'timeout' || errStr === 'rate_limited' || errStr === 'internal_error') {
-        itemRetryable = true;
-      } else if (
-        errStr === 'invalid_request' || errStr === 'brand_mismatch' || errStr === 'unauthorized' ||
-        errStr === 'forbidden' || errStr === 'not_found' || errStr === 'not_acceptable' ||
-        errStr === 'conflict' || errStr === 'payload_too_large'
-      ) {
-        itemRetryable = false;
-      } else {
-        itemRetryable = true;
+    if (match.ok === false) {
+      var errStr = String(match.error || '').toLowerCase() || 'item_rejected';
+      // Wave 42 R-03: Only treat as terminal when retryable is explicitly boolean false.
+      // Never infer terminal when retryable is omitted or non-boolean.
+      if (match.retryable === false) {
+        return {
+          ok: false,
+          delivered: false,
+          terminal: true,
+          retryable: false,
+          terminalReason: errStr,
+          status: st,
+          error: errStr,
+          item: match,
+        };
       }
       return {
         ok: false,
         delivered: false,
-        terminal: !itemRetryable,
-        retryable: itemRetryable,
+        terminal: false,
+        retryable: true,
         status: st,
-        error: errStr || 'item_rejected',
+        error: errStr,
         item: match,
       };
     }
-    return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'missing_click_receipt' };
+    return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'unconfirmed_click_receipt' };
   }
 
   function sendClickOutboxEntry(entry, fetchFn, maxRetries, baseDelayMs) {

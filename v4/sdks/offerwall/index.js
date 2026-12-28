@@ -664,50 +664,78 @@ function mountOfferwall(container, client, opts) {
   }
 
   const inFlightOffers = new Map();
+  const claimedEventIds = new Set();
 
   async function completeOffer(offerId, extra) {
     const offer = findOffer(offerId);
-    if (!offer || offer.status === 'claimed') return { offer, callbackResp: null };
+    if (!offer) return { offer: null, callbackResp: null, ok: false };
+    if (offer.status === 'claimed') return { offer, callbackResp: null, ok: true, replay: true };
     const key = String(offer.id || offer.taskId || offerId);
     if (inFlightOffers.has(key)) {
       return inFlightOffers.get(key);
     }
     const ext = extra || {};
     const uid = String(ext.userId || o.userId || o.userKey || '').trim();
+    const expectedTaskId = String(offer.taskId || '').trim();
     if (!offer.nonce) {
-      offer.nonce = ext.nonce || ('ow_' + String(offer.taskId || key) + '_' + (uid || 'anon'));
+      offer.nonce = ext.nonce || ('ow_' + String(expectedTaskId || key) + '_' + (uid || 'anon'));
+    }
+    // Wave 42 R-05: Require an explicit submitTaskCallback transport; never mark claimed without confirmed receipt.
+    if (!client || typeof client.submitTaskCallback !== 'function') {
+      render();
+      return { offer, callbackResp: null, ok: false, reason: 'missing_submit_handler' };
     }
     const work = (async () => {
       let callbackResp = null;
-      if (client && typeof client.submitTaskCallback === 'function') {
+      try {
         callbackResp = await client.submitTaskCallback({
           brandId: o.brandId,
           publisherId: offer.publisherId || o.publisherId || '',
           siteId: offer.siteId || o.siteId || '',
           zoneId: offer.zoneId || o.zoneId || '',
           campaignId: offer.campaignId || '',
-          taskId: offer.taskId,
+          taskId: expectedTaskId,
           userId: uid,
           nonce: ext.nonce || offer.nonce,
           payoutMicros: offer.payoutMicros,
           currency: offer.currency,
           signature: ext.signature || offer.signature || ''
         });
-        const st = callbackResp && typeof callbackResp.status === 'number' ? callbackResp.status : 0;
-        const body = callbackResp && callbackResp.body && typeof callbackResp.body === 'object' ? callbackResp.body : null;
-        const okResp = Boolean(
-          callbackResp &&
-          (callbackResp.ok === true || (st >= 200 && st < 300)) &&
-          !(body && (body.ok === false || body.error || body.granted === false))
-        );
-        if (!okResp) {
-          render();
-          return { offer, callbackResp, ok: false };
-        }
+      } catch (_) {
+        render();
+        return { offer, callbackResp: null, ok: false, reason: 'transport_error' };
       }
-      if (state.destroyed || offer.status === 'claimed') {
-        return { offer, callbackResp, ok: offer.status === 'claimed' };
+      const st = callbackResp && typeof callbackResp.status === 'number' ? callbackResp.status : 0;
+      const body = callbackResp && callbackResp.body && typeof callbackResp.body === 'object' && !Array.isArray(callbackResp.body)
+        ? callbackResp.body
+        : null;
+      const respEventId = body && typeof body.event_id === 'string' ? body.event_id.trim() : '';
+      const respTaskId = body && typeof body.task_id === 'string' ? body.task_id.trim() : '';
+      const respUserId = body && typeof body.user_id === 'string' ? body.user_id.trim() : '';
+      const okResp = Boolean(
+        st >= 200 && st < 300 && st !== 204 &&
+        body &&
+        body.ok === true &&
+        !body.error &&
+        body.granted !== false &&
+        expectedTaskId !== '' && respTaskId === expectedTaskId &&
+        respUserId !== '' && (uid === '' || respUserId === uid) &&
+        respEventId !== ''
+      );
+      if (!okResp) {
+        render();
+        return { offer, callbackResp, ok: false, reason: 'unconfirmed_receipt' };
       }
+      if (state.destroyed) {
+        return { offer, callbackResp, ok: false, reason: 'session_destroyed' };
+      }
+      if (offer.status === 'claimed' || claimedEventIds.has(respEventId)) {
+        offer.status = 'claimed';
+        offer.claimedEventId = offer.claimedEventId || respEventId;
+        return { offer, callbackResp, ok: true, replay: true };
+      }
+      claimedEventIds.add(respEventId);
+      offer.claimedEventId = respEventId;
       offer.status = 'claimed';
       state.balance = Number((state.balance + offer.rewardAmount).toFixed(2));
       render();

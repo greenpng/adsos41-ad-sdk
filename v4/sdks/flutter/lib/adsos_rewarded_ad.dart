@@ -153,6 +153,8 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> with WidgetsBindingOb
     if (_mediaFailed || _rewardEarned) return;
     _timer?.cancel();
     _timer = null;
+    _verifyAttemptSeq++;
+    _activeVerifyKey = null;
     setState(() {
       _mediaFailed = true;
       _rewardState = AdsosRewardState.rejected;
@@ -161,14 +163,26 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> with WidgetsBindingOb
   }
 
   bool _verifying = false;
+  int _verifyAttemptSeq = 0;
+  final String _mountToken = 'mount_${DateTime.now().microsecondsSinceEpoch}';
+  String? _activeVerifyKey;
+
+  String _decisionRequestId() {
+    final raw = widget.decision['requestId'] ?? widget.decision['request_id'];
+    return raw == null ? '' : raw.toString().trim();
+  }
 
   Future<void> _verifyAndGrantReward() async {
     if (_verifying || _dismissed || _mediaFailed || _rewardEarned) return;
     _verifying = true;
-    final activeReqId = widget.decision.requestId;
+    final rawReqId = _decisionRequestId();
+    final attemptSeq = ++_verifyAttemptSeq;
+    final activeKey = rawReqId.isNotEmpty ? rawReqId : '${_mountToken}_$attemptSeq';
+    _activeVerifyKey = activeKey;
     try {
       final res = await widget.client.trackRewardComplete(widget.decision);
-      if (!mounted || _dismissed || _mediaFailed || _rewardEarned || widget.decision.requestId != activeReqId) return;
+      final reqMatches = rawReqId.isEmpty || _decisionRequestId() == rawReqId;
+      if (!mounted || _dismissed || _mediaFailed || _rewardEarned || _activeVerifyKey != activeKey || !reqMatches) return;
       if (res['rewardClaimed'] == true) {
         setState(() {
           _rewardState = AdsosRewardState.granted;
@@ -182,13 +196,16 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> with WidgetsBindingOb
         widget.onRewardRejected?.call((res['rewardStatus'] as String?) ?? 'server_rejected');
       }
     } catch (_) {
-      if (!mounted || _dismissed || _mediaFailed || widget.decision.requestId != activeReqId) return;
+      final reqMatches = rawReqId.isEmpty || _decisionRequestId() == rawReqId;
+      if (!mounted || _dismissed || _mediaFailed || _rewardEarned || _activeVerifyKey != activeKey || !reqMatches) return;
       setState(() {
         _rewardState = AdsosRewardState.rejected;
       });
       widget.onRewardRejected?.call('network_error');
     } finally {
-      _verifying = false;
+      if (_activeVerifyKey == activeKey) {
+        _verifying = false;
+      }
     }
   }
 
@@ -200,6 +217,8 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> with WidgetsBindingOb
     if (_dismissed) return;
     _timer?.cancel();
     _timer = null;
+    _verifyAttemptSeq++;
+    _activeVerifyKey = null;
     setState(() => _dismissed = true);
     widget.onDismissed?.call();
   }
@@ -223,6 +242,8 @@ class _AdsosRewardedAdState extends State<AdsosRewardedAd> with WidgetsBindingOb
 
   @override
   void dispose() {
+    _verifyAttemptSeq++;
+    _activeVerifyKey = null;
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _timer = null;
