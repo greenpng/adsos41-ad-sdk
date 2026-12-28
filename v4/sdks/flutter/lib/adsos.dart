@@ -14,6 +14,7 @@ class AdsosClient {
   final String requestIdPrefix;
   final String brandId;
   bool _foreground = true;
+  final Set<String> _claimedRewardRequests = <String>{};
 
   AdsosClient({required this.endpoint, this.requestIdPrefix = 'flt', this.brandId = ''});
 
@@ -370,6 +371,10 @@ class AdsosClient {
     final trackers = decision['trackers'] as Map<String, dynamic>? ?? const {};
     final trackerUrl = (trackers['progress'] ?? trackers['complete'] ?? trackers['viewability'] ?? trackers['impression'] ?? '') as String;
     final proof = parseProof(trackerUrl);
+    final reqKey = ((decision['requestId'] as String?) ?? proof['rid'] ?? '').trim();
+    if (reqKey.isNotEmpty && _claimedRewardRequests.contains(reqKey)) {
+      return {'status': 200, 'rewardClaimed': false, 'rewardStatus': 'replay', 'rewardId': ''};
+    }
     final hasVideo = ((decision['videoUrl'] as String?) ?? (decision['video_url'] as String?) ?? '').trim().isNotEmpty;
     final evType = eventType ?? (hasVideo ? 'vast_complete' : 'reward_complete');
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
@@ -400,6 +405,7 @@ class AdsosClient {
       String rewardStatus = '';
       String rewardId = '';
       bool bodyExplicitFail = false;
+      bool isBillingReplay = false;
       try {
         final decoded = jsonDecode(text);
         if (decoded is Map<String, dynamic>) {
@@ -412,16 +418,25 @@ class AdsosClient {
           rewardStatus = ((first['reward_status'] ?? decoded['reward_status']) as String? ?? '').trim().toLowerCase();
           rewardId = ((first['reward_id'] ?? decoded['reward_id']) as String? ?? '').trim();
           bodyExplicitFail = first['ok'] == false || decoded['ok'] == false;
+          final reasons = first['reasons'];
+          isBillingReplay = first['replay'] == true ||
+              (reasons is List && reasons.any((r) => r.toString().toLowerCase() == 'duplicate_completion'));
         }
       } catch (_) {}
-      final rejected = !httpOk || explicitClaim == false || rewardStatus == 'rejected' || rewardStatus == 'denied' || rewardStatus == 'invalid' || bodyExplicitFail;
+      final isRewardReplay = rewardStatus == 'replay';
+      final rejected = !httpOk || explicitClaim == false || rewardStatus == 'rejected' || rewardStatus == 'denied' || rewardStatus == 'invalid' || rewardStatus == 'failed' || bodyExplicitFail;
       final rp = decision['rewardPolicy'] ?? decision['reward_policy'];
       final strictVerify = rp is Map && ((rp['verifyMode'] ?? rp['verify_mode'])?.toString().toLowerCase() == 'server_strict');
-      final claimed = !rejected && (explicitClaim == true || rewardStatus == 'claimed' || rewardStatus == 'replay' || (!strictVerify && explicitClaim == null && httpOk));
+      final freshRewardClaim = explicitClaim == true || rewardStatus == 'claimed';
+      final claimed = !rejected && !isRewardReplay && (freshRewardClaim || (!isBillingReplay && !strictVerify && explicitClaim == null && httpOk));
+      if (claimed && reqKey.isNotEmpty) {
+        _claimedRewardRequests.add(reqKey);
+      }
+      final effectiveStatus = rewardStatus.isNotEmpty ? rewardStatus : ((isRewardReplay || (isBillingReplay && !freshRewardClaim)) ? 'replay' : '');
       return {
         'status': resp.statusCode,
         'rewardClaimed': claimed,
-        'rewardStatus': rewardStatus,
+        'rewardStatus': effectiveStatus,
         'rewardId': rewardId,
       };
     } finally {

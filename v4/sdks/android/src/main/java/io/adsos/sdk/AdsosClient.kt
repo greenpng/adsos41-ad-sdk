@@ -30,6 +30,7 @@ class AdsosClient(
     private val brandId: String = "",
 ) {
     private val base = requireSecurePlatformUrl(endpoint).trimEnd('/')
+    private val claimedRewardRequests = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private class TlsHardenedSocketFactory(
         private val delegate: SSLSocketFactory,
@@ -809,6 +810,10 @@ class AdsosClient(
         if (decision.passback) return RewardClaimResult(204, false, "passback", "")
         val trackerUrl = decision.viewabilityUrl.ifEmpty { decision.impressionUrl }
         val proof = parseProof(trackerUrl)
+        val reqKey = decision.requestId.ifEmpty { proof.rid }.trim()
+        if (reqKey.isNotEmpty() && claimedRewardRequests.contains(reqKey)) {
+            return RewardClaimResult(200, false, "replay", "")
+        }
         val evType = eventType ?: if (!decision.videoUrl.isNullOrBlank()) "vast_complete" else "reward_complete"
         val payload = JSONObject().put(
             "events",
@@ -846,6 +851,7 @@ class AdsosClient(
         var rewardStatus = ""
         var rewardId = ""
         var bodyFail = false
+        var isBillingReplay = false
         runCatching {
             val root = JSONObject(text)
             val first = root.optJSONArray("results")?.optJSONObject(0) ?: root
@@ -854,11 +860,26 @@ class AdsosClient(
             rewardStatus = (first.optString("reward_status", "").ifEmpty { root.optString("reward_status", "") }).lowercase()
             rewardId = first.optString("reward_id", "").ifEmpty { root.optString("reward_id", "") }
             bodyFail = (first.has("ok") && !first.optBoolean("ok", true)) || (root.has("ok") && !root.optBoolean("ok", true))
+            isBillingReplay = first.optBoolean("replay", false)
+            val reasons = first.optJSONArray("reasons")
+            if (reasons != null) {
+                for (i in 0 until reasons.length()) {
+                    if (reasons.optString(i).equals("duplicate_completion", ignoreCase = true)) {
+                        isBillingReplay = true
+                    }
+                }
+            }
         }
-        val rejected = !httpOk || explicitClaim == false || rewardStatus == "rejected" || rewardStatus == "denied" || rewardStatus == "invalid" || bodyFail
+        val isRewardReplay = rewardStatus == "replay"
+        val rejected = !httpOk || explicitClaim == false || rewardStatus == "rejected" || rewardStatus == "denied" || rewardStatus == "invalid" || rewardStatus == "failed" || bodyFail
         val strictVerify = decision.rewardPolicy?.verifyMode?.equals("server_strict", ignoreCase = true) == true
-        val claimed = !rejected && (explicitClaim == true || rewardStatus == "claimed" || rewardStatus == "replay" || (!strictVerify && explicitClaim == null && httpOk))
-        return RewardClaimResult(code, claimed, rewardStatus, rewardId)
+        val freshRewardClaim = explicitClaim == true || rewardStatus == "claimed"
+        val claimed = !rejected && !isRewardReplay && (freshRewardClaim || (!isBillingReplay && !strictVerify && explicitClaim == null && httpOk))
+        if (claimed && reqKey.isNotEmpty()) {
+            claimedRewardRequests.add(reqKey)
+        }
+        val effectiveStatus = rewardStatus.ifEmpty { if (isRewardReplay || (isBillingReplay && !freshRewardClaim)) "replay" else "" }
+        return RewardClaimResult(code, claimed, effectiveStatus, rewardId)
     }
 
     fun reportAdFeedback(

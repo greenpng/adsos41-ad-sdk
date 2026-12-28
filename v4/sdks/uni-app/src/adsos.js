@@ -698,6 +698,9 @@ function resolvePresentation(decision, explicit) {
   return 'banner';
 }
 
+var claimedRewardRequests = Object.create(null);
+var rewardClaimInFlight = Object.create(null);
+
 function parseRewardClaimResult(resp, decision) {
   var status = resp && typeof resp.status === 'number' ? resp.status : 0;
   var body = resp && typeof resp.body === 'string'
@@ -711,35 +714,64 @@ function parseRewardClaimResult(resp, decision) {
   var explicitClaim = first && typeof first.reward_claimed === 'boolean'
     ? first.reward_claimed
     : (body && typeof body.reward_claimed === 'boolean' ? body.reward_claimed : undefined);
+  var reasons = first && Array.isArray(first.reasons) ? first.reasons.map(function (r) { return String(r).toLowerCase(); }) : [];
+  var isRewardReplay = rewardStatus === 'replay';
+  var isBillingReplay = Boolean((first && first.replay === true) || reasons.indexOf('duplicate_completion') >= 0);
   var httpOk = status >= 200 && status < 300;
-  var rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || (first && first.ok === false) || (body && body.ok === false);
+  var rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || rewardStatus === 'failed' || (first && first.ok === false) || (body && body.ok === false);
   var rp = decision && (decision.rewardPolicy || decision.reward_policy);
   var strictVerify = Boolean(rp && String(rp.verifyMode || rp.verify_mode || '').toLowerCase() === 'server_strict');
-  var rewardClaimed = !rejected && (
-    explicitClaim === true ||
-    rewardStatus === 'claimed' ||
-    rewardStatus === 'replay' ||
-    (!strictVerify && explicitClaim === undefined && httpOk)
+  var freshRewardClaim = explicitClaim === true || rewardStatus === 'claimed';
+  var rewardClaimed = !rejected && !isRewardReplay && (
+    freshRewardClaim ||
+    (!isBillingReplay && !strictVerify && explicitClaim === undefined && httpOk)
   );
-  return { status: status, rewardClaimed: rewardClaimed, rewardStatus: rewardStatus, rewardId: rewardId, body: body };
+  var effectiveStatus = rewardStatus || (isRewardReplay || (isBillingReplay && !freshRewardClaim) ? 'replay' : '');
+  return { status: status, rewardClaimed: rewardClaimed, rewardStatus: effectiveStatus, rewardId: rewardId, body: body };
 }
 
 async function trackVastComplete(cfg, decision, completionPctBps, eventType) {
   if (decision && decision.passback) return { status: 204, rewardClaimed: false, rewardStatus: 'passback', rewardId: '' };
   var url = (decision && decision.trackers && (decision.trackers.complete || decision.trackers.progress || decision.trackers.viewability || decision.trackers.impression)) || '';
   var proof = parseProof(url);
-  var resp = await postEventsBatch(cfg, [
-    {
-      request_id: proof.rid,
-      event_type: eventType || ((decision && decision.videoUrl) ? 'vast_complete' : 'reward_complete'),
-      exp: proof.exp,
-      sig: proof.sig,
-      completion_pct_bps: typeof completionPctBps === 'number' ? completionPctBps : 10000,
-      visible_ratio_bps: 10000,
-      page_visible: true,
-    },
-  ]);
-  return Object.assign({}, resp, parseRewardClaimResult(resp, decision));
+  var reqId = String((decision && decision.requestId) || proof.rid || '').trim();
+  var reqKey = reqId ? (String((cfg && cfg.endpoint) || '').replace(/\/+$/, '') + '|' + reqId) : '';
+  if (reqKey && claimedRewardRequests[reqKey]) {
+    return { status: 200, rewardClaimed: false, rewardStatus: 'replay', rewardId: '', body: null };
+  }
+  if (reqKey && rewardClaimInFlight[reqKey]) {
+    var shared = await rewardClaimInFlight[reqKey];
+    return Object.assign({}, shared, {
+      rewardClaimed: false,
+      rewardStatus: shared.rewardClaimed ? 'replay' : shared.rewardStatus,
+    });
+  }
+  var runClaim = (async function () {
+    var resp = await postEventsBatch(cfg, [
+      {
+        request_id: proof.rid,
+        event_type: eventType || ((decision && decision.videoUrl) ? 'vast_complete' : 'reward_complete'),
+        exp: proof.exp,
+        sig: proof.sig,
+        completion_pct_bps: typeof completionPctBps === 'number' ? completionPctBps : 10000,
+        visible_ratio_bps: 10000,
+        page_visible: true,
+      },
+    ]);
+    var parsed = Object.assign({}, resp, parseRewardClaimResult(resp, decision));
+    if (reqKey && parsed.rewardClaimed) {
+      claimedRewardRequests[reqKey] = true;
+    }
+    return parsed;
+  })();
+  if (reqKey) rewardClaimInFlight[reqKey] = runClaim;
+  try {
+    return await runClaim;
+  } finally {
+    if (reqKey && rewardClaimInFlight[reqKey] === runClaim) {
+      delete rewardClaimInFlight[reqKey];
+    }
+  }
 }
 
 module.exports = {

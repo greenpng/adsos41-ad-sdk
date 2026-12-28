@@ -648,6 +648,8 @@ public final class AdsosClient {
     private let brandId: String
     private let session: URLSession
     private var isForeground: Bool = true
+    private let rewardClaimLock = NSLock()
+    private var claimedRewardRequests = Set<String>()
 
     public init(endpoint: URL, brandId: String = "", session: URLSession? = nil) throws {
         guard Self.isSecurePlatformURL(endpoint) else {
@@ -879,6 +881,15 @@ public final class AdsosClient {
     public func trackRewardComplete(_ decision: Decision, completionPctBps: Int = 10000, eventType: String? = nil) async throws -> RewardClaimResult {
         let trackerUrl = !decision.trackers.viewability.isEmpty ? decision.trackers.viewability : decision.trackers.impression
         let proof = parseProof(trackerUrl)
+        let reqKey = (decision.requestId ?? proof.rid).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !reqKey.isEmpty {
+            rewardClaimLock.lock()
+            let alreadyClaimed = claimedRewardRequests.contains(reqKey)
+            rewardClaimLock.unlock()
+            if alreadyClaimed {
+                return RewardClaimResult(status: 200, rewardClaimed: false, rewardStatus: "replay", rewardId: "")
+            }
+        }
         let evType = eventType ?? ((decision.videoUrl?.isEmpty == false) ? "vast_complete" : "reward_complete")
         var req = URLRequest(url: endpoint.appendingPathComponent("/v1/events/batch"))
         req.httpMethod = "POST"
@@ -906,6 +917,7 @@ public final class AdsosClient {
         var rewardStatus = ""
         var rewardId = ""
         var bodyFail = false
+        var isBillingReplay = false
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let first = (json["results"] as? [[String: Any]])?.first ?? json
             if let rc = first["reward_claimed"] as? Bool { explicitClaim = rc }
@@ -913,11 +925,21 @@ public final class AdsosClient {
             rewardStatus = ((first["reward_status"] as? String) ?? (json["reward_status"] as? String) ?? "").lowercased()
             rewardId = (first["reward_id"] as? String) ?? (json["reward_id"] as? String) ?? ""
             bodyFail = (first["ok"] as? Bool == false) || (json["ok"] as? Bool == false)
+            isBillingReplay = (first["replay"] as? Bool == true) ||
+                ((first["reasons"] as? [String])?.contains(where: { $0.lowercased() == "duplicate_completion" }) == true)
         }
-        let rejected = !httpOk || explicitClaim == false || rewardStatus == "rejected" || rewardStatus == "denied" || rewardStatus == "invalid" || bodyFail
+        let isRewardReplay = rewardStatus == "replay"
+        let rejected = !httpOk || explicitClaim == false || rewardStatus == "rejected" || rewardStatus == "denied" || rewardStatus == "invalid" || rewardStatus == "failed" || bodyFail
         let strictVerify = decision.rewardPolicy?.verifyMode?.lowercased() == "server_strict"
-        let claimed = !rejected && (explicitClaim == true || rewardStatus == "claimed" || rewardStatus == "replay" || (!strictVerify && explicitClaim == nil && httpOk))
-        return RewardClaimResult(status: status, rewardClaimed: claimed, rewardStatus: rewardStatus, rewardId: rewardId)
+        let freshRewardClaim = explicitClaim == true || rewardStatus == "claimed"
+        let claimed = !rejected && !isRewardReplay && (freshRewardClaim || (!isBillingReplay && !strictVerify && explicitClaim == nil && httpOk))
+        if claimed && !reqKey.isEmpty {
+            rewardClaimLock.lock()
+            claimedRewardRequests.insert(reqKey)
+            rewardClaimLock.unlock()
+        }
+        let effectiveStatus = !rewardStatus.isEmpty ? rewardStatus : ((isRewardReplay || (isBillingReplay && !freshRewardClaim)) ? "replay" : "")
+        return RewardClaimResult(status: status, rewardClaimed: claimed, rewardStatus: effectiveStatus, rewardId: rewardId)
     }
 
     public func reportAdFeedback(

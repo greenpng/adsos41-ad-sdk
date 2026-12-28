@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Text;
 using Adsos.Sdk.Core;
 using UnityEngine;
@@ -66,7 +67,12 @@ namespace Adsos.Sdk
     [Serializable]
     internal sealed class AdsosBatchResultItem
     {
-        public bool ok;
+        public bool ok = true;
+        public bool replay;
+        public bool reward_claimed;
+        public string reward_status;
+        public string reward_id;
+        public string[] reasons;
         public string view_anchor_sig;
         public string first_viewable_at;
     }
@@ -74,7 +80,10 @@ namespace Adsos.Sdk
     [Serializable]
     internal sealed class AdsosBatchResponse
     {
-        public bool ok;
+        public bool ok = true;
+        public bool reward_claimed;
+        public string reward_status;
+        public string reward_id;
         public string view_anchor_sig;
         public string first_viewable_at;
         public AdsosBatchResultItem[] results;
@@ -109,6 +118,7 @@ namespace Adsos.Sdk
         public int timeoutSeconds = 8;
 
         private bool _isForeground = true;
+        private readonly HashSet<string> claimedRewardRequests = new HashSet<string>();
 
         private void OnApplicationPause(bool pauseStatus)
         {
@@ -239,6 +249,12 @@ namespace Adsos.Sdk
                 ? decision.trackers.viewability
                 : decision.trackers.impression;
             var proof = AdsosCore.ParseProof(trackerUrl);
+            var reqKey = !string.IsNullOrWhiteSpace(decision.requestId) ? decision.requestId.Trim() : (proof.rid ?? "").Trim();
+            if (!string.IsNullOrEmpty(reqKey) && claimedRewardRequests.Contains(reqKey))
+            {
+                onResult?.Invoke(false, "replay");
+                yield break;
+            }
             var evType = !string.IsNullOrEmpty(decision.videoUrl) ? "vast_complete" : "reward_complete";
             var body = "{\"events\":[{\"request_id\":\"" + AdsosCore.JsonEscape(proof.rid) +
                        "\",\"event_type\":\"" + evType + "\",\"exp\":\"" + AdsosCore.JsonEscape(proof.exp) +
@@ -259,11 +275,25 @@ namespace Adsos.Sdk
                 yield return req.SendWebRequest();
                 bool httpOk = req.responseCode >= 200 && req.responseCode < 300;
                 var respText = req.downloadHandler?.text ?? "";
-                bool explicitFalse = respText.IndexOf("\"reward_claimed\":false", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                     respText.IndexOf("\"reward_status\":\"rejected\"", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                     respText.IndexOf("\"ok\":false", StringComparison.OrdinalIgnoreCase) >= 0;
-                bool claimed = httpOk && !explicitFalse;
-                onResult?.Invoke(claimed, claimed ? "claimed" : ("http_" + req.responseCode));
+                AdsosBatchResponse parsed = null;
+                if (httpOk && !string.IsNullOrWhiteSpace(respText))
+                {
+                    try { parsed = JsonUtility.FromJson<AdsosBatchResponse>(respText); } catch { parsed = null; }
+                }
+                AdsosBatchResultItem first = (parsed != null && parsed.results != null && parsed.results.Length > 0) ? parsed.results[0] : null;
+                string rewardStatus = ((first != null && !string.IsNullOrEmpty(first.reward_status)) ? first.reward_status : (parsed?.reward_status ?? "")).Trim().ToLowerInvariant();
+                bool explicitClaim = (first != null && first.reward_claimed) || (parsed != null && parsed.reward_claimed);
+                bool bodyFail = parsed == null || !parsed.ok || (first != null && !first.ok);
+                bool isRewardReplay = rewardStatus == "replay";
+                bool rejected = !httpOk || bodyFail || rewardStatus == "rejected" || rewardStatus == "denied" || rewardStatus == "invalid" || rewardStatus == "failed";
+                bool freshRewardClaim = explicitClaim || rewardStatus == "claimed";
+                bool claimed = !rejected && !isRewardReplay && freshRewardClaim;
+                if (claimed && !string.IsNullOrEmpty(reqKey))
+                {
+                    claimedRewardRequests.Add(reqKey);
+                }
+                string statusOut = !string.IsNullOrEmpty(rewardStatus) ? rewardStatus : (claimed ? "claimed" : ("http_" + req.responseCode));
+                onResult?.Invoke(claimed, statusOut);
             }
         }
 

@@ -928,6 +928,9 @@ export function resolveStyleLayout(style?: AdStyleDescriptor | null): ResolvedSt
   return { direction, gapNum, align, blocks: blocks.length ? blocks : defaultBlocks };
 }
 
+const claimedRewardRequests = new Set<string>();
+const rewardClaimInFlight = new Map<string, Promise<{ status: number; rewardClaimed: boolean; rewardStatus: string; rewardId: string }>>();
+
 export async function trackVastCompleteWithResult(
   cfg: AdsosRnConfig,
   decision: Decision,
@@ -943,45 +946,77 @@ export async function trackVastCompleteWithResult(
     decision.trackers.viewability ||
     decision.trackers.impression;
   const proof = parseTrackerProof(trackerUrl);
+  const reqId = String(decision.requestId || proof.rid || '').trim();
+  const reqKey = reqId ? `${cfg.endpoint.replace(/\/$/, '')}|${reqId}` : '';
+  if (reqKey && claimedRewardRequests.has(reqKey)) {
+    return { status: 200, rewardClaimed: false, rewardStatus: 'replay', rewardId: '' };
+  }
+  if (reqKey && rewardClaimInFlight.has(reqKey)) {
+    const shared = await rewardClaimInFlight.get(reqKey)!;
+    return {
+      ...shared,
+      rewardClaimed: false,
+      rewardStatus: shared.rewardClaimed ? 'replay' : shared.rewardStatus,
+    };
+  }
   const brand = resolveBrandId(cfg);
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (brand) headers['X-AdsOS-Brand-ID'] = brand;
-  const resp = await cfg.fetchImpl(resolveEventsBatchUrl(cfg), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      events: [
-        {
-          request_id: proof.rid,
-          event_type: eventType,
-          exp: proof.exp,
-          sig: proof.sig,
-          completion_pct_bps: completionPctBps,
-          visible_ratio_bps: 10000,
-          page_visible: true,
-        },
-      ],
-    }),
-  });
-  const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
-  const first = body && Array.isArray(body.results) && body.results[0] && typeof body.results[0] === 'object'
-    ? (body.results[0] as Record<string, unknown>)
-    : body;
-  const rewardStatus = String(first?.reward_status || body?.reward_status || '').trim().toLowerCase();
-  const rewardId = String(first?.reward_id || body?.reward_id || '').trim();
-  const explicitClaim = first && typeof first.reward_claimed === 'boolean'
-    ? first.reward_claimed
-    : (body && typeof body.reward_claimed === 'boolean' ? body.reward_claimed : undefined);
-  const httpOk = resp.status >= 200 && resp.status < 300;
-  const rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || (first && first.ok === false) || (body && body.ok === false);
-  const strictVerify = String(decision.rewardPolicy?.verifyMode || decision.reward_policy?.verify_mode || '').toLowerCase() === 'server_strict';
-  const rewardClaimed = !rejected && (
-    explicitClaim === true ||
-    rewardStatus === 'claimed' ||
-    rewardStatus === 'replay' ||
-    (!strictVerify && explicitClaim === undefined && httpOk)
-  );
-  return { status: resp.status, rewardClaimed, rewardStatus, rewardId };
+  const runClaim = (async () => {
+    const resp = await cfg.fetchImpl(resolveEventsBatchUrl(cfg), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        events: [
+          {
+            request_id: proof.rid,
+            event_type: eventType,
+            exp: proof.exp,
+            sig: proof.sig,
+            completion_pct_bps: completionPctBps,
+            visible_ratio_bps: 10000,
+            page_visible: true,
+          },
+        ],
+      }),
+    });
+    const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+    const first = body && Array.isArray(body.results) && body.results[0] && typeof body.results[0] === 'object'
+      ? (body.results[0] as Record<string, unknown>)
+      : body;
+    const rewardStatus = String(first?.reward_status || body?.reward_status || '').trim().toLowerCase();
+    const rewardId = String(first?.reward_id || body?.reward_id || '').trim();
+    const explicitClaim = first && typeof first.reward_claimed === 'boolean'
+      ? first.reward_claimed
+      : (body && typeof body.reward_claimed === 'boolean' ? body.reward_claimed : undefined);
+    const reasons = Array.isArray(first?.reasons) ? first.reasons.map((r) => String(r).toLowerCase()) : [];
+    const isRewardReplay = rewardStatus === 'replay';
+    const isBillingReplay = first?.replay === true || reasons.includes('duplicate_completion');
+    const httpOk = resp.status >= 200 && resp.status < 300;
+    const rejected = !httpOk || explicitClaim === false || rewardStatus === 'rejected' || rewardStatus === 'denied' || rewardStatus === 'invalid' || rewardStatus === 'failed' || (first && first.ok === false) || (body && body.ok === false);
+    const strictVerify = String(decision.rewardPolicy?.verifyMode || decision.reward_policy?.verify_mode || '').toLowerCase() === 'server_strict';
+    const freshRewardClaim = explicitClaim === true || rewardStatus === 'claimed';
+    const rewardClaimed = !rejected && !isRewardReplay && (
+      freshRewardClaim ||
+      (!isBillingReplay && !strictVerify && explicitClaim === undefined && httpOk)
+    );
+    if (reqKey && rewardClaimed) {
+      claimedRewardRequests.add(reqKey);
+    }
+    const effectiveRewardStatus = rewardStatus || (isRewardReplay || (isBillingReplay && !freshRewardClaim) ? 'replay' : '');
+    return { status: resp.status, rewardClaimed, rewardStatus: effectiveRewardStatus, rewardId };
+  })();
+
+  if (reqKey) {
+    rewardClaimInFlight.set(reqKey, runClaim);
+  }
+  try {
+    return await runClaim;
+  } finally {
+    if (reqKey && rewardClaimInFlight.get(reqKey) === runClaim) {
+      rewardClaimInFlight.delete(reqKey);
+    }
+  }
 }
 
 export async function trackVastComplete(

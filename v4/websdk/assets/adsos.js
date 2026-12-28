@@ -5719,14 +5719,16 @@
                   rewardVerifyState = 'cancelled';
                   return;
                 }
-                var granted = Boolean(vres && (vres.reward_claimed === true || vres.reward_status === 'claimed' || vres.reward_status === 'replay' || vres.granted === true));
+                var rwStatus = String((vres && vres.reward_status) || '').trim().toLowerCase();
+                var isRewardReplay = rwStatus === 'replay';
+                var granted = Boolean(vres && !isRewardReplay && (vres.reward_claimed === true || rwStatus === 'claimed' || vres.granted === true));
                 if (granted) {
                   rewardVerifyState = 'granted';
                   setRewardState('granted', rewardLabel + ' Unlocked ✓');
                   if (typeof opts.onCountdownComplete === 'function') opts.onCountdownComplete(Object.assign({}, rpObj || { rewardLabel: rewardLabel }, vres));
                 } else {
                   rewardVerifyState = 'rejected';
-                  setRewardState('rejected', 'Reward verification rejected');
+                  setRewardState('rejected', isRewardReplay ? 'Reward already claimed' : 'Reward verification rejected');
                 }
               }, function () {
                 if (overlayClosed || container.isConnected === false || (rewardGen !== null && container.__adsosGen__ !== rewardGen)) {

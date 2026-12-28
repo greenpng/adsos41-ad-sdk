@@ -665,37 +665,7 @@ public final class AdsosRewardedAd {
         if finished {
             cleanupBox.invalidate()
             if verifyRewardWithServer, let dec = decision {
-                guard rewardPhase == .watching && !hasEarnedReward else { return }
-                let activeReqId = dec.requestId
-                rewardPhase = .verifying
-                Task { [weak self, client] in
-                    guard let self else { return }
-                    do {
-                        let res = try await client.trackRewardComplete(dec)
-                        await MainActor.run {
-                            guard self.isShowing && !self.mediaFailed && !self.hasEarnedReward && self.decision?.requestId == activeReqId else {
-                                return
-                            }
-                            if res.rewardClaimed {
-                                self.rewardPhase = .granted
-                                self.hasEarnedReward = true
-                                self.overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: self.totalDurationSeconds, unlocked: true)
-                                self.onUserEarnedReward?(self.rewardItem)
-                            } else {
-                                self.rewardPhase = .rejected
-                                self.onRewardRejected?(res.rewardStatus.isEmpty ? "server_rejected" : res.rewardStatus)
-                            }
-                        }
-                    } catch {
-                        await MainActor.run {
-                            guard self.isShowing && !self.mediaFailed && self.decision?.requestId == activeReqId else {
-                                return
-                            }
-                            self.rewardPhase = .rejected
-                            self.onRewardRejected?("network_error")
-                        }
-                    }
-                }
+                verifyServerRewardCompletion(dec)
                 return
             }
             overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: totalDurationSeconds, unlocked: true)
@@ -709,6 +679,51 @@ public final class AdsosRewardedAd {
             }
         } else {
             overlayView?.updateRewardState(remainingSeconds: remainingSeconds, totalSeconds: totalDurationSeconds, unlocked: false)
+        }
+    }
+
+    /// Retries server-side reward verification after a transient 503 or network error
+    /// (never permanently locked into `.rejected` on transient failures).
+    public func retryVerifyReward() {
+        guard isShowing && !mediaFailed && !hasEarnedReward && remainingSeconds <= 0 && rewardPhase == .watching else {
+            return
+        }
+        guard let dec = decision else { return }
+        verifyServerRewardCompletion(dec)
+    }
+
+    private func verifyServerRewardCompletion(_ dec: AdsosClient.Decision) {
+        guard rewardPhase == .watching && !hasEarnedReward else { return }
+        let activeReqId = dec.requestId
+        rewardPhase = .verifying
+        Task { [weak self, client] in
+            guard let self else { return }
+            do {
+                let res = try await client.trackRewardComplete(dec)
+                await MainActor.run {
+                    guard self.isShowing && !self.mediaFailed && !self.hasEarnedReward && self.decision?.requestId == activeReqId else {
+                        return
+                    }
+                    if res.rewardClaimed {
+                        self.rewardPhase = .granted
+                        self.hasEarnedReward = true
+                        self.overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: self.totalDurationSeconds, unlocked: true)
+                        self.onUserEarnedReward?(self.rewardItem)
+                    } else {
+                        let transient = res.status == 0 || res.status >= 500 || res.rewardStatus == "failed"
+                        self.rewardPhase = transient ? .watching : .rejected
+                        self.onRewardRejected?(res.rewardStatus.isEmpty ? "server_rejected" : res.rewardStatus)
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    guard self.isShowing && !self.mediaFailed && self.decision?.requestId == activeReqId else {
+                        return
+                    }
+                    self.rewardPhase = .watching
+                    self.onRewardRejected?("network_error")
+                }
+            }
         }
     }
 
