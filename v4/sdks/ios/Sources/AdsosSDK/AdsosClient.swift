@@ -473,6 +473,7 @@ public final class AdsosClient {
         public let originalPrice: String?
         public let discountText: String?
         public let landingUrl: String?
+        public let availability: String?
 
         public init(
             skuId: String = "",
@@ -481,7 +482,8 @@ public final class AdsosClient {
             price: String? = nil,
             originalPrice: String? = nil,
             discountText: String? = nil,
-            landingUrl: String? = nil
+            landingUrl: String? = nil,
+            availability: String? = nil
         ) {
             self.skuId = skuId
             self.title = title
@@ -490,6 +492,7 @@ public final class AdsosClient {
             self.originalPrice = originalPrice
             self.discountText = discountText
             self.landingUrl = landingUrl
+            self.availability = availability
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -500,6 +503,7 @@ public final class AdsosClient {
             case originalPrice, original_price
             case discountText, discount_text
             case landingUrl, landing_url
+            case availability
         }
 
         public init(from decoder: Decoder) throws {
@@ -511,6 +515,7 @@ public final class AdsosClient {
             self.originalPrice = try c.decodeIfPresent(String.self, forKey: .originalPrice) ?? c.decodeIfPresent(String.self, forKey: .original_price)
             self.discountText = try c.decodeIfPresent(String.self, forKey: .discountText) ?? c.decodeIfPresent(String.self, forKey: .discount_text)
             self.landingUrl = try c.decodeIfPresent(String.self, forKey: .landingUrl) ?? c.decodeIfPresent(String.self, forKey: .landing_url)
+            self.availability = try c.decodeIfPresent(String.self, forKey: .availability)
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -522,6 +527,7 @@ public final class AdsosClient {
             try c.encodeIfPresent(originalPrice, forKey: .originalPrice)
             try c.encodeIfPresent(discountText, forKey: .discountText)
             try c.encodeIfPresent(landingUrl, forKey: .landingUrl)
+            try c.encodeIfPresent(availability, forKey: .availability)
         }
     }
 

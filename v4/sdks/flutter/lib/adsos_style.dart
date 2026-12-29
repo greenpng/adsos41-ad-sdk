@@ -402,10 +402,8 @@ class AdsosStyleTokens {
     }
 
     final darkChoice = pick(const <String>['dark_mode', 'theme', 'mode', 'color_scheme'])?.toLowerCase();
-    final isDark = darkChoice == 'true' || darkChoice == '1' || darkChoice == 'dark'
-        ? true
     final rawBgCandidate = pick(const <String>['bg_color', 'background_color', 'surface_color', 'card_bg']);
-    final parsedBgArgb = rawBgCandidate != null ? parseHexToArgb(normalizeHexColor(rawBgCandidate, ''), 0) : 0;
+    final parsedBgArgb = rawBgCandidate != null ? parseHexArgb(normalizeHexColor(rawBgCandidate, ''), 0) : 0;
     double _srgbLin(int ch) {
       final c = ch / 255.0;
       return c <= 0.03928 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
@@ -416,7 +414,7 @@ class AdsosStyleTokens {
           0.0722 * _srgbLin(argb & 0xFF);
     }
     String _contrastText(String hexBg, String fallback) {
-      final argb = parseHexToArgb(hexBg, 0);
+      final argb = parseHexArgb(hexBg, 0);
       if (argb == 0) return fallback;
       final lum = _relLum(argb);
       final cWhite = 1.05 / (lum + 0.05);

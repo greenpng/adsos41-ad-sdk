@@ -290,6 +290,7 @@ class AdsosClient(
         val originalPrice: String? = null,
         val discountText: String? = null,
         val landingUrl: String? = null,
+        val availability: String? = null,
     )
 
     data class Decision(
@@ -605,6 +606,7 @@ class AdsosClient(
                     originalPrice = item.optString("originalPrice").ifEmpty { item.optString("original_price") }.trim().takeIf { it.isNotEmpty() },
                     discountText = item.optString("discountText").ifEmpty { item.optString("discount_text") }.trim().takeIf { it.isNotEmpty() },
                     landingUrl = item.optString("landingUrl").ifEmpty { item.optString("landing_url") }.trim().takeIf { it.isNotEmpty() },
+                    availability = item.optString("availability").trim().takeIf { it.isNotEmpty() },
                 ),
             )
         }

@@ -617,8 +617,10 @@ public enum AdsosMraidBridge {
         if let h = decision.html {
             bodyHtml = h
         } else if let vid = AdsosMraidBridge.isValidHttpsURL(decision.videoUrl)?.absoluteString {
-            let posterAttr = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl)?.absoluteString
-                .map { " poster=\"\(AdsosStyleTokens.escapeHTML($0))\"" } ?? ""
+            let posterAttr: String = {
+                guard let poster = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl)?.absoluteString else { return "" }
+                return " poster=\"\(AdsosStyleTokens.escapeHTML(poster))\""
+            }()
             bodyHtml = "<video src=\"\(AdsosStyleTokens.escapeHTML(vid))\"\(posterAttr) playsinline muted autoplay loop style=\"width:100%;height:100%;object-fit:contain;display:block;background:#020617\"></video>"
         } else if let img = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl)?.absoluteString {
             bodyHtml = "<img src=\"\(AdsosStyleTokens.escapeHTML(img))\" style=\"width:100%;height:100%;object-fit:contain;display:block\"/>"

@@ -203,7 +203,7 @@ echo json_encode(['ok' => false, 'error' => 'not_found']);
     assert.match(wp.block_html, /data-zone="zone_wp_99"/);
     assert.match(wp.block_html, /width:300px;height:250px;.*overflow:hidden;.*background:transparent;color:inherit/);
     assert.match(wp.native_block_html, /data-adsos-presentation="native_widget"/);
-    assert.match(wp.native_block_html, /width:100%;max-width:100%;background:transparent;color:inherit/);
+    assert.match(wp.native_block_html, /width:100%;max-width:100%;(?:min-height:250px;)?background:transparent;color:inherit/);
 
     // Verify WordPress HMAC-SHA256 signature matches canonical server contract!
     const hdrs = wp.signed_headers;

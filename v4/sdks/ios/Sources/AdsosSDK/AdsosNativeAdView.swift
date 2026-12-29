@@ -28,8 +28,10 @@ public enum AdsosNativeAdHTMLBuilder {
             guard !items.isEmpty else { return "" }
             let cards = items.prefix(6).map { p -> String in
                 let pTitle = AdsosStyleTokens.escapeHTML(p.title.isEmpty ? p.skuId : p.title)
-                let pImg = AdsosMraidBridge.isValidHttpsURL(p.imageUrl)?.absoluteString
-                    .map { "<img class=\"adsos-p-img\" src=\"\(AdsosStyleTokens.escapeHTML($0))\" alt=\"\(pTitle)\"/>" } ?? ""
+                let pImg: String = {
+                    guard let imgUrl = AdsosMraidBridge.isValidHttpsURL(p.imageUrl)?.absoluteString else { return "" }
+                    return "<img class=\"adsos-p-img\" src=\"\(AdsosStyleTokens.escapeHTML(imgUrl))\" alt=\"\(pTitle)\"/>"
+                }()
                 let pPrice = p.price.map { "<span class=\"adsos-p-price\">\(AdsosStyleTokens.escapeHTML($0))</span>" } ?? ""
                 let pDisc = p.discountText.map { "<span class=\"adsos-p-disc\">\(AdsosStyleTokens.escapeHTML($0))</span>" } ?? ""
                 return "<div class=\"adsos-p-item\" data-sku=\"\(AdsosStyleTokens.escapeHTML(p.skuId))\">\(pImg)<div class=\"adsos-p-title\">\(pTitle)</div><div class=\"adsos-p-meta\">\(pPrice)\(pDisc)</div></div>"
