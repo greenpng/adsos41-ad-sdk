@@ -671,7 +671,27 @@
     if (cssVarFont || hostFont) mergedTokens.font_family = cssVarFont || hostFont;
 
     Object.keys(tok).forEach(function (k) {
-      if (tok[k]) mergedTokens[k] = tok[k];
+      if (!tok[k]) return;
+      var val = String(tok[k]);
+      // DEV-STYLE-001 (BD-56): Cleanly separate cta_label (button copy) vs cta_text (CSS text color).
+      if (k === 'cta_label' || k === 'ctaLabel') {
+        if (k === 'cta_label' || !mergedTokens.cta_label) mergedTokens.cta_label = val;
+        return;
+      }
+      if (k === 'ctaText') {
+        if (sanitizeSafeCssColor(val)) {
+          if (!mergedTokens.cta_text) mergedTokens.cta_text = sanitizeSafeCssColor(val);
+        } else if (!mergedTokens.cta_label) {
+          mergedTokens.cta_label = val;
+        }
+        return;
+      }
+      if (k === 'cta_text') {
+        var safeCtaCol = sanitizeSafeCssColor(val);
+        if (safeCtaCol) mergedTokens.cta_text = safeCtaCol;
+        return;
+      }
+      mergedTokens[k] = tok[k];
     });
 
     var darkMode = hostDark;
@@ -1944,7 +1964,7 @@
       var pImgHtml = pImg
         ? '<div style="position:relative;width:100%;aspect-ratio:3/2;border-radius:8px;overflow:hidden;background:' + (dark ? '#0f172a' : '#f1f5f9') + '"><img src="' + escapeAttr(pImg) + '"' + pSrcset + ' alt="' + pTitle + '" style="width:100%;height:100%;object-fit:contain;display:block;border:0"/></div>'
         : '';
-      var ctaText = escapeAttr(prod.cta || d.cta || 'Shop now');
+      var ctaText = escapeAttr(prod.cta || d.cta || tokens.cta_label || 'Shop now');
       var pCta = pHref
         ? '<a data-adsos-dpa-cta="1" data-sku="' + escapeAttr(sku) + '" href="' + escapeAttr(pHref) + '" target="_blank" rel="noopener noreferrer" style="margin-top:auto;display:inline-flex;align-items:center;justify-content:center;padding:7px 12px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';font-size:11px;font-weight:700;text-decoration:none;text-align:center">' + ctaText + ' →</a>'
         : '<span data-adsos-dpa-cta="1" style="margin-top:auto;display:inline-flex;align-items:center;justify-content:center;padding:7px 12px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';font-size:11px;font-weight:700">' + ctaText + '</span>';
@@ -2022,7 +2042,7 @@
         var iSp = escapeAttr(it.sponsor || d.sponsor || '');
         var iTitle = escapeAttr(it.title || 'Recommended');
         var iBody = escapeAttr(it.body || '');
-        var iCta = escapeAttr(it.cta || d.cta || 'Learn more');
+        var iCta = escapeAttr(it.cta || d.cta || tokens.cta_label || 'Learn more');
         var cardInner =
           (iImg ? '<div style="width:100%;aspect-ratio:16/9;border-radius:8px;overflow:hidden;margin-bottom:8px;background:' + (dark ? '#0f172a' : '#f1f5f9') + '"><img src="' + escapeAttr(iImg) + '" alt="' + iTitle + '" style="width:100%;height:100%;object-fit:contain;display:block;border:0"/></div>' : '') +
           '<div style="font-size:11px;font-weight:600;color:' + escapeAttr(mutedCol) + ';margin-bottom:4px">Sponsored' + (iSp ? ' · ' + iSp : '') + '</div>' +
@@ -2042,7 +2062,7 @@
     var natSrcset = buildImageSrcsetAttr(natImg, d);
     var iconSrc = sanitizeSafeHref(d.iconUrl || d.icon_url || '');
     var sponsorText = escapeAttr(d.sponsor || d.brandName || '');
-    var ctaText = escapeAttr(d.cta || 'Learn more');
+    var ctaText = escapeAttr(d.cta || tokens.cta_label || 'Learn more');
     var promoHtml = buildPromoBadgeHtml(d.promoCode || d.promo_code, to);
     var iconHtml = iconSrc
       ? '<img data-adsos-native-icon="1" src="' + escapeAttr(iconSrc) + '" alt="" width="20" height="20" style="width:20px;height:20px;border-radius:999px;object-fit:cover;display:block;flex:0 0 20px"/>'
@@ -6085,7 +6105,7 @@
         if (videoSrc) {
           // EXT-P1-16: keep <video> strictly outside <a href=clickURL> so playback controls never trigger CPC clicks.
           var vTag = '<video muted playsinline autoplay preload="auto" width="' + width + '" height="' + height + '"' + (posterSrc ? ' poster="' + escapeAttr(posterSrc) + '"' : '') + ' src="' + escapeAttr(videoSrc) + '" style="flex:1 1 auto;min-height:0;width:100%;height:100%;object-fit:cover;background:#0f172a;display:block"></video>';
-          var ctaLabel = escapeAttr(d.cta || 'Learn more');
+          var ctaLabel = escapeAttr(d.cta || (themeOpts && themeOpts.tokens && themeOpts.tokens.cta_label) || 'Learn more');
           var vidTitle = d.title ? '<span class="adsos-video-title" style="flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:#f8fafc">' + escapeAttr(d.title) + '</span>' : '';
           var ctaLink = safeClickHref
             ? '<a data-adsos-video-cta="1" href="' + escapeAttr(safeClickHref) + '" target="_blank" rel="noopener noreferrer" style="flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;background:#0f172a;color:#fff;text-decoration:none;font:600 12px/1.3 system-ui,-apple-system,sans-serif">' + vidTitle + '<span style="flex:0 0 auto;max-width:42%;overflow:hidden;text-overflow:ellipsis;padding:5px 12px;border-radius:999px;background:#2563eb;color:#fff;font-size:11px;font-weight:700;white-space:nowrap;box-sizing:border-box">' + ctaLabel + '</span></a>'

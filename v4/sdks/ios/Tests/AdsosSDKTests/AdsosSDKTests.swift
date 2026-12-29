@@ -959,6 +959,7 @@ final class AdsosSDKTests: XCTestCase {
                 body: "Simulated on iOS Simulator",
                 cta: "Open",
                 sponsor: "AdsOS iOS",
+                style: AdsosClient.StyleDescriptor(tokens: ["countdown_seconds": "1"]),
                 width: w,
                 height: h
             )
@@ -979,7 +980,7 @@ final class AdsosSDKTests: XCTestCase {
 
         // 1. app_open
         let appOpen = AdsosInterstitialAd(client: client)
-        appOpen.loadDecision(makeDec("app_open", w: 390, h: 844), countdownSeconds: 1)
+        appOpen.loadDecision(makeDec("app_open", w: 390, h: 844))
         appOpen.show(in: window)
         appOpen.tickCountdown()
         appOpen.dismiss()
@@ -987,7 +988,7 @@ final class AdsosSDKTests: XCTestCase {
 
         // 2. interstitial
         let inter = AdsosInterstitialAd(client: client)
-        inter.loadDecision(makeDec("interstitial", w: 320, h: 480), countdownSeconds: 1)
+        inter.loadDecision(makeDec("interstitial", w: 320, h: 480))
         inter.show(in: window)
         inter.tickCountdown()
         inter.dismiss()
@@ -1036,9 +1037,9 @@ final class AdsosSDKTests: XCTestCase {
         verified.insert("vmap")
 
         // 8. Offline error handling (no crash, zero billing)
-        MockURLProtocol.configure { _, _ in throw URLError(.notConnectedToInternet) }
+        let offlineClient = try AdsosClient(endpoint: URL(string: "http://127.0.0.1:1")!)
         do {
-            _ = try await client.requestAd(AdsosClient.AdInput(siteId: "site_ios", zoneId: "zone_ios_offline"))
+            _ = try await offlineClient.requestAd(AdsosClient.AdInput(siteId: "site_ios", zoneId: "zone_ios_offline"))
             XCTFail("Expected offline request to throw URLError")
         } catch {
             // Expected recoverable network error
