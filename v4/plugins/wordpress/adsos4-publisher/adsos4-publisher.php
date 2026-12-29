@@ -41,6 +41,8 @@ function adsos4_hydrate_from_bundled_config( array $merged ): array {
 		'universal_sdk_url'       => array( 'universal_sdk_url' ),
 		'sri_sha384'              => array( 'sri_sha384', 'sdk_sri' ),
 		'universal_sri_sha384'    => array( 'universal_sri_sha384' ),
+		'probe_script_url'        => array( 'probe_script_url', 'probeScriptUrl', 'probe_url' ),
+		'events_origin'           => array( 'events_origin', 'eventsOrigin' ),
 		'publisher_api_origin'    => array( 'publisher_api_origin' ),
 		'site_id'                 => array( 'site_id' ),
 		'default_zone_id'         => array( 'default_zone_id', 'zone_id' ),
@@ -84,6 +86,8 @@ function adsos4_get_settings(): array {
 		'universal_sdk_url'       => '',
 		'sri_sha384'              => '',
 		'universal_sri_sha384'    => '',
+		'probe_script_url'        => '',
+		'events_origin'           => '',
 		'publisher_api_origin'    => '',
 		'site_id'                 => '',
 		'default_zone_id'         => '',
@@ -216,6 +220,12 @@ function adsos4_render_zone_block( array $attributes = array(), string $content 
 	wp_enqueue_script( 'adsos4-websdk' );
 
 	$slot_id   = wp_unique_id( 'adsos-slot-' );
+	$probe_url = ! empty( $attributes['probeUrl'] )
+		? esc_url_raw( (string) $attributes['probeUrl'] )
+		: esc_url_raw( trim( (string) ( $settings['probe_script_url'] ?? '' ) ) );
+	$events_origin = ! empty( $attributes['eventsOrigin'] )
+		? esc_url_raw( (string) $attributes['eventsOrigin'] )
+		: esc_url_raw( trim( (string) ( $settings['events_origin'] ?? '' ) ) );
 	$init_args = array(
 		'endpoint'           => $endpoint,
 		'zoneId'             => $zone_id,
@@ -231,6 +241,12 @@ function adsos4_render_zone_block( array $attributes = array(), string $content 
 	);
 	if ( '' !== $brand_id ) {
 		$init_args['brandId'] = $brand_id;
+	}
+	if ( '' !== $probe_url ) {
+		$init_args['probeScriptUrl'] = $probe_url;
+	}
+	if ( '' !== $events_origin ) {
+		$init_args['eventsOrigin'] = $events_origin;
 	}
 	$init_js = sprintf(
 		'window.addEventListener("DOMContentLoaded",function(){' .
@@ -259,11 +275,11 @@ function adsos4_render_zone_block( array $attributes = array(), string $content 
 	if ( isset( $attributes['lazyMargin'] ) && '' !== (string) $attributes['lazyMargin'] ) {
 		$extra_attrs .= sprintf( ' data-adsos-lazy-margin="%s"', esc_attr( (string) absint( $attributes['lazyMargin'] ) ) );
 	}
-	if ( ! empty( $attributes['eventsOrigin'] ) ) {
-		$extra_attrs .= sprintf( ' data-adsos-events-origin="%s"', esc_attr( esc_url_raw( (string) $attributes['eventsOrigin'] ) ) );
+	if ( '' !== $events_origin ) {
+		$extra_attrs .= sprintf( ' data-adsos-events-origin="%s"', esc_attr( $events_origin ) );
 	}
-	if ( ! empty( $attributes['probeUrl'] ) ) {
-		$extra_attrs .= sprintf( ' data-adsos-probe="%s"', esc_attr( esc_url_raw( (string) $attributes['probeUrl'] ) ) );
+	if ( '' !== $probe_url ) {
+		$extra_attrs .= sprintf( ' data-adsos-probe="%s"', esc_attr( $probe_url ) );
 	}
 	if ( ! empty( $attributes['sdkUrl'] ) ) {
 		$extra_attrs .= sprintf( ' data-adsos-sdk-url="%s"', esc_attr( esc_url_raw( (string) $attributes['sdkUrl'] ) ) );
