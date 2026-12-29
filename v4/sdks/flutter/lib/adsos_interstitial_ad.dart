@@ -83,12 +83,16 @@ class _AdsosInterstitialAdState extends State<AdsosInterstitialAd> {
   Timer? _timer;
   DateTime? _shownAt;
   bool _dismissed = false;
+  bool _feedbackOpen = false;
+  bool _feedbackSubmitted = false;
 
   @override
   void initState() {
     super.initState();
+    final comp = widget.decision['compliance'] as Map<String, dynamic>?;
+    final oneClickClose = comp != null && comp['one_click_close_required'] == true;
     final tokens = AdsosStyleTokens.resolveForDecision(widget.decision, systemDark: widget.darkMode);
-    _totalCountdown = math.max(0, widget.countdownSeconds ?? tokens.countdownSeconds);
+    _totalCountdown = oneClickClose ? 0 : math.max(0, widget.countdownSeconds ?? tokens.countdownSeconds);
     _remainingCountdown = _totalCountdown;
     _shownAt = DateTime.now();
 
@@ -154,7 +158,9 @@ class _AdsosInterstitialAdState extends State<AdsosInterstitialAd> {
   @override
   Widget build(BuildContext context) {
     if (_dismissed) return const SizedBox.shrink();
-    final tokens = AdsosStyleTokens.resolveForDecision(widget.decision, systemDark: widget.darkMode);
+    final platformDark = widget.darkMode || MediaQuery.maybePlatformBrightnessOf(context) == Brightness.dark;
+    final tokens = AdsosStyleTokens.resolveForDecision(widget.decision, systemDark: platformDark);
+    final ff = tokens.fontFamily.isNotEmpty ? tokens.fontFamily : null;
     final promoCode = AdsosStyleTokens.extractPromoCode(widget.decision);
     final comp = widget.decision['compliance'] as Map<String, dynamic>?;
     final i18n = AdsosClient.complianceI18nLabels[widget.locale] ?? AdsosClient.complianceI18nLabels['en']!;
@@ -183,51 +189,72 @@ class _AdsosInterstitialAdState extends State<AdsosInterstitialAd> {
     return SizedBox.expand(
       child: Container(
         color: const Color(0xD9020617),
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 28),
-        alignment: Alignment.center,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(16),
-            child: Container(
-              decoration: BoxDecoration(
-                color: Color(tokens.bgColorArgb),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Color(tokens.borderColorArgb), width: 1),
-                boxShadow: const <BoxShadow>[
-                  BoxShadow(
-                    color: Color(0x66000000),
-                    blurRadius: 32,
-                    offset: Offset(0, 14),
-                  ),
-                ],
-              ),
-              child: Stack(
-                children: [
-                  SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Container(
-                          height: 196,
-                          color: const Color(0xFF1E293B),
-                          alignment: Alignment.center,
-                          child: imageUrl.isNotEmpty
-                              ? Image.network(imageUrl, fit: BoxFit.cover, width: double.infinity, height: 196)
-                              : Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                                  child: Text(
-                                    sponsor,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Color(0xFFE2E8F0),
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 380),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: Color(tokens.bgColorArgb),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: Color(tokens.borderColorArgb), width: 1),
+                      boxShadow: const <BoxShadow>[
+                        BoxShadow(
+                          color: Color(0x66000000),
+                          blurRadius: 32,
+                          offset: Offset(0, 14),
                         ),
+                      ],
+                    ),
+                    child: Stack(
+                      children: [
+                        SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Container(
+                                height: 196,
+                                color: const Color(0xFF1E293B),
+                                alignment: Alignment.center,
+                                child: imageUrl.isNotEmpty
+                                    ? Image.network(
+                                        imageUrl,
+                                        fit: BoxFit.contain,
+                                        width: double.infinity,
+                                        height: 196,
+                                        errorBuilder: (_, __, ___) => Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                                          child: Text(
+                                            sponsor,
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: const Color(0xFFE2E8F0),
+                                              fontSize: 18,
+                                              fontWeight: FontWeight.w700,
+                                              fontFamily: ff,
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                                        child: Text(
+                                          sponsor,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            color: const Color(0xFFE2E8F0),
+                                            fontSize: 18,
+                                            fontWeight: FontWeight.w700,
+                                            fontFamily: ff,
+                                          ),
+                                        ),
+                                      ),
+                              ),
                         Padding(
                           key: unlocked ? const Key('adsos_interstitial_endcard') : const Key('adsos_interstitial_stage'),
                           padding: const EdgeInsets.all(18),
@@ -277,14 +304,14 @@ class _AdsosInterstitialAdState extends State<AdsosInterstitialAd> {
                                     key: const Key('adsos_interstitial_promo'),
                                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                     decoration: BoxDecoration(
-                                      color: Color((tokens.accentColorArgb & 0x00FFFFFF) | 0x1E000000),
+                                      color: const Color(0xFFFEF3C7),
                                       borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(color: Color(tokens.accentColorArgb), width: 1),
+                                      border: Border.all(color: const Color(0xFFD97706), width: 1),
                                     ),
                                     child: Text(
                                       'Code: $promoCode',
-                                      style: TextStyle(
-                                        color: Color(tokens.accentColorArgb),
+                                      style: const TextStyle(
+                                        color: Color(0xFF0F172A),
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w700,
                                       ),
@@ -322,23 +349,145 @@ class _AdsosInterstitialAdState extends State<AdsosInterstitialAd> {
                   Positioned(
                     top: 12,
                     left: 12,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Color(tokens.badgeBgColorArgb),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: const Color(0x2EFFFFFF), width: 0.75),
-                      ),
-                      child: Text(
-                        '$badgeLabel · ⓘ',
-                        style: TextStyle(
-                          color: Color(tokens.badgeTextColorArgb),
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
+                    child: GestureDetector(
+                      key: const Key('adsos_interstitial_adchoices'),
+                      onTap: () => setState(() => _feedbackOpen = !_feedbackOpen),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Color(tokens.badgeBgColorArgb),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: const Color(0x2EFFFFFF), width: 0.75),
+                        ),
+                        child: Text(
+                          '$badgeLabel · ⓘ',
+                          style: TextStyle(
+                            color: Color(tokens.badgeTextColorArgb),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            fontFamily: ff,
+                          ),
                         ),
                       ),
                     ),
                   ),
+                  if (_feedbackOpen || _feedbackSubmitted)
+                    Positioned.fill(
+                      child: Container(
+                        key: const Key('adsos_interstitial_feedback_overlay'),
+                        color: const Color(0xF00F172A),
+                        padding: const EdgeInsets.all(18),
+                        alignment: Alignment.center,
+                        child: _feedbackSubmitted
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Text(
+                                    'Ad closed · Feedback received ✓',
+                                    style: TextStyle(color: Color(0xFFF8FAFC), fontSize: 13, fontWeight: FontWeight.w600),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  GestureDetector(
+                                    key: const Key('adsos_interstitial_feedback_done_close'),
+                                    onTap: () {
+                                      _timer?.cancel();
+                                      _timer = null;
+                                      setState(() => _dismissed = true);
+                                      widget.onDismissed?.call();
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                                      decoration: BoxDecoration(
+                                        color: Color(tokens.ctaBgColorArgb),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        i18n['closeAd'] ?? 'Close',
+                                        style: TextStyle(color: Color(tokens.ctaTextColorArgb), fontSize: 13, fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  GestureDetector(
+                                    onTap: () {
+                                      _timer?.cancel();
+                                      _timer = null;
+                                      setState(() {
+                                        _feedbackOpen = false;
+                                        _feedbackSubmitted = true;
+                                        _dismissed = true;
+                                      });
+                                      unawaited(widget.client.reportAdFeedback(
+                                        decision: widget.decision,
+                                        reasonCode: 'repetitive',
+                                        action: 'mute',
+                                      ).catchError((Object _) => 0));
+                                      widget.onDismissed?.call();
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x22FFFFFF),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        i18n['muteAd'] ?? 'Mute ad',
+                                        style: const TextStyle(color: Color(0xFFF8FAFC), fontSize: 12, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                  ),
+                                  GestureDetector(
+                                    onTap: () {
+                                      _timer?.cancel();
+                                      _timer = null;
+                                      setState(() {
+                                        _feedbackOpen = false;
+                                        _feedbackSubmitted = true;
+                                        _dismissed = true;
+                                      });
+                                      unawaited(widget.client.reportAdFeedback(
+                                        decision: widget.decision,
+                                        reasonCode: 'misleading',
+                                        action: 'report',
+                                      ).catchError((Object _) => 0));
+                                      widget.onDismissed?.call();
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0x22FFFFFF),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        i18n['reportOrMute'] ?? 'Report ad',
+                                        style: const TextStyle(color: Color(0xFFF8FAFC), fontSize: 12, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                  ),
+                                  GestureDetector(
+                                    onTap: () => setState(() => _feedbackOpen = false),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                                      decoration: BoxDecoration(
+                                        color: Color(tokens.ctaBgColorArgb),
+                                        borderRadius: BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        i18n['closeAd'] ?? 'Cancel',
+                                        style: TextStyle(color: Color(tokens.ctaTextColorArgb), fontSize: 12, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ),
                   Positioned(
                     top: 8,
                     right: 8,
@@ -380,6 +529,9 @@ class _AdsosInterstitialAdState extends State<AdsosInterstitialAd> {
                   ),
                 ],
               ),
+            ),
+          ),
+        ),
             ),
           ),
         ),

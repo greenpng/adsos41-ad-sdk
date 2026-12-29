@@ -84,8 +84,33 @@ public class Adsos4TemplateHeadProcessor implements TemplateHeadProcessor {
     sb.append(" data-zone=\"").append(escapeAttr(zoneId)).append("\"");
     sb.append(" data-cmp=\"").append(escapeAttr(cmpMode == null || cmpMode.isEmpty() ? "auto" : cmpMode)).append("\"");
     sb.append(" data-locale=\"").append(escapeAttr(locale == null || locale.isEmpty() ? "auto" : locale)).append("\"");
-    sb.append(" data-format=\"").append(escapeAttr(format == null || format.isEmpty() ? "banner" : format)).append("\"");
+    String cleanFmt = format == null || format.isEmpty() ? "banner" : format;
+    sb.append(" data-format=\"").append(escapeAttr(cleanFmt)).append("\"");
+    sb.append(" data-adsos-presentation=\"").append(escapeAttr(cleanFmt)).append("\"");
     sb.append("></script>");
+    return sb.toString();
+  }
+
+  public static String buildSlotHtml(String brandId, String siteId, String zoneId, String format) {
+    if (zoneId == null || zoneId.trim().isEmpty()) {
+      return "";
+    }
+    String cleanFmt = format == null || format.trim().isEmpty() ? "banner" : format.trim();
+    String fmtLow = cleanFmt.toLowerCase(java.util.Locale.ROOT);
+    int minH = ("native".equals(fmtLow) || "native_widget".equals(fmtLow) || "native_feed".equals(fmtLow) || "dpa".equals(fmtLow) || "out_stream".equals(fmtLow))
+        ? 250
+        : ("sticky_bar".equals(fmtLow) ? 0 : 90);
+    StringBuilder sb = new StringBuilder();
+    sb.append("<div class=\"adsos4-zone\" data-adsos-zone=\"").append(escapeAttr(zoneId.trim())).append("\"");
+    if (siteId != null && !siteId.trim().isEmpty()) {
+      sb.append(" data-adsos-site=\"").append(escapeAttr(siteId.trim())).append("\"");
+    }
+    if (brandId != null && !brandId.trim().isEmpty()) {
+      sb.append(" data-adsos-brand=\"").append(escapeAttr(brandId.trim())).append("\"");
+    }
+    sb.append(" data-adsos-format=\"").append(escapeAttr(cleanFmt)).append("\"");
+    sb.append(" data-adsos-presentation=\"").append(escapeAttr(cleanFmt)).append("\"");
+    sb.append(" style=\"position:relative;width:100%;max-width:100%;min-height:").append(minH).append("px;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;\"></div>");
     return sb.toString();
   }
 

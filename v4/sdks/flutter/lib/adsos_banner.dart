@@ -489,7 +489,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (_closed) {
-      return SizedBox(width: widget.width, height: widget.height);
+      return const SizedBox.shrink();
     }
     if (_passbackHtml != null) {
       return SizedBox(
@@ -502,7 +502,9 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
     if (decision == null) {
       return SizedBox(width: widget.width, height: widget.height);
     }
-    final tokens = AdsosStyleTokens.resolveForDecision(decision);
+    final platformDark = MediaQuery.maybePlatformBrightnessOf(context) == Brightness.dark;
+    final tokens = AdsosStyleTokens.resolveForDecision(decision, systemDark: platformDark);
+    final ff = tokens.fontFamily.isNotEmpty ? tokens.fontFamily : null;
     final zc = AdsosZoneControls.parse(decision['zoneControls'] ?? decision['zone_controls']);
     final imageUrl = (decision['imageUrl'] as String? ?? '').trim();
     final title = (decision['title'] as String? ?? '').trim();
@@ -536,7 +538,23 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
                     borderRadius: BorderRadius.circular(math.min(tokens.cornerRadius, widget.height / 4)),
                   ),
                   child: imageUrl.isNotEmpty
-                      ? Image.network(imageUrl, fit: BoxFit.cover)
+                      ? Image.network(
+                          imageUrl,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) => Center(
+                            child: Text(
+                              title.isNotEmpty ? title : badgeLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Color(tokens.textColorArgb),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                fontFamily: ff,
+                              ),
+                            ),
+                          ),
+                        )
                       : Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                           child: Row(
@@ -572,7 +590,7 @@ class _AdsosBannerState extends State<AdsosBanner> with WidgetsBindingObserver {
                                   ),
                                 ),
                               ],
-                              if (comp != null) SizedBox(width: showClose ? 96 : 56),
+                              SizedBox(width: showClose ? 96 : 56),
                             ],
                           ),
                         ),

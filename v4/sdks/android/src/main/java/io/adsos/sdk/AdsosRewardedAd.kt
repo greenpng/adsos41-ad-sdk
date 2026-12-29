@@ -50,7 +50,11 @@ class AdsosRewardedAd(
     private var muteButtonView: TextView? = null
     private var closeContainer: FrameLayout? = null
     private var creativeContainer: FrameLayout? = null
+    private var creativeWebView: WebView? = null
     private var endCardView: View? = null
+    private var feedbackOverlayView: View? = null
+    private var progressFillView: View? = null
+    private var totalSeconds: Int = 5
     private var remainingSeconds: Int = 5
     private var rewardPhase: RewardPhase = RewardPhase.WATCHING
     private var rewardUnlocked: Boolean = false
@@ -77,6 +81,8 @@ class AdsosRewardedAd(
     var onAdClicked: ((String) -> Unit)? = null
     var onUserEarnedReward: ((RewardItem) -> Unit)? = null
     var onRewardRejected: ((String) -> Unit)? = null
+    var onWhyThisAd: ((String) -> Unit)? = null
+    var onReportFeedback: ((AdsosClient.Decision, String, String) -> Unit)? = null
     var onAdDismissed: (() -> Unit)? = null
 
     private val countdownRunnable = object : Runnable {
@@ -149,8 +155,9 @@ class AdsosRewardedAd(
         } else {
             hasDecisionRewardPolicy = false
         }
-        val zoneDelay = decision.zoneControls?.closeDelaySec?.coerceIn(0, 5)
+        val zoneDelay = decision.zoneControls?.closeDelaySec?.coerceIn(0, 60)
         remainingSeconds = max(1, countdownSecondsOverride ?: zoneDelay ?: activeStyle.countdownSeconds)
+        totalSeconds = remainingSeconds
     }
 
     private fun rewardTargetLabel(): String =
@@ -180,27 +187,70 @@ class AdsosRewardedAd(
 
         val creativeBox = FrameLayout(context).apply { tag = "adsos-rewarded-creative" }
         val doc = AdsosMraidBridge.buildCreativeDocument(decision, allowRichMediaMraid)
+        val hasVideo = !decision.videoUrl.isNullOrBlank() && AdsosMraidBridge.isValidHttpsUrl(decision.videoUrl)
         val wv = WebView(context).apply {
-            settings.javaScriptEnabled = doc.mraidEnabled
+            settings.javaScriptEnabled = doc.mraidEnabled || hasVideo
+            settings.mediaPlaybackRequiresUserGesture = false
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             setBackgroundColor(Color.TRANSPARENT)
+            webViewClient = object : android.webkit.WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    markImpressionTracked(decision)
+                    syncWebViewMute()
+                }
+                override fun onReceivedError(view: WebView?, request: android.webkit.WebResourceRequest?, error: android.webkit.WebResourceError?) {
+                    if (request == null || request.isForMainFrame) {
+                        onMediaError(posterOnly = false)
+                    }
+                }
+            }
             loadDataWithBaseURL(null, doc.html, "text/html", "utf-8", null)
-            setOnClickListener { handleAdClick() }
+            var downX = 0f
+            var downY = 0f
+            setOnTouchListener { _, ev ->
+                when (ev.action) {
+                    android.view.MotionEvent.ACTION_DOWN -> { downX = ev.x; downY = ev.y }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (kotlin.math.abs(ev.x - downX) < dp(12f) && kotlin.math.abs(ev.y - downY) < dp(12f)) {
+                            handleAdClick()
+                        }
+                    }
+                }
+                false
+            }
         }
+        creativeWebView = wv
         creativeBox.addView(wv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        // Bottom 4dp linear reward watch progress bar.
+        val track = FrameLayout(context).apply { setBackgroundColor(0x33FFFFFF) }
+        val fill = View(context).apply { setBackgroundColor(0xFF10B981.toInt()) }
+        progressFillView = fill
+        track.addView(fill, FrameLayout.LayoutParams(0, FrameLayout.LayoutParams.MATCH_PARENT))
+        creativeBox.addView(track, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(4f), Gravity.BOTTOM))
+
         creativeContainer = creativeBox
         card.addView(creativeBox, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        val endCard = buildEndCardView(decision, style).apply { visibility = View.GONE }
-        endCardView = endCard
-        card.addView(endCard, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val endCardScroll = android.widget.ScrollView(context).apply {
+            tag = "adsos-rewarded-endcard"
+            isFillViewport = true
+            setBackgroundColor(style.bgColorInt())
+            visibility = View.GONE
+            addView(buildEndCardView(decision, style), FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
+        endCardView = endCardScroll
+        card.addView(endCardScroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        // Top-left reward status capsule.
+        // Top-left reward status capsule (maxWidth constrained so it never overlaps mute/close).
         val pill = TextView(context).apply {
             tag = "adsos-rewarded-pill"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = dp(196f)
             setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
         }
         rewardPillView = pill
@@ -212,7 +262,31 @@ class AdsosRewardedAd(
             },
         )
 
-        // Top-right mute toggle + 44dp x 44dp close button.
+        // Bottom-left interactive AdChoices badge.
+        val strings = client.resolveComplianceUiStrings(decision, locale)
+        val adText = decision.compliance?.adLabelText?.takeIf { it.isNotBlank() } ?: (strings["adLabel"] ?: "Ad")
+        card.addView(
+            TextView(context).apply {
+                tag = "adsos-rewarded-badge"
+                text = "$adText · ⓘ"
+                textSize = 10.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(style.badgeTextColorInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dpFloat(999f)
+                    setColor(style.badgeBgColorInt())
+                }
+                setPadding(dp(9f), dp(3f), dp(9f), dp(3f))
+                setOnClickListener { openFeedbackOverlay(card, decision) }
+            },
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
+                bottomMargin = dp(12f)
+                marginStart = dp(12f)
+            },
+        )
+
+        // Top-right 44dp mute toggle + 48dp close button.
         val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -232,15 +306,15 @@ class AdsosRewardedAd(
         muteButtonView = muteBtn
         controls.addView(
             muteBtn,
-            LinearLayout.LayoutParams(dp(36f), dp(36f)).apply { marginEnd = dp(4f) },
+            LinearLayout.LayoutParams(dp(44f), dp(44f)).apply { marginEnd = dp(4f) },
         )
 
-        val closeSize = dp(44f)
+        val closeSize = dp(48f)
         val closeBox = FrameLayout(context).apply {
             tag = "adsos-rewarded-close"
             minimumWidth = closeSize
             minimumHeight = closeSize
-            contentDescription = "Close rewarded ad"
+            contentDescription = strings["closeAd"] ?: "Close rewarded ad"
             setOnClickListener { dismiss() }
         }
         closeBox.addView(
@@ -264,21 +338,103 @@ class AdsosRewardedAd(
         card.addView(
             controls,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(8f)
-                marginEnd = dp(8f)
+                topMargin = dp(6f)
+                marginEnd = dp(6f)
             },
         )
 
         updateRewardPillVisual()
         updateMuteVisual()
 
-        val cardLp = FrameLayout.LayoutParams(dp(340f), dp(540f), Gravity.CENTER).apply {
+        val dm = context.resources.displayMetrics
+        val cardW = kotlin.math.min(max(dp(280f), dm.widthPixels - dp(32f)), dp(360f))
+        val cardH = kotlin.math.min(max(dp(260f), dm.heightPixels - dp(64f)), dp(540f))
+        val cardLp = FrameLayout.LayoutParams(cardW, cardH, Gravity.CENTER).apply {
             val m = dp(16f)
             setMargins(m, m, m, m)
         }
+        root.fitsSystemWindows = true
         root.addView(card, cardLp)
         rootOverlay = root
         return root
+    }
+
+    private fun openFeedbackOverlay(card: FrameLayout, decision: AdsosClient.Decision) {
+        feedbackOverlayView?.let { card.removeView(it) }
+        val strings = client.resolveComplianceUiStrings(decision, locale)
+        val panel = LinearLayout(context).apply {
+            tag = "adsos-rewarded-feedback"
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(0xEE0F172A.toInt())
+            setPadding(dp(20f), dp(20f), dp(20f), dp(20f))
+            isClickable = true
+        }
+        for ((label, reason, action) in listOf(
+            Triple(strings["reportOrMute"] ?: "Mute this ad", "repetitive", "mute"),
+            Triple("Report misleading ad", "misleading", "report"),
+        )) {
+            panel.addView(
+                TextView(context).apply {
+                    text = label
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(0xFFF8FAFC.toInt())
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dpFloat(999f)
+                        setColor(0xFF1E293B.toInt())
+                        setStroke(dp(1f), 0xFF475569.toInt())
+                    }
+                    setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
+                    setOnClickListener {
+                        ioExecutor.execute { runCatching { client.reportAdFeedback(decision = decision, reasonCode = reason, action = action) } }
+                        onReportFeedback?.invoke(decision, reason, action)
+                        dismiss()
+                    }
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8f) },
+            )
+        }
+        val whyUrl = decision.compliance?.whyThisAdUrl.orEmpty()
+        if (decision.compliance?.whyThisAdRequired == true && (whyUrl.startsWith("https://") || whyUrl.startsWith("http://"))) {
+            panel.addView(
+                TextView(context).apply {
+                    text = strings["whyThisAd"] ?: "Why this ad"
+                    textSize = 13f
+                    setTextColor(0xFF38BDF8.toInt())
+                    setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+                    setOnClickListener {
+                        card.removeView(panel)
+                        feedbackOverlayView = null
+                        onWhyThisAd?.invoke(whyUrl)
+                    }
+                },
+            )
+        }
+        panel.addView(
+            TextView(context).apply {
+                text = "Cancel"
+                textSize = 13f
+                setTextColor(0xFFCBD5E1.toInt())
+                setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+                setOnClickListener {
+                    card.removeView(panel)
+                    feedbackOverlayView = null
+                }
+            },
+        )
+        feedbackOverlayView = panel
+        card.addView(panel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun syncWebViewMute() {
+        val m = if (muted) "true" else "false"
+        creativeWebView?.evaluateJavascript(
+            "(function(){document.querySelectorAll('video,audio').forEach(function(el){el.muted=$m;});})();",
+            null,
+        )
     }
 
     private fun buildEndCardView(decision: AdsosClient.Decision, style: AdsosStyleTokens): LinearLayout =
@@ -292,11 +448,11 @@ class AdsosRewardedAd(
                 text = "${rewardTargetLabel()} Unlocked ✓"
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(0xFF0F172A.toInt())
+                setTextColor(Color.WHITE)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dpFloat(999f)
-                    setColor(0xFFFACC15.toInt())
+                    setColor(0xFF047857.toInt())
                 }
                 setPadding(dp(12f), dp(4f), dp(12f), dp(4f))
             })
@@ -372,7 +528,7 @@ class AdsosRewardedAd(
         val overlay = buildOverlayView(decision)
         isShowing = true
         shownAtMs = System.currentTimeMillis()
-        markImpressionTracked(decision)
+        // Impression is strictly render-gated on WebView onPageFinished so failed renders release instead of billing.
         runCatching {
             val d = Dialog(context)
             d.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -394,6 +550,7 @@ class AdsosRewardedAd(
     fun toggleMute(): Boolean {
         muted = !muted
         updateMuteVisual()
+        syncWebViewMute()
         return muted
     }
 
@@ -528,11 +685,11 @@ class AdsosRewardedAd(
             }
         } else if (rewardUnlocked) {
             pill.text = "$label Unlocked ✓"
-            pill.setTextColor(0xFF0F172A.toInt())
+            pill.setTextColor(Color.WHITE)
             pill.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dpFloat(999f)
-                setColor(0xFFFACC15.toInt())
+                setColor(0xFF047857.toInt())
             }
         } else {
             pill.text = "Watch ${remainingSeconds}s for $label"
@@ -542,6 +699,15 @@ class AdsosRewardedAd(
                 cornerRadius = dpFloat(999f)
                 setColor(activeStyle.badgeBgColorInt())
             }
+        }
+        val fill = progressFillView
+        val parentW = (fill?.parent as? View)?.width ?: 0
+        if (fill != null && parentW > 0) {
+            val denom = max(1, totalSeconds)
+            val frac = ((denom - max(0, remainingSeconds)).toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+            val lp = fill.layoutParams
+            lp.width = (parentW * frac).roundToInt()
+            fill.layoutParams = lp
         }
     }
 
@@ -568,22 +734,35 @@ class AdsosRewardedAd(
             val promoHtml = decision.promoCode?.takeIf { it.isNotBlank() }?.let {
                 "<div class=\"promo\" data-adsos-promo=\"1\">Code: ${AdsosStyleTokens.escapeHtml(it)}</div>"
             } ?: ""
-            val pillBg = if (rewardUnlocked) "#FACC15" else AdsosStyleTokens.toCssColor(style.badgeBgColor, AdsosStyleTokens.DEFAULT_BADGE_BG)
-            val pillFg = if (rewardUnlocked) "#0F172A" else AdsosStyleTokens.toCssColor(style.badgeTextColor, AdsosStyleTokens.DEFAULT_BADGE_TEXT)
+            val pillBg = if (rewardUnlocked) "#047857" else AdsosStyleTokens.toCssColor(style.badgeBgColor, AdsosStyleTokens.DEFAULT_BADGE_BG)
+            val pillFg = if (rewardUnlocked) "#FFFFFF" else AdsosStyleTokens.toCssColor(style.badgeTextColor, AdsosStyleTokens.DEFAULT_BADGE_TEXT)
+            val safeImg = decision.imageUrl?.takeIf { AdsosMraidBridge.isValidHttpsUrl(it) }
+            val heroBlock = if (safeImg != null) {
+                "<img class=\"hero\" src=\"${AdsosStyleTokens.escapeHtml(safeImg)}\" alt=\"${AdsosStyleTokens.escapeHtml(title)}\"/>"
+            } else {
+                ""
+            }
+            val adLabel = decision.compliance?.adLabelText?.takeIf { it.isNotBlank() } ?: "Ad"
             return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
                 "<meta http-equiv=\"Content-Security-Policy\" content=\"${AdsosMraidBridge.STATIC_CSP}\">" +
                 "<style>:root{${style.toCssVariables()}}" +
-                "*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;height:100%;background:rgba(11,17,32,.9);display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif}" +
-                ".card{position:relative;width:340px;max-width:92vw;border-radius:16px;background:var(--adsos-bg);color:var(--adsos-text);padding:64px 20px 24px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.5)}" +
-                ".pill{position:absolute;top:12px;left:12px;padding:4px 12px;border-radius:999px;background:$pillBg;color:$pillFg;font:700 11px/1.3 system-ui,sans-serif}" +
-                ".close{position:absolute;top:8px;right:8px;width:44px;height:44px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.78);color:#fff;font:700 14px/1 system-ui,sans-serif}" +
+                "*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;height:100%;background:rgba(11,17,32,.9);display:flex;align-items:center;justify-content:center;font-family:var(--adsos-font,system-ui,-apple-system,sans-serif)}" +
+                ".card{position:relative;width:340px;max-width:92vw;max-height:92vh;overflow-y:auto;border-radius:16px;background:var(--adsos-bg);color:var(--adsos-text);padding:64px 20px 24px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.5)}" +
+                ".pill{position:absolute;top:12px;left:12px;max-width:196px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 12px;border-radius:999px;background:$pillBg;color:$pillFg;font:700 11px/1.3 var(--adsos-font,system-ui,sans-serif)}" +
+                ".controls{position:absolute;top:8px;right:8px;display:flex;gap:4px;align-items:center}" +
+                ".mute,.close{width:44px;height:44px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.78);color:#fff;font:700 14px/1 system-ui,sans-serif}" +
+                ".badge{display:inline-block;margin-bottom:8px;padding:2px 8px;border-radius:999px;background:var(--adsos-badge-bg);color:var(--adsos-badge-text);font:600 10px/1.3 system-ui,sans-serif}" +
+                ".hero{width:100%;max-height:190px;object-fit:contain;border-radius:10px;background:#0F172A;margin-bottom:12px;display:block}" +
                 ".title{margin:8px 0;font-size:20px;font-weight:700;color:var(--adsos-text)}" +
                 ".desc{margin:0 0 18px;font-size:14px;color:var(--adsos-muted)}" +
-                ".cta{display:inline-flex;align-items:center;justify-content:center;padding:10px 24px;min-height:44px;border-radius:999px;background:var(--adsos-cta-bg);color:var(--adsos-cta-text);font:700 14px/1 system-ui,sans-serif}" +
+                ".promo{display:inline-flex;margin:0 auto 12px;padding:3px 10px;border-radius:999px;background:#FEF3C7;border:1px solid #D97706;color:#0F172A;font:700 11px/1.3 var(--adsos-font,system-ui,sans-serif)}" +
+                ".cta{display:inline-flex;align-items:center;justify-content:center;padding:10px 24px;min-height:44px;border-radius:999px;background:var(--adsos-cta-bg);color:var(--adsos-cta-text);font:700 14px/1 var(--adsos-font,system-ui,sans-serif)}" +
                 "</style></head><body><section class=\"card\" data-adsos-rewarded=\"1\">" +
                 "<div class=\"pill\" data-adsos-reward-pill=\"1\">${AdsosStyleTokens.escapeHtml(pillText)}</div>" +
-                "<div class=\"close\" data-adsos-close=\"1\">✕</div>" +
+                "<div class=\"controls\"><div class=\"mute\" data-adsos-mute=\"1\">🔇</div><div class=\"close\" data-adsos-close=\"1\">✕</div></div>" +
+                "<div class=\"badge\" data-adsos-compliance=\"1\">${AdsosStyleTokens.escapeHtml(adLabel)} · ⓘ</div>" +
+                heroBlock +
                 "<h2 class=\"title\">${AdsosStyleTokens.escapeHtml(title)}</h2>" +
                 "<p class=\"desc\">${AdsosStyleTokens.escapeHtml(body)}</p>" +
                 promoHtml +

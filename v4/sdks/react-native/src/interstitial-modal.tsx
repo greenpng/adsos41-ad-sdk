@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
-import { Image, Linking, Modal, Pressable, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Image, Linking, Modal, Pressable, SafeAreaView, ScrollView, Text, View, useColorScheme } from 'react-native';
 import {
   AdsosRnConfig,
   COMPLIANCE_I18N_LABELS,
   Decision,
   recordCreativeClickHide,
+  releaseOnNoRender,
   reportAdFeedback,
   resolveDualTrackClick,
   resolveSafeLanding,
@@ -44,18 +45,32 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
   } = props;
 
   const zc = resolveZoneControls(decision);
-  const initialSec = Math.max(0, Math.floor(zc.closeDelaySec ?? decision?.countdownSec ?? countdownSec));
+  const oneClickClose = Boolean(decision?.compliance?.one_click_close_required === true);
+  const initialSec = oneClickClose ? 0 : Math.max(0, Math.floor(zc.closeDelaySec ?? decision?.countdownSec ?? countdownSec));
   const [remaining, setRemaining] = useState(initialSec);
   const [showFeedback, setShowFeedback] = useState(false);
+  const renderedRef = useRef(false);
+  const systemScheme = typeof useColorScheme === 'function' ? useColorScheme() : 'light';
+
+  const emitImpression = () => {
+    if (renderedRef.current || !decision) return;
+    renderedRef.current = true;
+    if (config) {
+      void trackImpression(config, decision, true);
+    }
+  };
 
   useEffect(() => {
     if (!visible || !decision) return;
+    renderedRef.current = false;
     const zcNow = resolveZoneControls(decision);
-    const sec = Math.max(0, Math.floor(zcNow.closeDelaySec ?? decision.countdownSec ?? countdownSec));
+    const reqImmediateClose = Boolean(decision.compliance?.one_click_close_required === true);
+    const sec = reqImmediateClose ? 0 : Math.max(0, Math.floor(zcNow.closeDelaySec ?? decision.countdownSec ?? countdownSec));
     setRemaining(sec);
     setShowFeedback(false);
-    if (config) {
-      void trackImpression(config, decision, true);
+    // Gate impression on <Image onLoad> when imageUrl is present so broken image renders release instead of billing.
+    if (!decision.imageUrl) {
+      emitImpression();
     }
     if (sec <= 0) return;
     const id = setInterval(() => {
@@ -72,14 +87,15 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
 
   if (!visible || !decision) return null;
 
-  const tokens = resolveStyleTokens(decision.style, { zoneControls: zc });
+  const tokens = resolveStyleTokens(decision.style, { theme: systemScheme === 'dark' ? 'dark' : 'light', zoneControls: zc });
+  const fontStyle = tokens.fontFamily ? { fontFamily: tokens.fontFamily } : {};
   const i18n = COMPLIANCE_I18N_LABELS[locale] || COMPLIANCE_I18N_LABELS.en;
   const adBadgeText = decision.compliance?.ad_label_text || i18n.adLabel;
   const sponsorName = decision.sponsor || decision.sponsorName || decision.brandName || i18n.adLabel;
   const initials = sponsorName.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
   const ctaText = decision.cta || (locale.startsWith('zh') ? '立即了解' : 'Learn More');
   const promoCode = String(decision.promoCode || decision.promo_code || '').trim().slice(0, 40);
-  const canClose = remaining <= 0;
+  const canClose = oneClickClose || remaining <= 0;
 
   const handleCtaPress = () => {
     const clickPlan = resolveDualTrackClick(decision);
@@ -115,18 +131,23 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
       : 1.2;
 
   const content = (
-    <View
+    <SafeAreaView
       testID="adsos-interstitial-backdrop"
       style={{
         flex: 1,
         width: '100%',
         height: '100%',
         backgroundColor: 'rgba(2, 6, 23, 0.84)',
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: 20,
       }}
     >
+      <ScrollView
+        contentContainerStyle={{
+          flexGrow: 1,
+          justifyContent: 'center',
+          alignItems: 'center',
+          padding: 20,
+        }}
+      >
       <View
         testID="adsos-interstitial-card"
         style={{
@@ -177,6 +198,9 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
                 width: 44,
                 height: 44,
                 borderRadius: 22,
+                minWidth: 44,
+                minHeight: 44,
+                flexShrink: 0,
                 backgroundColor: 'rgba(255, 255, 255, 0.14)',
                 borderWidth: 1.5,
                 borderColor: 'rgba(255, 255, 255, 0.35)',
@@ -193,6 +217,9 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
                 width: 44,
                 height: 44,
                 borderRadius: 22,
+                minWidth: 44,
+                minHeight: 44,
+                flexShrink: 0,
                 backgroundColor: 'rgba(15, 23, 42, 0.88)',
                 borderWidth: 2,
                 borderColor: '#f8fafc',
@@ -221,10 +248,14 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
               source={{ uri: decision.imageUrl }}
               style={{ width: '100%', height: '100%' }}
               resizeMode="contain"
+              onLoad={emitImpression}
+              onError={() => {
+                if (config && !renderedRef.current) void releaseOnNoRender(config, decision, 'asset_load_error');
+              }}
             />
           ) : (
             <View style={{ width: '100%', height: 180, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-              <Text style={{ color: '#f8fafc', fontSize: 18, fontWeight: '800', textAlign: 'center' }}>
+              <Text style={[{ color: '#f8fafc', fontSize: 18, fontWeight: '800', textAlign: 'center' }, fontStyle]}>
                 {decision.title || sponsorName}
               </Text>
             </View>
@@ -312,24 +343,25 @@ export function AdsosInterstitialModal(props: AdsosInterstitialModalProps) {
               padding: 16,
             }}
           >
-            <View style={{ width: '100%', backgroundColor: '#ffffff', borderRadius: 12, padding: 14, gap: 10 }}>
-              <Text style={{ color: '#0f172a', fontSize: 13, fontWeight: '700' }}>{`${adBadgeText} · ${i18n.reportOrMute}`}</Text>
+            <View style={{ width: '100%', backgroundColor: tokens.surfaceColor, borderColor: tokens.borderColor, borderWidth: 1, borderRadius: 12, padding: 14, gap: 10 }}>
+              <Text style={[{ color: tokens.textColor, fontSize: 13, fontWeight: '700' }, fontStyle]}>{`${adBadgeText} · ${i18n.reportOrMute}`}</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                <Pressable onPress={() => handleReport('misleading', 'report')} style={{ backgroundColor: '#f1f5f9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
-                  <Text style={{ color: '#0f172a', fontSize: 12, fontWeight: '600' }}>{i18n.reportOrMute}</Text>
+                <Pressable onPress={() => handleReport('misleading', 'report')} style={{ backgroundColor: tokens.bgColor, borderColor: tokens.borderColor, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                  <Text style={[{ color: tokens.textColor, fontSize: 12, fontWeight: '600' }, fontStyle]}>{i18n.reportOrMute}</Text>
                 </Pressable>
-                <Pressable onPress={() => handleReport('repetitive', 'mute')} style={{ backgroundColor: '#f1f5f9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
-                  <Text style={{ color: '#0f172a', fontSize: 12, fontWeight: '600' }}>{i18n.closeAd}</Text>
+                <Pressable onPress={() => handleReport('repetitive', 'mute')} style={{ backgroundColor: tokens.bgColor, borderColor: tokens.borderColor, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                  <Text style={[{ color: tokens.textColor, fontSize: 12, fontWeight: '600' }, fontStyle]}>{i18n.closeAd}</Text>
                 </Pressable>
                 <Pressable onPress={() => setShowFeedback(false)} style={{ backgroundColor: tokens.ctaBg, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
-                  <Text style={{ color: tokens.ctaText, fontSize: 12, fontWeight: '700' }}>✕</Text>
+                  <Text style={[{ color: tokens.ctaText, fontSize: 12, fontWeight: '700' }, fontStyle]}>✕</Text>
                 </Pressable>
               </View>
             </View>
           </View>
         )}
       </View>
-    </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 
   if (inline || typeof Modal === 'undefined') {

@@ -29,6 +29,52 @@ const isCreativeHidden = typeof sdk.isCreativeHidden === 'function' ? sdk.isCrea
 const buildStyleVarString = typeof sdk.buildStyleVarString === 'function' ? sdk.buildStyleVarString : () => '';
 const resolvePresentation = typeof sdk.resolvePresentation === 'function' ? sdk.resolvePresentation : () => 'banner';
 
+function normalizeDpaProducts(dec) {
+  const raw = (dec && (dec.products || dec.items)) || [];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((p) => {
+      if (!p || typeof p !== 'object') return false;
+      if (p.inStock === false || p.in_stock === false || p.outOfStock === true || p.out_of_stock === true) return false;
+      if (typeof p.stock === 'number' && p.stock <= 0) return false;
+      const avail = String(p.availability || '').toLowerCase().trim();
+      if (avail === 'out_of_stock' || avail === 'out of stock' || avail === 'unavailable') return false;
+      return true;
+    })
+    .map((p, idx) => {
+      const title = String(p.title || p.name || ('Product ' + (idx + 1)));
+      const priceMicros = p.priceMicros != null ? Number(p.priceMicros) : (p.price_micros != null ? Number(p.price_micros) : NaN);
+      const priceNum = Number.isFinite(priceMicros) && priceMicros > 0 ? (priceMicros / 1000000) : Number(p.price);
+      const msrpMicros = p.msrpMicros != null ? Number(p.msrpMicros) : (p.originalPriceMicros != null ? Number(p.originalPriceMicros) : (p.original_price_micros != null ? Number(p.original_price_micros) : NaN));
+      const msrpRaw = p.msrp != null ? p.msrp : (p.originalPrice != null ? p.originalPrice : p.original_price);
+      const msrpNum = Number.isFinite(msrpMicros) && msrpMicros > 0 ? (msrpMicros / 1000000) : Number(msrpRaw);
+      const cur = p.currencySymbol || (String(p.currency || 'USD').toUpperCase() === 'CNY' ? '¥' : '$');
+      const price = typeof p.price === 'string' && /[^\d.]/.test(p.price)
+        ? p.price
+        : (Number.isFinite(priceNum) && priceNum > 0 ? (cur + priceNum.toFixed(2)) : '');
+      const msrp = typeof msrpRaw === 'string' && /[^\d.]/.test(msrpRaw)
+        ? msrpRaw
+        : (Number.isFinite(msrpNum) && msrpNum > priceNum ? (cur + msrpNum.toFixed(2)) : '');
+      let discountLabel = p.discountLabel || p.discountText || p.discount_text || p.badge || '';
+      if (!discountLabel && Number.isFinite(msrpNum) && Number.isFinite(priceNum) && msrpNum > priceNum && priceNum > 0) {
+        discountLabel = '-' + Math.round(((msrpNum - priceNum) / msrpNum) * 100) + '%';
+      }
+      return {
+        id: p.id || p.skuId || p.sku_id || p.sku || ('sku_' + idx),
+        sku: p.sku || p.skuId || p.sku_id || p.id || ('sku_' + idx),
+        title,
+        initials: title.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'PR',
+        imageUrl: p.imageUrl || p.image_url || '',
+        price,
+        msrp,
+        discountLabel,
+        cta: p.cta || '',
+        landingUrl: p.landingUrl || p.landing_url || p.url || '',
+        deepLinkUrl: p.deepLinkUrl || p.deep_link_url || ''
+      };
+    });
+}
+
 const FEEDBACK_REASONS = [
   { code: 'misleading', action: 'report', label: '误导 / 虚假宣传' },
   { code: 'irrelevant', action: 'report', label: '不感兴趣' },
@@ -63,6 +109,9 @@ Component({
     mediaWrapStyle: '',
     styleVars: buildStyleVarString(null),
     slotSizeStyle: '',
+    isShortBanner: false,
+    nativeDirection: 'column',
+    dpaProducts: [],
     passbackHtml: '',
     rendered: false,
     renderFailed: false,
@@ -85,6 +134,8 @@ Component({
     whyThisAdLabel: COMPLIANCE_I18N_LABELS['zh-CN'].whyThisAd,
     doNotSellLabel: COMPLIANCE_I18N_LABELS['zh-CN'].doNotSell,
     reportOrMuteLabel: COMPLIANCE_I18N_LABELS['zh-CN'].reportOrMute,
+    reportAdLabel: COMPLIANCE_I18N_LABELS['zh-CN'].reportAd || '举报广告',
+    muteAdLabel: COMPLIANCE_I18N_LABELS['zh-CN'].muteAd || '屏蔽此广告',
     feedbackSubmittedLabel: COMPLIANCE_I18N_LABELS['zh-CN'].feedbackSubmitted,
     closeAdLabel: COMPLIANCE_I18N_LABELS['zh-CN'].closeAd
   },
@@ -145,20 +196,30 @@ Component({
       const dw = Number(dec.width || w || 0);
       const dh = Number(dec.height || h || 0);
       const isWideBanner = (dw > 0 && dh > 0 && (dw / dh) > 2.1) || /^(?:320x50|728x90|468x60|970x90)$/i.test(String(dec.format || ''));
-      const imageMode = (mode === 'banner' || isWideBanner) ? 'aspectFit' : 'aspectFill';
+      const imageMode = (mode === 'banner' || mode === 'rewarded' || mode === 'interstitial' || isWideBanner) ? 'aspectFit' : 'aspectFill';
       const mediaWrapStyle = (mode !== 'banner' && isWideBanner && dw > 0 && dh > 0)
         ? ('height:auto;min-height:50px;aspect-ratio:' + dw + '/' + dh + ';')
         : '';
-      const slotSizeStyle = mode === 'banner' && w > 0 && h > 0 ? ('width:' + w + 'px;height:' + h + 'px;') : '';
+      const slotSizeStyle = mode === 'banner' && w > 0 && h > 0 ? ('width:' + w + 'px;max-width:100%;height:' + h + 'px;') : '';
+      const isShortBanner = mode === 'banner' && h > 0 && h <= 90;
+      const styleLayout = dec.style && typeof dec.style === 'object' && dec.style.layout && typeof dec.style.layout === 'object' ? dec.style.layout : null;
+      const nativeDirection = styleLayout && String(styleLayout.direction || '').toLowerCase().trim() === 'row' ? 'row' : 'column';
+      const dpaProducts = normalizeDpaProducts(dec);
+      if (mode === 'dpa' && dpaProducts.length === 0) {
+        this.setData({ visible: false, decision: null, dpaProducts: [] });
+        void releaseReservation(this.buildCfg(), dec, 'dpa_empty_products');
+        return;
+      }
       const rawSponsor = String(dec.sponsor || dec.sponsorName || dec.brandName || (isZh ? '精选品牌' : 'Sponsored'));
       const initials = rawSponsor.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
       const zcCloseDelay = zc.closeDelaySec != null ? zc.closeDelaySec : null;
+      const oneClickClose = Boolean(dec.compliance && dec.compliance.one_click_close_required === true);
       const defaultCountdown = mode === 'rewarded'
         ? Math.max(1, Number(this.data.countdownSec || dec.durationSec || 15))
         : (mode === 'interstitial'
-          ? Math.max(0, Number(zcCloseDelay != null ? zcCloseDelay : (this.data.countdownSec || dec.countdownSec || 5)))
-          : (zcCloseDelay != null ? zcCloseDelay : 0));
-      const canCloseModal = defaultCountdown <= 0;
+          ? (oneClickClose ? 0 : Math.max(0, Number(zcCloseDelay != null ? zcCloseDelay : (this.data.countdownSec || dec.countdownSec || 5))))
+          : (oneClickClose ? 0 : (zcCloseDelay != null ? zcCloseDelay : 0)));
+      const canCloseModal = oneClickClose || defaultCountdown <= 0;
       const promoCode = String(dec.promoCode || dec.promo_code || '').trim().slice(0, 40);
       const videoMuted = zc.videoStartMuted != null ? Boolean(zc.videoStartMuted) : true;
 
@@ -169,10 +230,15 @@ Component({
         mediaWrapStyle: mediaWrapStyle,
         styleVars: styleVars,
         slotSizeStyle: slotSizeStyle,
+        isShortBanner: isShortBanner,
+        nativeDirection: nativeDirection,
+        dpaProducts: dpaProducts,
         adLabel: lbl,
         whyThisAdLabel: pack.whyThisAd,
         doNotSellLabel: pack.doNotSell,
         reportOrMuteLabel: pack.reportOrMute,
+        reportAdLabel: pack.reportAd || pack.reportOrMute,
+        muteAdLabel: pack.muteAd || pack.closeAd,
         feedbackSubmittedLabel: pack.feedbackSubmitted,
         closeAdLabel: pack.closeAd,
         ctaText: String(dec.cta || (isZh ? '立即了解' : 'Learn More')),
@@ -191,7 +257,7 @@ Component({
       if (defaultCountdown > 0) {
         this.startModalCountdown();
       }
-      if (!dec.imageUrl && !dec.videoUrl) {
+      if (!dec.imageUrl && !dec.videoUrl && mode !== 'dpa') {
         this.onAssetLoad();
       }
     },
@@ -372,8 +438,12 @@ Component({
       }
       this.startIntersectionObserver();
     },
+    onToggleMute() {
+      this.setData({ videoMuted: !this.data.videoMuted });
+    },
     onAssetError() {
-      if (!this.data.decision || this.data.renderFailed || this.data.rendered || this.data.passbackHtml) return;
+      if (!this.data.decision || this.data.renderFailed || this.data.passbackHtml) return;
+      if (this.data.rendered && this.data.presentationMode !== 'rewarded') return;
       const patch = { renderFailed: true };
       if (this.data.presentationMode === 'rewarded') {
         patch.rewardState = 'rejected';
@@ -382,12 +452,16 @@ Component({
           clearInterval(this._countdownTimer);
           this._countdownTimer = null;
         }
+      } else {
+        patch.visible = false;
       }
       this.setData(patch);
       if (this.data.presentationMode === 'rewarded') {
         this.triggerEvent('rewardrejected', { decision: this.data.decision, reason: 'asset_load_error' });
       }
-      void releaseReservation(this.buildCfg(), this.data.decision, 'asset_load_error');
+      if (!this.data.rendered) {
+        void releaseReservation(this.buildCfg(), this.data.decision, 'asset_load_error');
+      }
     },
     startIntersectionObserver() {
       this.cleanupViewabilityObservers();
@@ -490,6 +564,33 @@ Component({
       });
       this.setData({ localConsentOverride: nextConsent, consent: nextConsent, showFeedbackSheet: false });
       if (this.data.decision) this.triggerEvent('donotsell', { decision: this.data.decision, consent: nextConsent });
+    },
+    onStopPropagation() {},
+    onProductTap(e) {
+      if (!this.data.decision) return;
+      const ds = (e && e.currentTarget && e.currentTarget.dataset) || {};
+      const idx = Number(ds.index);
+      const item = Array.isArray(this.data.dpaProducts) && Number.isFinite(idx) ? this.data.dpaProducts[idx] : null;
+      if (!item) return;
+      const skuDec = Object.assign({}, this.data.decision, {
+        landingUrl: item.landingUrl || this.data.decision.landingUrl,
+        deepLinkUrl: item.deepLinkUrl || this.data.decision.deepLinkUrl,
+        resolvedLandingUrl: item.landingUrl || this.data.decision.resolvedLandingUrl,
+        resolvedDeepLinkUrl: item.deepLinkUrl || this.data.decision.resolvedDeepLinkUrl
+      });
+      const cfg = this.buildCfg();
+      if (cfg.endpoint) {
+        void trackEvent(cfg, this.data.decision, 'click', {
+          timeToClickMs: this._renderedAtMs > 0 ? Math.max(0, Date.now() - this._renderedAtMs) : 0,
+          visibleRatioBps: this.data.visibleRatioBps,
+          pageVisible: true
+        }).catch(() => {});
+      }
+      const target = resolveSafeLanding(skuDec);
+      if (target) {
+        this.triggerEvent('productclick', { product: item, url: target });
+        this.triggerEvent('navigate', { url: target });
+      }
     },
     onOpenFeedback() {
       if (typeof wx !== 'undefined' && typeof wx.showActionSheet === 'function' && this.data.presentationMode === 'banner') {

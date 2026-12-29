@@ -80,20 +80,27 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
     _closed = false;
     _feedbackOpen = false;
     _feedbackSubmitted = false;
+    _rendered = false;
     widget.onFilled?.call(decision);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _decision == decision && !_rendered) {
-        final zc = AdsosZoneControls.parse(decision['zoneControls'] ?? decision['zone_controls']);
-        final require1px = zc?.appNativeRequireViewport1px == true;
-        if (!require1px || _hasVisibleViewportPixel()) {
-          _rendered = true;
-          _renderedAt = DateTime.now();
-          unawaited(
-            widget.client.trackImpressionWithAnchor(decision, rendered: true).then<void>((_) {}).catchError((Object _) {}),
-          );
-        }
-      }
-    });
+    final hasImage = ((decision['imageUrl'] as String?) ?? '').trim().isNotEmpty;
+    if (!hasImage) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _tryEmitImpression(decision);
+      });
+    }
+  }
+
+  void _tryEmitImpression(Map<String, dynamic> decision) {
+    if (!mounted || _decision != decision || _rendered) return;
+    final zc = AdsosZoneControls.parse(decision['zoneControls'] ?? decision['zone_controls']);
+    final require1px = zc?.appNativeRequireViewport1px == true;
+    if (!require1px || _hasVisibleViewportPixel()) {
+      _rendered = true;
+      _renderedAt = DateTime.now();
+      unawaited(
+        widget.client.trackImpressionWithAnchor(decision, rendered: true).then<void>((_) {}).catchError((Object _) {}),
+      );
+    }
   }
 
   bool _hasVisibleViewportPixel() {
@@ -219,22 +226,55 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
     super.dispose();
   }
 
-  Widget _buildMediaBox(String imageUrl, String sponsor, AdsosStyleTokens tokens, {required double height}) {
+  Widget _buildMediaBox(
+    Map<String, dynamic> decision,
+    String imageUrl,
+    String sponsor,
+    AdsosStyleTokens tokens, {
+    required double height,
+  }) {
     final innerRadius = math.max(4.0, tokens.cornerRadius - 4.0);
+    final ff = tokens.fontFamily.isNotEmpty ? tokens.fontFamily : null;
     return ClipRRect(
       borderRadius: BorderRadius.circular(innerRadius),
       child: Container(
         height: height,
         width: double.infinity,
         decoration: BoxDecoration(
-          color: const Color(0xFF0B2239),
+          color: tokens.darkMode ? const Color(0xFF0B2239) : const Color(0xFFF1F5F9),
           borderRadius: BorderRadius.circular(innerRadius),
         ),
         alignment: Alignment.center,
         child: imageUrl.isNotEmpty
-            ? AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Image.network(imageUrl, fit: BoxFit.contain, width: double.infinity, height: height),
+            ? Image.network(
+                imageUrl,
+                fit: BoxFit.contain,
+                width: double.infinity,
+                height: height,
+                frameBuilder: (BuildContext ctx, Widget child, int? frame, bool wasSync) {
+                  if (frame != null || wasSync) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) => _tryEmitImpression(decision));
+                  }
+                  return child;
+                },
+                errorBuilder: (_, __, ___) {
+                  if (!_rendered) {
+                    unawaited(widget.client.releaseOnNoRender(decision, reason: 'asset_load_error').catchError((Object _) => 0));
+                  }
+                  return Center(
+                    child: Text(
+                      sponsor,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Color(tokens.mutedTextColorArgb),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        fontFamily: ff,
+                      ),
+                    ),
+                  );
+                },
               )
             : Text(
                 sponsor,
@@ -244,6 +284,7 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
                   color: Color(tokens.mutedTextColorArgb),
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
+                  fontFamily: ff,
                 ),
               ),
       ),
@@ -282,10 +323,13 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
       return const SizedBox.shrink();
     }
     final decision = _decision!;
-    final tokens = AdsosStyleTokens.resolveForDecision(decision, systemDark: widget.darkMode);
+    final platformDark = widget.darkMode || MediaQuery.maybePlatformBrightnessOf(context) == Brightness.dark;
+    final tokens = AdsosStyleTokens.resolveForDecision(decision, systemDark: platformDark);
+    final ff = tokens.fontFamily.isNotEmpty ? tokens.fontFamily : null;
     final zc = AdsosZoneControls.parse(decision['zoneControls'] ?? decision['zone_controls']);
     final promoCode = AdsosStyleTokens.extractPromoCode(decision);
     final products = AdsosProductItem.parseList(decision['products']);
+    final blockOrder = tokens.layout.sanitizedBlockOrder();
     final comp = decision['compliance'] as Map<String, dynamic>?;
     final i18n = AdsosClient.complianceI18nLabels[widget.locale] ?? AdsosClient.complianceI18nLabels['en']!;
     final rawAdLabel = (comp?['ad_label_text'] as String? ?? '').trim();
@@ -311,12 +355,13 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
         : tokens.ctaLabel;
 
     Widget buildCopyColumn() {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
+      final copyBlocks = blockOrder.where((b) => b != 'media' && b != 'image' && b != 'video').toList();
+      final ordered = copyBlocks.isEmpty ? const <String>['sponsor', 'title', 'body', 'cta'] : copyBlocks;
+      final children = <Widget>[];
+      if (!ordered.contains('sponsor') && !ordered.contains('badge')) {
+        children.add(
           Padding(
-            padding: EdgeInsets.only(right: showClose ? 112 : 68),
+            padding: EdgeInsets.only(right: showClose ? 112 : 68, bottom: tokens.layout.gap * 0.5),
             child: Text(
               sponsor.toUpperCase(),
               maxLines: 1,
@@ -326,24 +371,51 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
                 fontSize: 10.5,
                 fontWeight: FontWeight.w600,
                 letterSpacing: 0.5,
+                fontFamily: ff,
               ),
             ),
           ),
-          SizedBox(height: tokens.layout.gap * 0.5),
-          Text(
-            title,
-            key: const Key('adsos_native_title'),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Color(tokens.textColorArgb),
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              height: 1.25,
+        );
+      }
+      for (final blk in ordered) {
+        if (blk == 'sponsor' || blk == 'badge') {
+          children.add(
+            Padding(
+              padding: EdgeInsets.only(right: showClose ? 112 : 68),
+              child: Text(
+                sponsor.toUpperCase(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Color(tokens.mutedTextColorArgb),
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5,
+                  fontFamily: ff,
+                ),
+              ),
             ),
-          ),
-          if (body.isNotEmpty) ...[
-            SizedBox(height: tokens.layout.gap * 0.5),
+          );
+          children.add(SizedBox(height: tokens.layout.gap * 0.5));
+        } else if (blk == 'title') {
+          children.add(
+            Text(
+              title,
+              key: const Key('adsos_native_title'),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Color(tokens.textColorArgb),
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                height: 1.25,
+                fontFamily: ff,
+              ),
+            ),
+          );
+          children.add(SizedBox(height: tokens.layout.gap * 0.5));
+        } else if ((blk == 'body' || blk == 'text') && body.isNotEmpty) {
+          children.add(
             Text(
               body,
               key: const Key('adsos_native_body'),
@@ -353,83 +425,210 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
                 color: Color(tokens.mutedTextColorArgb),
                 fontSize: 13,
                 height: 1.38,
+                fontFamily: ff,
               ),
             ),
-          ],
-          if (promoCode.isNotEmpty) ...[
-            SizedBox(height: tokens.layout.gap * 0.75),
-            Container(
-              key: const Key('adsos_native_promo'),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-              decoration: BoxDecoration(
-                color: Color((tokens.accentColorArgb & 0x00FFFFFF) | 0x1E000000),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: Color(tokens.accentColorArgb), width: 1),
-              ),
-              child: Text(
-                'Code: $promoCode',
-                style: TextStyle(
-                  color: Color(tokens.accentColorArgb),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-          if (products.isNotEmpty) ...[
-            SizedBox(height: tokens.layout.gap * 0.75),
-            Wrap(
-              key: const Key('adsos_native_products'),
-              spacing: 6,
-              runSpacing: 6,
-              children: products.take(3).map((AdsosProductItem item) {
-                final titlePart = item.title.isNotEmpty ? item.title : item.skuId;
-                final pricePart = item.price != null ? ' · ${item.price}' : '';
-                final discPart = item.discountText != null ? ' (${item.discountText})' : '';
-                return Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          );
+          children.add(SizedBox(height: tokens.layout.gap * 0.5));
+        } else if (blk == 'cta') {
+          if (promoCode.isNotEmpty) {
+            children.add(
+              Padding(
+                padding: EdgeInsets.only(bottom: tokens.layout.gap * 0.75),
+                child: Container(
+                  key: const Key('adsos_native_promo'),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                   decoration: BoxDecoration(
-                    color: Color(tokens.bgColorArgb),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Color(tokens.borderColorArgb), width: 1),
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: const Color(0xFFD97706), width: 1),
                   ),
                   child: Text(
-                    '$titlePart$pricePart$discPart',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    'Code: $promoCode',
                     style: TextStyle(
-                      color: Color(tokens.textColorArgb),
+                      color: const Color(0xFF0F172A),
                       fontSize: 11,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
+                      fontFamily: ff,
                     ),
                   ),
-                );
-              }).toList(),
-            ),
-          ],
-          SizedBox(height: tokens.layout.gap),
-          GestureDetector(
-            key: const Key('adsos_native_cta'),
-            onTap: _handleCtaTap,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: Color(tokens.ctaBgColorArgb),
-                borderRadius: BorderRadius.circular(999),
+                ),
               ),
-              child: Text(
-                cta,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Color(tokens.ctaTextColorArgb),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
+            );
+          }
+          if (products.isNotEmpty) {
+            children.add(
+              Padding(
+                padding: EdgeInsets.only(bottom: tokens.layout.gap * 0.75),
+                child: SingleChildScrollView(
+                  key: const Key('adsos_native_products'),
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: products.map((AdsosProductItem item) {
+                      final titlePart = item.title.isNotEmpty ? item.title : item.skuId;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: GestureDetector(
+                          onTap: () {
+                            final rawUrl = (item.landingUrl ?? '').trim();
+                            final parsed = rawUrl.isNotEmpty ? Uri.tryParse(rawUrl) : null;
+                            final isSafeHttp = parsed != null &&
+                                (parsed.scheme == 'https' || parsed.scheme == 'http') &&
+                                parsed.host.isNotEmpty;
+                            if (isSafeHttp && widget.onOpenLanding != null) {
+                              final elapsedMs = _renderedAt != null
+                                  ? math.max(0, DateTime.now().difference(_renderedAt!).inMilliseconds)
+                                  : 0;
+                              unawaited(widget.client.trackClick(
+                                decision,
+                                timeToClickMs: elapsedMs,
+                                visibleRatioBps: 10000,
+                                pageVisible: true,
+                              ).catchError((Object _) => 0));
+                              widget.onOpenLanding!(parsed);
+                            } else {
+                              _handleCtaTap();
+                            }
+                          },
+                          child: Container(
+                            width: 142,
+                            decoration: BoxDecoration(
+                              color: Color(tokens.bgColorArgb),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: Color(tokens.borderColorArgb), width: 1),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (item.imageUrl != null && item.imageUrl!.isNotEmpty)
+                                  ClipRRect(
+                                    borderRadius: const BorderRadius.vertical(top: Radius.circular(9)),
+                                    child: Stack(
+                                      children: [
+                                        Image.network(
+                                          item.imageUrl!,
+                                          height: 88,
+                                          width: 142,
+                                          fit: BoxFit.contain,
+                                          errorBuilder: (_, __, ___) => SizedBox(
+                                            height: 88,
+                                            child: Center(
+                                              child: Text(titlePart, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                            ),
+                                          ),
+                                        ),
+                                        if (item.discountText != null)
+                                          Positioned(
+                                            top: 4,
+                                            left: 4,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFFDC2626),
+                                                borderRadius: BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                item.discountText!,
+                                                style: TextStyle(
+                                                  color: const Color(0xFFFFFFFF),
+                                                  fontSize: 9.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  fontFamily: ff,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        titlePart,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: Color(tokens.textColorArgb),
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          fontFamily: ff,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Row(
+                                        children: [
+                                          if (item.price != null)
+                                            Text(
+                                              item.price!,
+                                              style: TextStyle(
+                                                color: Color(tokens.textColorArgb),
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w800,
+                                                fontFamily: ff,
+                                              ),
+                                            ),
+                                          if (item.originalPrice != null) ...[
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              item.originalPrice!,
+                                              style: TextStyle(
+                                                color: Color(tokens.mutedTextColorArgb),
+                                                fontSize: 10,
+                                                decoration: TextDecoration.lineThrough,
+                                                fontFamily: ff,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+              ),
+            );
+          }
+          children.add(
+            GestureDetector(
+              key: const Key('adsos_native_cta'),
+              onTap: _handleCtaTap,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Color(tokens.ctaBgColorArgb),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  cta,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Color(tokens.ctaTextColorArgb),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    fontFamily: ff,
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          );
+        }
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: children,
       );
     }
 
@@ -466,7 +665,7 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
                             children: [
                               SizedBox(
                                 width: 160,
-                                child: _buildMediaBox(imageUrl, sponsor, tokens, height: 112),
+                                child: _buildMediaBox(decision, imageUrl, sponsor, tokens, height: 112),
                               ),
                               SizedBox(width: tokens.layout.gap + 4),
                               Expanded(child: buildCopyColumn()),
@@ -477,9 +676,15 @@ class _AdsosNativeAdState extends State<AdsosNativeAd> {
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              _buildMediaBox(imageUrl, sponsor, tokens, height: 120),
-                              SizedBox(height: tokens.layout.gap),
-                              buildCopyColumn(),
+                              if (blockOrder.indexOf('media') > blockOrder.indexOf('title') && blockOrder.contains('title')) ...[
+                                buildCopyColumn(),
+                                SizedBox(height: tokens.layout.gap),
+                                _buildMediaBox(decision, imageUrl, sponsor, tokens, height: 140),
+                              ] else ...[
+                                _buildMediaBox(decision, imageUrl, sponsor, tokens, height: 140),
+                                SizedBox(height: tokens.layout.gap),
+                                buildCopyColumn(),
+                              ],
                             ],
                           ),
                   ),

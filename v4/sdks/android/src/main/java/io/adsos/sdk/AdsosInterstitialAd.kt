@@ -42,6 +42,7 @@ class AdsosInterstitialAd(
     private var closeLabel: TextView? = null
     private var endCardView: View? = null
     private var creativeContainer: FrameLayout? = null
+    private var feedbackOverlayView: View? = null
     private var remainingSeconds: Int = 0
     private var isShowing: Boolean = false
     private var impressionTracked: Boolean = false
@@ -56,6 +57,8 @@ class AdsosInterstitialAd(
     var onAdFailedToLoad: ((String) -> Unit)? = null
     var onAdShown: ((AdsosClient.Decision) -> Unit)? = null
     var onAdClicked: ((String) -> Unit)? = null
+    var onWhyThisAd: ((String) -> Unit)? = null
+    var onReportFeedback: ((AdsosClient.Decision, String, String) -> Unit)? = null
     var onAdDismissed: (() -> Unit)? = null
 
     private val countdownRunnable = object : Runnable {
@@ -100,8 +103,16 @@ class AdsosInterstitialAd(
         loadedDecision = decision
         activeStyle = styleOverride ?: AdsosStyleTokens.resolve(decision, systemDark = true)
         impressionTracked = false
+        val oneClick = decision.compliance?.oneClickCloseRequired == true
         val zoneDelay = decision.zoneControls?.closeDelaySec?.coerceIn(0, 5)
-        remainingSeconds = max(0, countdownSecondsOverride ?: zoneDelay ?: activeStyle.countdownSeconds)
+        val hasExplicitCountdown = countdownSecondsOverride != null || zoneDelay != null
+        remainingSeconds = if (hasExplicitCountdown) {
+            max(0, countdownSecondsOverride ?: zoneDelay ?: activeStyle.countdownSeconds)
+        } else if (oneClick) {
+            0
+        } else {
+            max(0, activeStyle.countdownSeconds)
+        }
     }
 
     fun buildOverlayView(decision: AdsosClient.Decision = loadedDecision ?: throw IllegalStateException("No interstitial loaded")): FrameLayout {
@@ -134,22 +145,56 @@ class AdsosInterstitialAd(
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             setBackgroundColor(Color.TRANSPARENT)
+            webViewClient = object : android.webkit.WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    markImpressionTracked(decision)
+                }
+                override fun onReceivedError(view: WebView?, request: android.webkit.WebResourceRequest?, error: android.webkit.WebResourceError?) {
+                    if (request == null || request.isForMainFrame) {
+                        if (!impressionTracked) {
+                            ioExecutor.execute {
+                                runCatching { client.releaseOnNoRender(decision, "asset_load_error") }
+                            }
+                        }
+                    }
+                }
+            }
             loadDataWithBaseURL(null, doc.html, "text/html", "utf-8", null)
-            setOnClickListener { handleAdClick() }
+            var downX = 0f
+            var downY = 0f
+            setOnTouchListener { _, ev ->
+                when (ev.action) {
+                    android.view.MotionEvent.ACTION_DOWN -> { downX = ev.x; downY = ev.y }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (kotlin.math.abs(ev.x - downX) < dp(12f) && kotlin.math.abs(ev.y - downY) < dp(12f)) {
+                            handleAdClick()
+                        }
+                    }
+                }
+                false
+            }
         }
         creativeBox.addView(wv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         creativeContainer = creativeBox
         card.addView(creativeBox, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        // Branded End-Card view (shown via showEndCard() or when closing creative transitions to end-card).
-        val endCard = buildEndCardView(decision, style).apply { visibility = View.GONE }
-        endCardView = endCard
-        card.addView(endCard, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Branded End-Card view wrapped in ScrollView so landscape viewports never clip CTA.
+        val endCardScroll = android.widget.ScrollView(context).apply {
+            tag = "adsos-interstitial-endcard"
+            isFillViewport = true
+            setBackgroundColor(style.bgColorInt())
+            visibility = View.GONE
+            addView(buildEndCardView(decision, style), FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
+        endCardView = endCardScroll
+        card.addView(endCardScroll, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        // Top-left translucent Ad pill.
+        // Top-left interactive translucent AdChoices pill.
+        val strings = client.resolveComplianceUiStrings(decision, locale)
+        val adText = decision.compliance?.adLabelText?.takeIf { it.isNotBlank() } ?: (strings["adLabel"] ?: "Ad")
         val badge = TextView(context).apply {
             tag = "adsos-interstitial-badge"
-            text = decision.compliance?.adLabelText?.takeIf { it.isNotBlank() } ?: "Ad"
+            text = "$adText · ⓘ"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(style.badgeTextColorInt())
@@ -159,6 +204,7 @@ class AdsosInterstitialAd(
                 setColor(style.badgeBgColorInt())
             }
             setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
+            setOnClickListener { openFeedbackOverlay(card, decision) }
         }
         card.addView(
             badge,
@@ -168,8 +214,8 @@ class AdsosInterstitialAd(
             },
         )
 
-        // Top-right 44dp x 44dp circular countdown -> close button.
-        val closeSize = dp(44f)
+        // Top-right 48dp x 48dp Material 3 touch target circular countdown -> close button.
+        val closeSize = dp(48f)
         val closeLbl = TextView(context).apply {
             tag = "adsos-interstitial-close-label"
             gravity = Gravity.CENTER
@@ -186,7 +232,7 @@ class AdsosInterstitialAd(
             tag = "adsos-interstitial-close"
             minimumWidth = closeSize
             minimumHeight = closeSize
-            contentDescription = "Close ad"
+            contentDescription = strings["closeAd"] ?: "Close ad"
             setOnClickListener {
                 if (isCloseUnlocked()) {
                     dismiss()
@@ -200,18 +246,92 @@ class AdsosInterstitialAd(
         card.addView(
             closeBox,
             FrameLayout.LayoutParams(closeSize, closeSize, Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(8f)
-                marginEnd = dp(8f)
+                topMargin = dp(6f)
+                marginEnd = dp(6f)
             },
         )
 
-        val cardLp = FrameLayout.LayoutParams(dp(340f), dp(520f), Gravity.CENTER).apply {
+        val dm = context.resources.displayMetrics
+        val cardW = kotlin.math.min(max(dp(280f), dm.widthPixels - dp(32f)), dp(360f))
+        val cardH = kotlin.math.min(max(dp(260f), dm.heightPixels - dp(64f)), dp(540f))
+        val cardLp = FrameLayout.LayoutParams(cardW, cardH, Gravity.CENTER).apply {
             val m = dp(16f)
             setMargins(m, m, m, m)
         }
+        root.fitsSystemWindows = true
         root.addView(card, cardLp)
         rootOverlay = root
         return root
+    }
+
+    private fun openFeedbackOverlay(card: FrameLayout, decision: AdsosClient.Decision) {
+        feedbackOverlayView?.let { card.removeView(it) }
+        val strings = client.resolveComplianceUiStrings(decision, locale)
+        val panel = LinearLayout(context).apply {
+            tag = "adsos-interstitial-feedback"
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(0xEE0F172A.toInt())
+            setPadding(dp(20f), dp(20f), dp(20f), dp(20f))
+            isClickable = true
+        }
+        for ((label, reason, action) in listOf(
+            Triple(strings["reportOrMute"] ?: "Mute this ad", "repetitive", "mute"),
+            Triple("Report misleading ad", "misleading", "report"),
+        )) {
+            panel.addView(
+                TextView(context).apply {
+                    text = label
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(0xFFF8FAFC.toInt())
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dpFloat(999f)
+                        setColor(0xFF1E293B.toInt())
+                        setStroke(dp(1f), 0xFF475569.toInt())
+                    }
+                    setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
+                    setOnClickListener {
+                        ioExecutor.execute { runCatching { client.reportAdFeedback(decision = decision, reasonCode = reason, action = action) } }
+                        onReportFeedback?.invoke(decision, reason, action)
+                        dismiss()
+                    }
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8f) },
+            )
+        }
+        val whyUrl = decision.compliance?.whyThisAdUrl.orEmpty()
+        if (decision.compliance?.whyThisAdRequired == true && (whyUrl.startsWith("https://") || whyUrl.startsWith("http://"))) {
+            panel.addView(
+                TextView(context).apply {
+                    text = strings["whyThisAd"] ?: "Why this ad"
+                    textSize = 13f
+                    setTextColor(0xFF38BDF8.toInt())
+                    setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+                    setOnClickListener {
+                        card.removeView(panel)
+                        feedbackOverlayView = null
+                        onWhyThisAd?.invoke(whyUrl)
+                    }
+                },
+            )
+        }
+        panel.addView(
+            TextView(context).apply {
+                text = "Cancel"
+                textSize = 13f
+                setTextColor(0xFFCBD5E1.toInt())
+                setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+                setOnClickListener {
+                    card.removeView(panel)
+                    feedbackOverlayView = null
+                }
+            },
+        )
+        feedbackOverlayView = panel
+        card.addView(panel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
 
     private fun buildEndCardView(decision: AdsosClient.Decision, style: AdsosStyleTokens): LinearLayout =
@@ -299,7 +419,7 @@ class AdsosInterstitialAd(
         val overlay = buildOverlayView(decision)
         isShowing = true
         shownAtMs = System.currentTimeMillis()
-        markImpressionTracked(decision)
+        // Impression is strictly render-gated on WebView onPageFinished so onReceivedError can release unrendered holds.
         runCatching {
             val d = Dialog(context)
             d.requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -414,17 +534,18 @@ class AdsosInterstitialAd(
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
                 "<meta http-equiv=\"Content-Security-Policy\" content=\"${AdsosMraidBridge.STATIC_CSP}\">" +
                 "<style>:root{${style.toCssVariables()}}" +
-                "*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;height:100%;background:rgba(15,23,42,.86);display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif}" +
-                ".card{position:relative;width:340px;max-width:92vw;border-radius:16px;background:var(--adsos-bg);color:var(--adsos-text);overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.45)}" +
-                ".badge{position:absolute;top:12px;left:12px;padding:3px 10px;border-radius:999px;background:var(--adsos-badge-bg);color:var(--adsos-badge-text);font:600 11px/1.3 system-ui,sans-serif}" +
-                ".close{position:absolute;top:8px;right:8px;width:44px;height:44px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.78);color:#fff;font:700 14px/1 system-ui,sans-serif}" +
-                ".hero{width:100%;height:220px;object-fit:cover;display:block}" +
+                "*{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;height:100%;background:rgba(15,23,42,.86);display:flex;align-items:center;justify-content:center;font-family:var(--adsos-font,system-ui,-apple-system,sans-serif)}" +
+                ".card{position:relative;width:340px;max-width:92vw;max-height:92vh;overflow-y:auto;border-radius:16px;background:var(--adsos-bg);color:var(--adsos-text);box-shadow:0 24px 60px rgba(0,0,0,.45)}" +
+                ".badge{position:absolute;top:12px;left:12px;padding:3px 10px;border-radius:999px;background:var(--adsos-badge-bg);color:var(--adsos-badge-text);font:600 11px/1.3 var(--adsos-font,system-ui,sans-serif);z-index:4}" +
+                ".close{position:absolute;top:8px;right:8px;width:44px;height:44px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.78);color:#fff;font:700 14px/1 system-ui,sans-serif;z-index:4}" +
+                ".hero{width:100%;height:220px;object-fit:contain;background:#0F172A;display:block}" +
                 ".body-wrap{padding:20px;display:flex;flex-direction:column;gap:10px;text-align:center}" +
                 ".title{margin:0;font-size:19px;font-weight:700;color:var(--adsos-text)}" +
                 ".desc{margin:0;font-size:13px;color:var(--adsos-muted)}" +
-                ".cta{display:inline-flex;align-items:center;justify-content:center;margin:6px auto 0;padding:10px 24px;min-height:44px;border-radius:999px;background:var(--adsos-cta-bg);color:var(--adsos-cta-text);font:700 14px/1 system-ui,sans-serif;text-decoration:none}" +
+                ".promo{display:inline-flex;align-self:center;padding:3px 10px;border-radius:999px;background:#FEF3C7;border:1px solid #D97706;color:#0F172A;font:700 11px/1.3 var(--adsos-font,system-ui,sans-serif)}" +
+                ".cta{display:inline-flex;align-items:center;justify-content:center;margin:6px auto 0;padding:10px 24px;min-height:44px;border-radius:999px;background:var(--adsos-cta-bg);color:var(--adsos-cta-text);font:700 14px/1 var(--adsos-font,system-ui,sans-serif);text-decoration:none}" +
                 "</style></head><body><section class=\"card\" data-adsos-interstitial=\"1\">" +
-                "<div class=\"badge\" data-adsos-compliance=\"1\">${AdsosStyleTokens.escapeHtml(adLabel)}</div>" +
+                "<div class=\"badge\" data-adsos-compliance=\"1\">${AdsosStyleTokens.escapeHtml(adLabel)} · ⓘ</div>" +
                 "<div class=\"close\" data-adsos-close=\"1\">✕</div>" +
                 imgBlock +
                 "<div class=\"body-wrap\"><h2 class=\"title\">${AdsosStyleTokens.escapeHtml(title)}</h2>" +

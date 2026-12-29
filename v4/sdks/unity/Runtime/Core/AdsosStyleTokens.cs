@@ -263,6 +263,7 @@ namespace Adsos.Sdk.Core
 
         private static readonly Regex SafeTokenRegex = new Regex("^[A-Za-z0-9#(),.% _:/'\"-]{1,128}$", RegexOptions.Compiled);
         private static readonly Regex HexColorRegex = new Regex("^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$", RegexOptions.Compiled);
+        private static readonly Regex RgbaColorRegex = new Regex("^rgba?\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})(?:\\s*,\\s*([0-9]*\\.?[0-9]+))?\\s*\\)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex NumberPrefixRegex = new Regex("^([0-9]+(?:\\.[0-9]+)?)", RegexOptions.Compiled);
         private static readonly Regex JsonPropStringRegex = new Regex("\"([A-Za-z0-9_\\-]+)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"", RegexOptions.Compiled);
         private static readonly Regex JsonPropPrimRegex = new Regex("\"([A-Za-z0-9_\\-]+)\"\\s*:\\s*(true|false|-?[0-9]+(?:\\.[0-9]+)?)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -333,12 +334,55 @@ namespace Adsos.Sdk.Core
         public static string NormalizeHexColor(string raw, string fallback)
         {
             var safe = SanitizeTokenValue(raw);
-            if (safe == null || !HexColorRegex.IsMatch(safe)) return fallback;
-            if (safe.Length == 4)
+            if (safe == null) return fallback;
+            if (HexColorRegex.IsMatch(safe))
             {
-                return ("#" + safe[1] + safe[1] + safe[2] + safe[2] + safe[3] + safe[3]).ToUpperInvariant();
+                if (safe.Length == 4)
+                {
+                    return ("#" + safe[1] + safe[1] + safe[2] + safe[2] + safe[3] + safe[3]).ToUpperInvariant();
+                }
+                return safe.ToUpperInvariant();
             }
-            return safe.ToUpperInvariant();
+            var m = RgbaColorRegex.Match(safe);
+            if (m.Success &&
+                int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int r) &&
+                int.TryParse(m.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int g) &&
+                int.TryParse(m.Groups[3].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int b))
+            {
+                r = Math.Max(0, Math.Min(255, r));
+                g = Math.Max(0, Math.Min(255, g));
+                b = Math.Max(0, Math.Min(255, b));
+                if (!m.Groups[4].Success || string.IsNullOrEmpty(m.Groups[4].Value))
+                {
+                    return string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", r, g, b);
+                }
+                if (float.TryParse(m.Groups[4].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out float af))
+                {
+                    int ai = Math.Max(0, Math.Min(255, (int)Math.Round(Math.Max(0f, Math.Min(1f, af)) * 255f)));
+                    return string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}{3:X2}", ai, r, g, b);
+                }
+            }
+            return fallback;
+        }
+
+        public static string EscapeHtml(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            var sb = new StringBuilder(raw.Length + 16);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char ch = raw[i];
+                switch (ch)
+                {
+                    case '&': sb.Append("&amp;"); break;
+                    case '<': sb.Append("&lt;"); break;
+                    case '>': sb.Append("&gt;"); break;
+                    case '"': sb.Append("&quot;"); break;
+                    case '\'': sb.Append("&#39;"); break;
+                    default: sb.Append(ch); break;
+                }
+            }
+            return sb.ToString();
         }
 
         public static bool TryParseHexColor(string raw, out AdsosColorRgba color)
@@ -461,7 +505,7 @@ namespace Adsos.Sdk.Core
                 return null;
             }
 
-            var darkTok = Pick("dark_mode", "theme", "color_scheme");
+            var darkTok = Pick("dark_mode", "theme", "color_scheme", "mode");
             bool isDark = systemDark;
             if (!string.IsNullOrEmpty(darkTok))
             {
@@ -497,9 +541,9 @@ namespace Adsos.Sdk.Core
                 Version = string.IsNullOrWhiteSpace(version) ? "1.0.0" : version.Trim(),
                 Level = normLevel,
                 DarkMode = isDark,
-                BgColor = NormalizeHexColor(Pick("bg_color", "background_color", "surface_color"), baseTokens.BgColor),
+                BgColor = NormalizeHexColor(Pick("bg_color", "background_color", "surface_color", "card_bg"), baseTokens.BgColor),
                 TextColor = NormalizeHexColor(Pick("text_color", "foreground_color"), baseTokens.TextColor),
-                MutedTextColor = NormalizeHexColor(Pick("muted_text_color", "secondary_text_color"), baseTokens.MutedTextColor),
+                MutedTextColor = NormalizeHexColor(Pick("muted_text_color", "muted_color", "secondary_text_color"), baseTokens.MutedTextColor),
                 BorderColor = NormalizeHexColor(Pick("border_color"), baseTokens.BorderColor),
                 CtaBgColor = ctaBg,
                 CtaTextColor = NormalizeHexColor(Pick("cta_text", "cta_text_color"), baseTokens.CtaTextColor),
@@ -510,6 +554,7 @@ namespace Adsos.Sdk.Core
                 CornerRadiusPx = ParseDimension(Pick("border_radius", "corner_radius"), baseTokens.CornerRadiusPx, 0f, 32f),
                 PaddingPx = ParseDimension(Pick("padding", "card_padding"), baseTokens.PaddingPx, 4f, 32f),
                 CountdownSeconds = ParseCountdown(Pick("countdown_seconds", "countdown_sec"), baseTokens.CountdownSeconds),
+                FontFamily = Pick("font_family", "font") ?? "",
                 Layout = resolvedLayout,
                 RawTokens = clean
             };
@@ -624,6 +669,42 @@ namespace Adsos.Sdk.Core
             int nextCountdown = controls.closeDelaySec >= 0
                 ? Math.Max(0, Math.Min(5, controls.closeDelaySec))
                 : CountdownSeconds;
+            Func<int, double> srgbLin = ch =>
+            {
+                double c = ch / 255.0;
+                return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+            };
+            Func<string, double?> relLum = hex =>
+            {
+                if (string.IsNullOrEmpty(hex)) return null;
+                string s = hex.Trim().TrimStart('#');
+                if (s.Length != 6) return null;
+                if (!int.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int val)) return null;
+                return 0.2126 * srgbLin((val >> 16) & 0xFF) + 0.7152 * srgbLin((val >> 8) & 0xFF) + 0.0722 * srgbLin(val & 0xFF);
+            };
+            if (!string.IsNullOrEmpty(customBg) && mode != "light" && mode != "dark")
+            {
+                double? bgLum = relLum(customBg);
+                if (bgLum.HasValue)
+                {
+                    nextDark = bgLum.Value < 0.22;
+                    if (string.IsNullOrEmpty(customText)) nextText = nextDark ? DefaultDarkText : DefaultLightText;
+                    nextMuted = nextDark ? DefaultDarkMuted : DefaultLightMuted;
+                    nextBorder = nextDark ? DefaultDarkBorder : DefaultLightBorder;
+                }
+            }
+            string nextCtaBg = string.IsNullOrEmpty(customAccent) ? CtaBgColor : customAccent;
+            string nextCtaText = CtaTextColor;
+            if (!string.IsNullOrEmpty(customAccent))
+            {
+                double? ctaLum = relLum(nextCtaBg);
+                if (ctaLum.HasValue)
+                {
+                    double cWhite = 1.05 / (ctaLum.Value + 0.05);
+                    double cDark = (ctaLum.Value + 0.05) / (0.00881 + 0.05);
+                    nextCtaText = cDark >= cWhite ? "#0F172A" : "#FFFFFF";
+                }
+            }
 
             return new AdsosStyleTokens
             {
@@ -636,8 +717,8 @@ namespace Adsos.Sdk.Core
                 TextColor = string.IsNullOrEmpty(customText) ? nextText : customText,
                 MutedTextColor = nextMuted,
                 BorderColor = nextBorder,
-                CtaBgColor = string.IsNullOrEmpty(customAccent) ? CtaBgColor : customAccent,
-                CtaTextColor = CtaTextColor,
+                CtaBgColor = nextCtaBg,
+                CtaTextColor = nextCtaText,
                 CtaLabel = CtaLabel,
                 AccentColor = string.IsNullOrEmpty(customAccent) ? AccentColor : customAccent,
                 BadgeBgColor = BadgeBgColor,

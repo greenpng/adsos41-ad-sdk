@@ -138,10 +138,12 @@ class plugin_adsos4_publisher
         if ($cfg['display_origin'] === '' || $cfg['default_zone_id'] === '' || $cfg['format'] !== 'sticky_bar') {
             return '';
         }
+        $brandAttr = $cfg['brand_id'] !== '' ? ' data-adsos-brand="' . htmlspecialchars($cfg['brand_id'], ENT_QUOTES, 'UTF-8') . '"' : '';
         return sprintf(
-            '<div class="adsos4-zone" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="sticky_bar"></div>',
+            '<div class="adsos4-zone" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="sticky_bar" data-adsos-presentation="sticky_bar"%s style="position:relative;width:100%%;max-width:100%%;min-height:0px;background:transparent;color:inherit;box-sizing:border-box;"></div>',
             htmlspecialchars($cfg['default_zone_id'], ENT_QUOTES, 'UTF-8'),
-            htmlspecialchars($cfg['site_id'], ENT_QUOTES, 'UTF-8')
+            htmlspecialchars($cfg['site_id'], ENT_QUOTES, 'UTF-8'),
+            $brandAttr
         );
     }
 
@@ -286,13 +288,15 @@ class plugin_adsos4_publisher_forum extends plugin_adsos4_publisher
         }
         $brandAttr = $cfg['brand_id'] !== '' ? ' data-adsos-brand="' . htmlspecialchars($cfg['brand_id'], ENT_QUOTES, 'UTF-8') . '"' : '';
         $pres = ($cfg['format'] === '' || $cfg['format'] === 'banner') ? 'native_widget' : $cfg['format'];
+        $minH = $pres === 'sticky_bar' ? '0px' : '120px';
         return [sprintf(
-            '<div class="adsos4-zone adsos4-forum-floor" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="%s" data-adsos-presentation="%s" data-adsos-style-preset="official-forum-floor-native"%s style="position:relative;width:100%%;max-width:100%%;margin:10px 0;background:transparent;color:inherit;box-sizing:border-box;"></div>',
+            '<div class="adsos4-zone adsos4-forum-floor" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="%s" data-adsos-presentation="%s" data-adsos-style-preset="official-forum-floor-native"%s style="position:relative;width:100%%;max-width:100%%;min-height:%s;margin:10px 0;background:transparent;color:inherit;box-sizing:border-box;"></div>',
             htmlspecialchars($cfg['default_zone_id'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['site_id'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['format'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($pres, ENT_QUOTES, 'UTF-8'),
-            $brandAttr
+            $brandAttr,
+            $minH
         )];
     }
 

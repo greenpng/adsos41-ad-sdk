@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 /// L2 declarative layout configuration conforming to `adsos.ad-style/v1`.
 /// Pure Dart (zero Flutter imports) so `dart run` and Flutter widgets share identical token parsing.
 class AdsosStyleLayout {
@@ -235,6 +237,7 @@ class AdsosStyleTokens {
 
   static final RegExp _safeTokenRe = RegExp(r'''^[A-Za-z0-9#(),.% _:/'"-]{1,128}$''');
   static final RegExp _hexColorRe = RegExp(r'^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$');
+  static final RegExp _rgbaColorRe = RegExp(r'^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)$', caseSensitive: false);
   static final RegExp _numPrefixRe = RegExp(r'^([0-9]+(?:\.[0-9]+)?)');
 
   final String schemaVersion;
@@ -324,7 +327,18 @@ class AdsosStyleTokens {
 
   static String normalizeHexColor(Object? raw, String fallback) {
     final safe = sanitizeTokenValue(raw);
-    if (safe == null || !_hexColorRe.hasMatch(safe)) return fallback;
+    if (safe == null) return fallback;
+    final rgba = _rgbaColorRe.firstMatch(safe);
+    if (rgba != null) {
+      final r = (int.tryParse(rgba.group(1) ?? '0') ?? 0).clamp(0, 255);
+      final g = (int.tryParse(rgba.group(2) ?? '0') ?? 0).clamp(0, 255);
+      final b = (int.tryParse(rgba.group(3) ?? '0') ?? 0).clamp(0, 255);
+      final aFloat = rgba.group(4) != null ? (double.tryParse(rgba.group(4)!) ?? 1.0).clamp(0.0, 1.0) : 1.0;
+      final a = (aFloat * 255).round().clamp(0, 255);
+      String h2(int n) => n.toRadixString(16).padLeft(2, '0').toUpperCase();
+      return '#${h2(a)}${h2(r)}${h2(g)}${h2(b)}';
+    }
+    if (!_hexColorRe.hasMatch(safe)) return fallback;
     if (safe.length == 4) {
       final r = safe[1];
       final g = safe[2];
@@ -387,10 +401,33 @@ class AdsosStyleTokens {
       return null;
     }
 
-    final darkChoice = pick(const <String>['dark_mode', 'theme', 'color_scheme'])?.toLowerCase();
+    final darkChoice = pick(const <String>['dark_mode', 'theme', 'mode', 'color_scheme'])?.toLowerCase();
     final isDark = darkChoice == 'true' || darkChoice == '1' || darkChoice == 'dark'
         ? true
-        : (darkChoice == 'false' || darkChoice == '0' || darkChoice == 'light' ? false : systemDark);
+    final rawBgCandidate = pick(const <String>['bg_color', 'background_color', 'surface_color', 'card_bg']);
+    final parsedBgArgb = rawBgCandidate != null ? parseHexToArgb(normalizeHexColor(rawBgCandidate, ''), 0) : 0;
+    double _srgbLin(int ch) {
+      final c = ch / 255.0;
+      return c <= 0.03928 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+    }
+    double _relLum(int argb) {
+      return 0.2126 * _srgbLin((argb >> 16) & 0xFF) +
+          0.7152 * _srgbLin((argb >> 8) & 0xFF) +
+          0.0722 * _srgbLin(argb & 0xFF);
+    }
+    String _contrastText(String hexBg, String fallback) {
+      final argb = parseHexToArgb(hexBg, 0);
+      if (argb == 0) return fallback;
+      final lum = _relLum(argb);
+      final cWhite = 1.05 / (lum + 0.05);
+      final cDark = (lum + 0.05) / (0.00881 + 0.05);
+      return cDark >= cWhite ? '#0F172A' : '#FFFFFF';
+    }
+    final isDark = darkChoice == 'true' || darkChoice == '1' || darkChoice == 'dark'
+        ? true
+        : (darkChoice == 'false' || darkChoice == '0' || darkChoice == 'light'
+            ? false
+            : (parsedBgArgb != 0 ? _relLum(parsedBgArgb) < 0.22 : systemDark));
 
     final base = defaults(darkMode: isDark);
     final accent = normalizeHexColor(
@@ -401,6 +438,7 @@ class AdsosStyleTokens {
       pick(const <String>['cta_bg', 'cta_bg_color', 'accent_color']),
       accent,
     );
+    final autoCtaText = _contrastText(ctaBg, base.ctaTextColor);
 
     AdsosStyleLayout layout = const AdsosStyleLayout();
     final rawLayout = rawStyle['layout'];
@@ -432,7 +470,7 @@ class AdsosStyleTokens {
       level: safeLevel,
       darkMode: isDark,
       bgColor: normalizeHexColor(
-        pick(const <String>['bg_color', 'background_color', 'surface_color']),
+        pick(const <String>['bg_color', 'background_color', 'surface_color', 'card_bg']),
         base.bgColor,
       ),
       textColor: normalizeHexColor(
@@ -440,12 +478,12 @@ class AdsosStyleTokens {
         base.textColor,
       ),
       mutedTextColor: normalizeHexColor(
-        pick(const <String>['muted_text_color', 'secondary_text_color']),
+        pick(const <String>['muted_color', 'muted_text_color', 'secondary_text_color']),
         base.mutedTextColor,
       ),
       borderColor: normalizeHexColor(pick(const <String>['border_color']), base.borderColor),
       ctaBgColor: ctaBg,
-      ctaTextColor: normalizeHexColor(pick(const <String>['cta_text', 'cta_text_color']), base.ctaTextColor),
+      ctaTextColor: normalizeHexColor(pick(const <String>['cta_text', 'cta_text_color']), autoCtaText),
       ctaLabel: pick(const <String>['cta_label', 'cta_text_label']) ?? base.ctaLabel,
       accentColor: accent,
       badgeBgColor: normalizeHexColor(pick(const <String>['badge_bg', 'badge_bg_color']), base.badgeBgColor),
@@ -453,6 +491,7 @@ class AdsosStyleTokens {
       cornerRadius: parseDimension(pick(const <String>['border_radius', 'corner_radius']), base.cornerRadius, minVal: 0.0, maxVal: 32.0),
       padding: parseDimension(pick(const <String>['padding', 'card_padding']), base.padding, minVal: 4.0, maxVal: 32.0),
       countdownSeconds: parseCountdown(pick(const <String>['countdown_seconds', 'countdown_sec']), fallback: base.countdownSeconds),
+      fontFamily: pick(const <String>['font_family']) ?? '',
       layout: layout,
       rawTokens: Map<String, String>.unmodifiable(cleanTokens),
     );

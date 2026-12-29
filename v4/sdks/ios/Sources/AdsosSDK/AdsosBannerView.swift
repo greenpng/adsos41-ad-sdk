@@ -6,7 +6,7 @@ public enum AdsosMraidBridge {
     public static let version = "3.0"
     public static let sdkName = "AdsOS-iOS"
     public static let sdkVersion = "4.1.0"
-    public static let staticCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'"
+    public static let staticCSP = "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; media-src https: data: blob:; base-uri 'none'"
     // IR-15: Blocks http:/unsafe schemes while permitting https: creative scripts, styles, images, media, and connect beacons.
     public static let mraidCSP = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src https: data:; media-src https:; connect-src https:; font-src https: data:; base-uri 'none'; form-action 'none'"
 
@@ -616,10 +616,14 @@ public enum AdsosMraidBridge {
         let bodyHtml: String
         if let h = decision.html {
             bodyHtml = h
-        } else if let img = decision.imageUrl {
-            bodyHtml = "<img src=\"\(img)\" style=\"width:100%;height:100%;object-fit:contain;display:block\"/>"
+        } else if let vid = AdsosMraidBridge.isValidHttpsURL(decision.videoUrl)?.absoluteString {
+            let posterAttr = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl)?.absoluteString
+                .map { " poster=\"\(AdsosStyleTokens.escapeHTML($0))\"" } ?? ""
+            bodyHtml = "<video src=\"\(AdsosStyleTokens.escapeHTML(vid))\"\(posterAttr) playsinline muted autoplay loop style=\"width:100%;height:100%;object-fit:contain;display:block;background:#020617\"></video>"
+        } else if let img = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl)?.absoluteString {
+            bodyHtml = "<img src=\"\(AdsosStyleTokens.escapeHTML(img))\" style=\"width:100%;height:100%;object-fit:contain;display:block\"/>"
         } else if let bUrl = resolvedBundle {
-            bodyHtml = "<iframe src=\"\(bUrl.absoluteString)\" style=\"border:0;width:100%;height:100%;display:block\" sandbox=\"allow-scripts allow-popups allow-popups-to-escape-sandbox\" referrerpolicy=\"no-referrer\"></iframe>"
+            bodyHtml = "<iframe src=\"\(AdsosStyleTokens.escapeHTML(bUrl.absoluteString))\" style=\"border:0;width:100%;height:100%;display:block\" sandbox=\"allow-scripts allow-popups allow-popups-to-escape-sandbox\" referrerpolicy=\"no-referrer\"></iframe>"
         } else {
             bodyHtml = ""
         }
@@ -1105,8 +1109,14 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         feedbackActionsStack.addArrangedSubview(whyThisAdButton)
         feedbackActionsStack.addArrangedSubview(doNotSellButton)
 
+        let feedbackScroll = UIScrollView()
+        feedbackScroll.showsHorizontalScrollIndicator = false
+        feedbackScroll.showsVerticalScrollIndicator = false
+        feedbackScroll.translatesAutoresizingMaskIntoConstraints = false
+        feedbackScroll.addSubview(feedbackActionsStack)
+
         feedbackOverlay.addSubview(feedbackTitleLabel)
-        feedbackOverlay.addSubview(feedbackActionsStack)
+        feedbackOverlay.addSubview(feedbackScroll)
         feedbackOverlay.addSubview(feedbackDismissButton)
         feedbackOverlay.addSubview(feedbackConfirmationLabel)
         addSubview(feedbackOverlay)
@@ -1122,9 +1132,13 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             feedbackDismissButton.centerYAnchor.constraint(equalTo: feedbackOverlay.centerYAnchor),
             feedbackDismissButton.widthAnchor.constraint(equalToConstant: 28),
             feedbackDismissButton.heightAnchor.constraint(equalToConstant: 28),
-            feedbackActionsStack.leadingAnchor.constraint(greaterThanOrEqualTo: feedbackTitleLabel.trailingAnchor, constant: 6),
-            feedbackActionsStack.trailingAnchor.constraint(equalTo: feedbackDismissButton.leadingAnchor, constant: -4),
-            feedbackActionsStack.centerYAnchor.constraint(equalTo: feedbackOverlay.centerYAnchor),
+            feedbackScroll.leadingAnchor.constraint(equalTo: feedbackTitleLabel.trailingAnchor, constant: 6),
+            feedbackScroll.trailingAnchor.constraint(equalTo: feedbackDismissButton.leadingAnchor, constant: -4),
+            feedbackScroll.topAnchor.constraint(equalTo: feedbackOverlay.topAnchor),
+            feedbackScroll.bottomAnchor.constraint(equalTo: feedbackOverlay.bottomAnchor),
+            feedbackActionsStack.leadingAnchor.constraint(equalTo: feedbackScroll.contentLayoutGuide.leadingAnchor),
+            feedbackActionsStack.trailingAnchor.constraint(equalTo: feedbackScroll.contentLayoutGuide.trailingAnchor),
+            feedbackActionsStack.centerYAnchor.constraint(equalTo: feedbackScroll.frameLayoutGuide.centerYAnchor),
             feedbackConfirmationLabel.centerXAnchor.constraint(equalTo: feedbackOverlay.centerXAnchor),
             feedbackConfirmationLabel.centerYAnchor.constraint(equalTo: feedbackOverlay.centerYAnchor),
             feedbackConfirmationLabel.leadingAnchor.constraint(greaterThanOrEqualTo: feedbackOverlay.leadingAnchor, constant: 8),
@@ -1145,6 +1159,26 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
             attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 9.5, weight: .semibold)])
         )
         button.configuration = cfg
+    }
+
+    private func updateFeedbackChipTitle(_ button: UIButton, title: String) {
+        if var cfg = button.configuration {
+            cfg.attributedTitle = AttributedString(
+                title,
+                attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 9.5, weight: .semibold)])
+            )
+            button.configuration = cfg
+        } else {
+            button.setTitle(title, for: .normal)
+        }
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection),
+           let decision = activeDecision {
+            applyComplianceUI(decision)
+        }
     }
 
     private func applyComplianceUI(_ decision: AdsosClient.Decision) {
@@ -1178,14 +1212,14 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
 
         let showWhy = (comp?.why_this_ad_required ?? false) && !(comp?.why_this_ad_url ?? "").isEmpty
         whyThisAdButton.isHidden = !showWhy
-        whyThisAdButton.setTitle(pack["whyThisAd"] ?? "Why this ad", for: .normal)
+        updateFeedbackChipTitle(whyThisAdButton, title: pack["whyThisAd"] ?? "Why this ad")
 
         let showDNS = comp?.do_not_sell_link ?? false
         doNotSellButton.isHidden = !showDNS
-        doNotSellButton.setTitle(pack["doNotSell"] ?? "Do Not Sell", for: .normal)
+        updateFeedbackChipTitle(doNotSellButton, title: pack["doNotSell"] ?? "Do Not Sell")
 
         reportButton.isHidden = false
-        reportButton.setTitle(pack["reportOrMute"] ?? "Report", for: .normal)
+        updateFeedbackChipTitle(reportButton, title: pack["reportOrMute"] ?? "Report")
 
         let showClose = (comp?.one_click_close_required ?? false) || (decision.zoneControls?.closeable == true)
         pendingShowClose = showClose
@@ -1609,7 +1643,7 @@ public final class AdsosBannerView: UIView, WKNavigationDelegate {
         if activeBundleEntryURL == nil && deferComplianceReveal {
             let expectedReq = decision.requestId
             webView.evaluateJavaScript(
-                "(function(){var imgs=Array.from(document.images||[]);if(imgs.length===0)return true;return imgs.every(function(i){return i.complete&&i.naturalWidth>0;});})()"
+                "(function(){var imgs=Array.from(document.images||[]);var vids=Array.from(document.querySelectorAll('video')||[]);if(imgs.length===0&&vids.length===0)return true;var imgOk=imgs.every(function(i){return i.complete&&i.naturalWidth>0;});var vidOk=vids.every(function(v){return !v.error&&(v.readyState>=2||v.poster);});return imgOk&&vidOk;})()"
             ) { [weak self] result, _ in
                 Task { @MainActor [weak self] in
                     guard let self, !self.passbackActive, !self.assetLoaded, !self.renderFailed,

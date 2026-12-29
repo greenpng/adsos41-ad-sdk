@@ -636,7 +636,9 @@ test('Cocos Creator Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promo
     assert.match(watchingHtml, /Watch 3s for \+500 Gems/);
     assert.match(watchingHtml, /#059669/);
     assert.match(watchingHtml, /20px/);
-    assert.match(watchingHtml, /controls muted/);
+    assert.match(watchingHtml, /autoplay playsinline muted/);
+    assert.ok(!/\bcontrols\b/.test(watchingHtml), 'rewarded video must omit native scrub controls');
+    assert.match(watchingHtml, /data-adsos-rewarded-mute="1"/);
     await rew.tickCountdown(3000);
     const endHtml = rew.renderHtml();
     assert.match(endHtml, /\+500 Gems Unlocked ✓/);

@@ -31,16 +31,16 @@ function normalizeConsent(raw) {
 }
 
 var COMPLIANCE_I18N_LABELS = {
-  'zh-CN': { adLabel: '广告', whyThisAd: '为什么看到此广告', doNotSell: '请勿出售个人信息', aiLabel: '由AI生成', reportOrMute: '举报 / 屏蔽', feedbackSubmitted: '已提交反馈', closeAd: '关闭' },
-  'zh-TW': { adLabel: '廣告', whyThisAd: '為什麼看到此廣告', doNotSell: '請勿出售個人資訊', aiLabel: '由AI生成', reportOrMute: '檢舉 / 屏蔽', feedbackSubmitted: '已提交回饋', closeAd: '關閉' },
-  'en': { adLabel: 'Sponsored', whyThisAd: 'Why this ad', doNotSell: 'Do Not Sell My Info', aiLabel: 'AI-generated', reportOrMute: 'Report / Mute', feedbackSubmitted: 'Feedback submitted', closeAd: 'Close' },
-  'ja': { adLabel: '広告', whyThisAd: 'この広告について', doNotSell: '個人情報の販売を拒否', aiLabel: 'AI生成', reportOrMute: '報告 / 非表示', feedbackSubmitted: '送信しました', closeAd: '閉じる' },
-  'ko': { adLabel: '광고', whyThisAd: '이 광고 정보', doNotSell: '개인정보 판매 거부', aiLabel: 'AI 생성', reportOrMute: '신고 / 숨기기', feedbackSubmitted: '제출됨', closeAd: '닫기' },
-  'es': { adLabel: 'Publicidad', whyThisAd: 'Por qué este anuncio', doNotSell: 'No vender mi información', aiLabel: 'Generado por IA', reportOrMute: 'Reportar / Silenciar', feedbackSubmitted: 'Enviado', closeAd: 'Cerrar' },
-  'pt': { adLabel: 'Publicidade', whyThisAd: 'Por que este anúncio', doNotSell: 'Não vender minhas informações', aiLabel: 'Gerado por IA', reportOrMute: 'Denunciar / Silenciar', feedbackSubmitted: 'Enviado', closeAd: 'Fechar' },
-  'ru': { adLabel: 'Реклама', whyThisAd: 'Почему эта реклама', doNotSell: 'Не продавать данные', aiLabel: 'Создано ИИ', reportOrMute: 'Пожаловаться / Скрыть', feedbackSubmitted: 'Отправлено', closeAd: 'Закрыть' },
-  'de': { adLabel: 'Anzeige', whyThisAd: 'Warum diese Anzeige', doNotSell: 'Daten nicht verkaufen', aiLabel: 'KI-generiert', reportOrMute: 'Melden / Stummschalten', feedbackSubmitted: 'Gesendet', closeAd: 'Schließen' },
-  'fr': { adLabel: 'Publicité', whyThisAd: 'Pourquoi cette publicité', doNotSell: 'Ne pas vendre mes infos', aiLabel: 'Généré par IA', reportOrMute: 'Signaler / Masquer', feedbackSubmitted: 'Envoyé', closeAd: 'Fermer' }
+  'zh-CN': { adLabel: '广告', whyThisAd: '为什么看到此广告', doNotSell: '请勿出售个人信息', aiLabel: '由AI生成', reportOrMute: '举报 / 屏蔽', reportAd: '举报广告', muteAd: '屏蔽此广告', feedbackSubmitted: '已提交反馈', closeAd: '关闭' },
+  'zh-TW': { adLabel: '廣告', whyThisAd: '為什麼看到此廣告', doNotSell: '請勿出售個人資訊', aiLabel: '由AI生成', reportOrMute: '檢舉 / 屏蔽', reportAd: '檢舉廣告', muteAd: '屏蔽此廣告', feedbackSubmitted: '已提交回饋', closeAd: '關閉' },
+  'en': { adLabel: 'Sponsored', whyThisAd: 'Why this ad', doNotSell: 'Do Not Sell My Info', aiLabel: 'AI-generated', reportOrMute: 'Report / Mute', reportAd: 'Report ad', muteAd: 'Mute this ad', feedbackSubmitted: 'Feedback submitted', closeAd: 'Close' },
+  'ja': { adLabel: '広告', whyThisAd: 'この広告について', doNotSell: '個人情報の販売を拒否', aiLabel: 'AI生成', reportOrMute: '報告 / 非表示', reportAd: '広告を報告', muteAd: 'この広告を非表示', feedbackSubmitted: '送信しました', closeAd: '閉じる' },
+  'ko': { adLabel: '광고', whyThisAd: '이 광고 정보', doNotSell: '개인정보 판매 거부', aiLabel: 'AI 생성', reportOrMute: '신고 / 숨기기', reportAd: '광고 신고', muteAd: '이 광고 숨기기', feedbackSubmitted: '제출됨', closeAd: '닫기' },
+  'es': { adLabel: 'Publicidad', whyThisAd: 'Por qué este anuncio', doNotSell: 'No vender mi información', aiLabel: 'Generado por IA', reportOrMute: 'Reportar / Silenciar', reportAd: 'Reportar anuncio', muteAd: 'Silenciar anuncio', feedbackSubmitted: 'Enviado', closeAd: 'Cerrar' },
+  'pt': { adLabel: 'Publicidade', whyThisAd: 'Por que este anúncio', doNotSell: 'Não vender minhas informações', aiLabel: 'Gerado por IA', reportOrMute: 'Denunciar / Silenciar', reportAd: 'Denunciar anúncio', muteAd: 'Silenciar anúncio', feedbackSubmitted: 'Enviado', closeAd: 'Fechar' },
+  'ru': { adLabel: 'Реклама', whyThisAd: 'Почему эта реклама', doNotSell: 'Не продавать данные', aiLabel: 'Создано ИИ', reportOrMute: 'Пожаловаться / Скрыть', reportAd: 'Пожаловаться', muteAd: 'Скрыть рекламу', feedbackSubmitted: 'Отправлено', closeAd: 'Закрыть' },
+  'de': { adLabel: 'Anzeige', whyThisAd: 'Warum diese Anzeige', doNotSell: 'Daten nicht verkaufen', aiLabel: 'KI-generiert', reportOrMute: 'Melden / Stummschalten', reportAd: 'Anzeige melden', muteAd: 'Anzeige ausblenden', feedbackSubmitted: 'Gesendet', closeAd: 'Schließen' },
+  'fr': { adLabel: 'Publicité', whyThisAd: 'Pourquoi cette publicité', doNotSell: 'Ne pas vendre mes infos', aiLabel: 'Généré par IA', reportOrMute: 'Signaler / Masquer', reportAd: 'Signaler', muteAd: 'Masquer cette pub', feedbackSubmitted: 'Envoyé', closeAd: 'Fermer' }
 };
 
 function sanitizePassbackHtml(html) {
@@ -622,10 +622,35 @@ function resolveStyleTokens(style, opts) {
     var nv = sanitizeStyleTokenValue(raw[keys[i]]);
     if (nv) clean[nk] = nv;
   }
+  function parseLum(rawColor) {
+    var s = String(rawColor || '').trim().toLowerCase();
+    var r = 0, g = 0, b = 0;
+    var hx = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+    var rg = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
+    if (hx) {
+      var h = hx[1];
+      if (h.length === 3) { r = parseInt(h[0] + h[0], 16); g = parseInt(h[1] + h[1], 16); b = parseInt(h[2] + h[2], 16); }
+      else { r = parseInt(h.slice(0, 2), 16); g = parseInt(h.slice(2, 4), 16); b = parseInt(h.slice(4, 6), 16); }
+    } else if (rg) { r = Number(rg[1]); g = Number(rg[2]); b = Number(rg[3]); }
+    else return null;
+    function lin(v) { var c = v / 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  }
+  function contrastFor(bg, fb) {
+    var lum = parseLum(bg);
+    if (lum === null) return fb;
+    return (lum + 0.05) / (0.00881 + 0.05) >= 1.05 / (lum + 0.05) ? '#0f172a' : '#ffffff';
+  }
   var zc = resolveZoneControls(opts && (opts.zoneControls || opts.zone_controls));
-  var themeHint = (zc.themeMode === 'dark' || zc.themeMode === 'light') ? zc.themeMode : ((opts && opts.theme) || clean.theme || clean.mode || 'light');
+  var customBgHint = zc.bgColor || clean.bg_color || clean.bg || clean.background || clean.surface_color || '';
+  var customBgLum = customBgHint ? parseLum(customBgHint) : null;
+  var themeHint = (zc.themeMode === 'dark' || zc.themeMode === 'light')
+    ? zc.themeMode
+    : ((opts && opts.theme) || clean.theme || clean.mode || (customBgLum !== null && customBgLum < 0.22 ? 'dark' : 'light'));
   var theme = String(themeHint).toLowerCase() === 'dark' ? 'dark' : 'light';
   var isDark = theme === 'dark';
+  var ctaBg = zc.accentColor || clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8');
+  var rewardBg = clean.reward_bg || '#fbbf24';
   return {
     theme: theme,
     bgColor: zc.bgColor || clean.bg_color || clean.bg || clean.background || (isDark ? '#0f172a' : '#ffffff'),
@@ -634,12 +659,12 @@ function resolveStyleTokens(style, opts) {
     mutedColor: clean.muted_color || clean.muted || (isDark ? '#cbd5e1' : '#475569'),
     borderColor: clean.border_color || clean.border || (isDark ? '#334155' : '#e2e8f0'),
     borderRadius: (zc.borderRadiusPx != null ? (zc.borderRadiusPx + 'px') : '') || clean.border_radius || clean.radius || '12px',
-    ctaBg: zc.accentColor || clean.cta_bg || clean.ctabg || clean.accent_color || clean.accent || (isDark ? '#2563eb' : '#1d4ed8'),
-    ctaText: clean.cta_text || clean.cta_color || clean.ctatext || '#ffffff',
+    ctaBg: ctaBg,
+    ctaText: clean.cta_text || clean.cta_color || clean.ctatext || contrastFor(ctaBg, '#ffffff'),
     badgeBg: clean.badge_bg || 'rgba(15, 23, 42, 0.82)',
     badgeText: clean.badge_text || clean.badge_color || '#f8fafc',
-    rewardBg: clean.reward_bg || '#fbbf24',
-    rewardText: clean.reward_text || '#0f172a',
+    rewardBg: rewardBg,
+    rewardText: clean.reward_text || contrastFor(rewardBg, '#0f172a'),
     padding: clean.padding || '12px',
     fontFamily: zc.fontFamily || clean.font_family || '',
   };

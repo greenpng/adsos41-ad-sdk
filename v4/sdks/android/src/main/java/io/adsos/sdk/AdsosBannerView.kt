@@ -35,7 +35,7 @@ object AdsosMraidBridge {
     const val MRAID_VERSION = "3.0"
     const val SDK_NAME = "AdsOS-Android"
     const val SDK_VERSION = "4.1.0"
-    const val STATIC_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; base-uri 'none'"
+    const val STATIC_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; media-src https: data: blob:; base-uri 'none'"
     // IR-15: Blocks http:/unsafe schemes while permitting https: creative scripts, styles, images, media, and connect beacons.
     const val MRAID_CSP = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src https: data:; media-src https:; connect-src https:; font-src https: data:; base-uri 'none'; form-action 'none'"
 
@@ -581,10 +581,15 @@ object AdsosMraidBridge {
         val mraidEnabled = shouldEnableMraid(decision, allowRichMediaMraid)
         val csp = if (mraidEnabled) MRAID_CSP else STATIC_CSP
         val resolvedBundle = resolveBundleEntryUrl(decision.bundleUrl, decision.clickRedirectUrl ?: decision.clickUrl)
-        val bodyHtml = decision.html ?: if (!decision.imageUrl.isNullOrEmpty()) {
-            "<img src=\"${decision.imageUrl}\" style=\"width:100%;height:100%;object-fit:contain;display:block\"/>"
+        val safeVideo = decision.videoUrl?.takeIf { isValidHttpsUrl(it) }
+        val safeImage = decision.imageUrl?.takeIf { isValidHttpsUrl(it) }
+        val bodyHtml = decision.html ?: if (safeVideo != null) {
+            val posterAttr = safeImage?.let { " poster=\"${AdsosStyleTokens.escapeHtml(it)}\"" } ?: ""
+            "<video src=\"${AdsosStyleTokens.escapeHtml(safeVideo)}\"$posterAttr playsinline muted autoplay loop style=\"width:100%;height:100%;object-fit:contain;display:block;background:#020617\"></video>"
+        } else if (safeImage != null) {
+            "<img src=\"${AdsosStyleTokens.escapeHtml(safeImage)}\" style=\"width:100%;height:100%;object-fit:contain;display:block\"/>"
         } else if (resolvedBundle != null) {
-            "<iframe src=\"$resolvedBundle\" style=\"border:0;width:100%;height:100%;display:block\" sandbox=\"allow-scripts allow-popups allow-popups-to-escape-sandbox\" referrerpolicy=\"no-referrer\"></iframe>"
+            "<iframe src=\"${AdsosStyleTokens.escapeHtml(resolvedBundle)}\" style=\"border:0;width:100%;height:100%;display:block\" sandbox=\"allow-scripts allow-popups allow-popups-to-escape-sandbox\" referrerpolicy=\"no-referrer\"></iframe>"
         } else {
             ""
         }
@@ -1218,9 +1223,24 @@ class AdsosBannerView @JvmOverloads constructor(
             if (doc.mraidEnabled) {
                 addJavascriptInterface(MraidNativeInterface(), "__adsosMraidNative")
             } else if (resolvedBundleUrl == null) {
-                // Only attach full-banner tap interceptor for static non-MRAID/non-bundle creatives
-                // so internal MRAID/HTML5 touches are never hijacked before mraid.open().
-                setOnClickListener { handleCreativeTap(decision) }
+                // Only attach single full-banner tap interceptor (ACTION_UP without duplicate OnClickListener)
+                // for static non-MRAID/non-bundle creatives so internal MRAID/HTML5 touches are never hijacked.
+                var downX = 0f
+                var downY = 0f
+                setOnTouchListener { _, ev ->
+                    when (ev.action) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            downX = ev.x
+                            downY = ev.y
+                        }
+                        android.view.MotionEvent.ACTION_UP -> {
+                            if (kotlin.math.abs(ev.x - downX) < dp(12f) && kotlin.math.abs(ev.y - downY) < dp(12f)) {
+                                handleCreativeTap(decision)
+                            }
+                        }
+                    }
+                    false
+                }
             }
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -1291,33 +1311,35 @@ class AdsosBannerView @JvmOverloads constructor(
         compliancePillView = null
         complianceCloseView = null
         feedbackOverlayView = null
-        val comp = decision.compliance ?: return
+        val comp = decision.compliance
         val c = client ?: return
         val style = AdsosStyleTokens.resolve(decision)
         val strings = c.resolveComplianceUiStrings(decision, locale)
+        val isShortStrip = decision.height in 1..60
 
         // In-frame translucent corner pill (#B30F172A, 12dp radius) with 0dp banner height inflation.
+        // Rendered even when compliance metadata is omitted so commercial ad disclosure is never missing.
         val pill = LinearLayout(context).apply {
             tag = "adsos-compliance-pill"
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = buildPillDrawable(style.badgeBgColorInt(), 12f)
-            setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
+            setPadding(dp(if (isShortStrip) 6f else 8f), dp(if (isShortStrip) 1.5f else 2f), dp(if (isShortStrip) 6f else 8f), dp(if (isShortStrip) 1.5f else 2f))
         }
-        val adText = if (comp.adLabelRequired || comp.adLabelText.isNotEmpty()) {
+        val adText = if (comp != null && (comp.adLabelRequired || comp.adLabelText.isNotEmpty())) {
             strings["adLabel"] ?: comp.adLabelText.ifEmpty { "Ad" }
         } else {
-            "Ad"
+            strings["adLabel"] ?: "Ad"
         }
         pill.addView(TextView(context).apply {
             tag = "adsos-compliance-ad-label"
             text = adText
             setTextColor(style.badgeTextColorInt())
-            textSize = 10f
+            textSize = if (isShortStrip) 9.5f else 10f
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 0, dp(4f), 0)
         })
-        if (comp.aiGenerated) {
+        if (comp?.aiGenerated == true) {
             pill.addView(TextView(context).apply {
                 tag = "adsos-compliance-ai-label"
                 text = "· ${strings["aiLabel"] ?: comp.aiDisclosureText.ifEmpty { "AI" }}"
@@ -1348,10 +1370,10 @@ class AdsosBannerView @JvmOverloads constructor(
         )
         cornerRow.addView(pill, pillLp)
 
-        val showClose = comp.oneClickCloseRequired || (decision.zoneControls?.closeable == true)
+        val showClose = (comp?.oneClickCloseRequired == true) || (decision.zoneControls?.closeable == true)
         if (showClose) {
             val touchPx = dp(44f)
-            val delaySec = if (comp.oneClickCloseRequired) 0 else (decision.zoneControls?.closeDelaySec ?: 0).coerceIn(0, 5)
+            val delaySec = if (comp?.oneClickCloseRequired == true) 0 else (decision.zoneControls?.closeDelaySec ?: 0).coerceIn(0, 5)
             val closeTarget = FrameLayout(context).apply {
                 tag = "adsos-compliance-close"
                 contentDescription = strings["closeAd"] ?: "Close ad"
@@ -1361,7 +1383,7 @@ class AdsosBannerView @JvmOverloads constructor(
                 alpha = if (delaySec == 0) 1f else 0.45f
                 setOnClickListener {
                     if (!isEnabled) return@setOnClickListener
-                    visibility = View.GONE
+                    this@AdsosBannerView.visibility = View.GONE
                     if (!rendered && !renderFailed && !passbackActive) {
                         ioExecutor.execute { runCatching { c.releaseOnNoRender(decision, "user_closed") } }
                     }
@@ -1479,7 +1501,12 @@ class AdsosBannerView @JvmOverloads constructor(
                 setOnClickListener { closeFeedbackOverlay() }
             },
         )
-        panel.addView(chipsRow)
+        val scroller = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            addView(chipsRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+        panel.addView(scroller, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         feedbackOverlayView = panel
         addView(panel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }

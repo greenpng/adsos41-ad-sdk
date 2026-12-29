@@ -13,7 +13,12 @@ const COMPLIANCE_I18N_LABELS = {
     balanceLabel: '当前余额',
     startCta: '去完成',
     inProgressCta: '领取奖励',
+    verifyingCta: '验证中…',
     claimedCta: '已领取 ✓',
+    loadingText: '正在加载精选奖励任务…',
+    verifyingBanner: '正在核验任务奖励，请稍候…',
+    errorPrefix: '操作失败：',
+    copiedText: '已复制 ✓',
     availableSuffix: '项任务可领',
     emptyTitle: '暂无可用任务',
     emptySubtitle: '请稍后刷新查看最新奖励任务',
@@ -30,8 +35,13 @@ const COMPLIANCE_I18N_LABELS = {
     hallSubtitle: 'Complete quick tasks to earn instant rewards',
     balanceLabel: 'Reward Balance',
     startCta: 'Start',
-    inProgressCta: 'In Progress',
+    inProgressCta: 'Claim Reward',
+    verifyingCta: 'Verifying…',
     claimedCta: 'Claimed ✓',
+    loadingText: 'Loading reward offers…',
+    verifyingBanner: 'Verifying task completion…',
+    errorPrefix: 'Action failed: ',
+    copiedText: 'Copied ✓',
     availableSuffix: 'Offers Available',
     emptyTitle: 'No offers available right now',
     emptySubtitle: 'Check back soon for new reward tasks',
@@ -112,15 +122,63 @@ function pickToken(tokens, keys, fallback) {
   return fallback;
 }
 
+function parseRgbColor(color) {
+  const raw = String(color || '').trim();
+  const hex6 = raw.match(/^#([0-9a-f]{6})$/i);
+  if (hex6) {
+    const n = parseInt(hex6[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const hex3 = raw.match(/^#([0-9a-f]{3})$/i);
+  if (hex3) {
+    const s = hex3[1];
+    return [parseInt(s[0] + s[0], 16), parseInt(s[1] + s[1], 16), parseInt(s[2] + s[2], 16)];
+  }
+  const rgb = raw.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i);
+  if (rgb) {
+    return [
+      Math.max(0, Math.min(255, Number(rgb[1]))),
+      Math.max(0, Math.min(255, Number(rgb[2]))),
+      Math.max(0, Math.min(255, Number(rgb[3])))
+    ];
+  }
+  return null;
+}
+
+function relativeLuminance(rgb) {
+  const lin = rgb.map((ch) => {
+    const s = ch / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+}
+
+function contrastRatio(c1, c2) {
+  const rgb1 = parseRgbColor(c1);
+  const rgb2 = parseRgbColor(c2);
+  if (!rgb1 || !rgb2) return null;
+  const l1 = relativeLuminance(rgb1);
+  const l2 = relativeLuminance(rgb2);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function ensureWcagTextColor(bgColor, preferredText, minRatio) {
+  const threshold = typeof minRatio === 'number' ? minRatio : 4.5;
+  const bgRgb = parseRgbColor(bgColor);
+  if (!bgRgb) return preferredText || '#ffffff';
+  const prefRatio = preferredText ? contrastRatio(bgColor, preferredText) : null;
+  if (prefRatio !== null && prefRatio >= threshold) return preferredText;
+  const whiteRatio = contrastRatio(bgColor, '#ffffff') || 0;
+  const darkRatio = contrastRatio(bgColor, '#0f172a') || 0;
+  return darkRatio >= whiteRatio ? '#0f172a' : '#ffffff';
+}
+
 function isDarkHex(color) {
-  const m = String(color || '').trim().match(/^#([0-9a-f]{6})$/i);
-  if (!m) return false;
-  const n = parseInt(m[1], 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-  return lum < 0.35;
+  const rgb = parseRgbColor(color);
+  if (!rgb) return false;
+  return relativeLuminance(rgb) < 0.25;
 }
 
 function resolveZoneControls(source) {
@@ -167,6 +225,53 @@ function resolveRewardPolicy(raw) {
 }
 
 const hiddenOfferExpiry = new Map();
+const persistedClaimedEventIds = new Set();
+
+function claimedEventStorageKey(brandId, userId, eventId) {
+  return 'adsos_ow_claimed_ev_' + String(brandId || '') + '|' + String(userId || '') + '|' + String(eventId || '');
+}
+
+function isClaimedEventPersisted(brandId, userId, eventId) {
+  const eid = String(eventId || '').trim();
+  if (!eid) return false;
+  const key = claimedEventStorageKey(brandId, userId, eid);
+  if (persistedClaimedEventIds.has(key)) return true;
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.getItem === 'function') {
+      if (sessionStorage.getItem(key) === '1') {
+        persistedClaimedEventIds.add(key);
+        return true;
+      }
+    }
+  } catch (_) {}
+  return false;
+}
+
+function persistClaimedEvent(brandId, userId, eventId) {
+  const eid = String(eventId || '').trim();
+  if (!eid) return;
+  const key = claimedEventStorageKey(brandId, userId, eid);
+  persistedClaimedEventIds.add(key);
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.setItem === 'function') {
+      sessionStorage.setItem(key, '1');
+    }
+  } catch (_) {}
+}
+
+function clearClaimedOffers() {
+  persistedClaimedEventIds.clear();
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.removeItem === 'function' && typeof sessionStorage.length === 'number') {
+      const toRemove = [];
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
+        if (k && k.indexOf('adsos_ow_claimed_ev_') === 0) toRemove.push(k);
+      }
+      for (let i = 0; i < toRemove.length; i++) sessionStorage.removeItem(toRemove[i]);
+    }
+  } catch (_) {}
+}
 
 function offerHideKey(offer) {
   if (!offer || typeof offer !== 'object') return '';
@@ -274,20 +379,29 @@ function resolveOfferwallStyleTokens(style, opts) {
       };
 
   const zcRadius = zc.borderRadiusPx != null ? (zc.borderRadiusPx + 'px') : '';
+  const resolvedCtaBg = zc.accentColor || pickToken(tokens, ['cta_bg', 'ctabg', 'accent_color', 'accent', 'primary_color'], defaults.ctaBg);
+  const rawCtaText = pickToken(tokens, ['cta_text', 'cta_color', 'ctatext'], defaults.ctaText);
+  const resolvedCtaText = ensureWcagTextColor(resolvedCtaBg, rawCtaText, 4.5);
+  const resolvedClaimedBg = pickToken(tokens, ['claimed_bg', 'success_bg'], defaults.claimedBg);
+  const resolvedClaimedText = ensureWcagTextColor(resolvedClaimedBg, pickToken(tokens, ['claimed_text', 'success_text'], defaults.claimedText), 4.5);
+  const resolvedInProgBg = pickToken(tokens, ['in_progress_bg', 'warning_bg'], defaults.inProgressBg);
+  const resolvedInProgText = ensureWcagTextColor(resolvedInProgBg, pickToken(tokens, ['in_progress_text', 'warning_text'], defaults.inProgressText), 4.5);
+  const resolvedSurface = pickToken(tokens, ['surface_color', 'card_bg', 'panel_bg'], defaults.surfaceColor);
+  const resolvedText = ensureWcagTextColor(resolvedSurface, zc.textColor || pickToken(tokens, ['text_color', 'text', 'color', 'fg_color'], defaults.textColor), 4.5);
   return {
     theme,
     bgColor: zc.bgColor || pickToken(tokens, ['bg_color', 'bg', 'background'], defaults.bgColor),
-    surfaceColor: pickToken(tokens, ['surface_color', 'card_bg', 'panel_bg'], defaults.surfaceColor),
-    textColor: zc.textColor || pickToken(tokens, ['text_color', 'text', 'color', 'fg_color'], defaults.textColor),
+    surfaceColor: resolvedSurface,
+    textColor: resolvedText,
     mutedColor: pickToken(tokens, ['muted_color', 'muted', 'secondary_text'], defaults.mutedColor),
     borderColor: pickToken(tokens, ['border_color', 'border'], defaults.borderColor),
     borderRadius: zcRadius || pickToken(tokens, ['border_radius', 'radius'], defaults.borderRadius),
-    ctaBg: zc.accentColor || pickToken(tokens, ['cta_bg', 'ctabg', 'accent_color', 'accent', 'primary_color'], defaults.ctaBg),
-    ctaText: pickToken(tokens, ['cta_text', 'cta_color', 'ctatext'], defaults.ctaText),
-    claimedBg: pickToken(tokens, ['claimed_bg', 'success_bg'], defaults.claimedBg),
-    claimedText: pickToken(tokens, ['claimed_text', 'success_text'], defaults.claimedText),
-    inProgressBg: pickToken(tokens, ['in_progress_bg', 'warning_bg'], defaults.inProgressBg),
-    inProgressText: pickToken(tokens, ['in_progress_text', 'warning_text'], defaults.inProgressText),
+    ctaBg: resolvedCtaBg,
+    ctaText: resolvedCtaText,
+    claimedBg: resolvedClaimedBg,
+    claimedText: resolvedClaimedText,
+    inProgressBg: resolvedInProgBg,
+    inProgressText: resolvedInProgText,
     badgeBg: pickToken(tokens, ['badge_bg'], defaults.badgeBg),
     badgeText: pickToken(tokens, ['badge_text', 'badge_color'], defaults.badgeText),
     tagBg: pickToken(tokens, ['tag_bg'], defaults.tagBg),
@@ -406,7 +520,7 @@ function renderOfferwallHtml(offers, opts) {
   const rawList = Array.isArray(offers) ? offers : [];
   const firstOfferStyle = rawList.find((item) => item && item.style)?.style || null;
   const firstOfferZoneControls = rawList.find((item) => item && (item.zoneControls || item.zone_controls));
-  const tokens = resolveOfferwallStyleTokens(o.style || firstOfferStyle, Object.assign({}, o, {
+  const tokens = resolveOfferwallStyleTokens(o.style || o.styleTokens || firstOfferStyle, Object.assign({}, o, {
     zoneControls: o.zoneControls || o.zone_controls || (firstOfferZoneControls && (firstOfferZoneControls.zoneControls || firstOfferZoneControls.zone_controls)) || null
   }));
   const currency = String(o.currency || 'Coins');
@@ -422,6 +536,17 @@ function renderOfferwallHtml(offers, opts) {
   const balanceText = escapeHtml(formatBalance(o.balance || 0, currency));
   const maxWidth = sanitizeStyleTokenValue(o.maxWidth || '480px') || '480px';
   const openFeedbackId = String(o.openFeedbackOfferId || '');
+  const verifyingOfferId = String(o.verifyingOfferId || '');
+  const copiedPromoCode = String(o.copiedPromoCode || '');
+  const loadingState = Boolean(o.loading);
+  const errorMessage = String(o.errorMessage || '').trim();
+  const statusBannerHtml = errorMessage
+    ? '<div class="adsos-ow-banner adsos-ow-banner--error" role="status" aria-live="polite" data-adsos-ow-error="1">' + escapeHtml(labels.errorPrefix + errorMessage) + '</div>'
+    : (verifyingOfferId
+      ? '<div class="adsos-ow-banner adsos-ow-banner--info" role="status" aria-live="polite" data-adsos-ow-verifying="1">' + escapeHtml(labels.verifyingBanner) + '</div>'
+      : (loadingState
+        ? '<div class="adsos-ow-banner adsos-ow-banner--info" role="status" aria-live="polite" data-adsos-ow-loading="1">' + escapeHtml(labels.loadingText) + '</div>'
+        : ''));
 
   const iconGradients = [
     'linear-gradient(135deg, #1d4ed8 0%, #3b82f6 100%)',
@@ -432,27 +557,31 @@ function renderOfferwallHtml(offers, opts) {
 
   const cardsHtml = normalized.length === 0
     ? '<div class="adsos-ow-empty">' +
-        '<div class="adsos-ow-empty-title">' + escapeHtml(labels.emptyTitle) + '</div>' +
+        '<div class="adsos-ow-empty-title">' + escapeHtml(loadingState ? labels.loadingText : labels.emptyTitle) + '</div>' +
         '<div class="adsos-ow-empty-sub">' + escapeHtml(labels.emptySubtitle) + '</div>' +
         '<button type="button" class="adsos-ow-refresh-btn" data-adsos-ow-refresh="1">' + escapeHtml(labels.refreshLabel) + '</button>' +
       '</div>'
     : normalized.map((offer, idx) => {
         const isClaimed = offer.status === 'claimed';
+        const isVerifying = verifyingOfferId && verifyingOfferId === offer.id;
         const isInProgress = offer.status === 'in_progress';
         const stateText = isClaimed
           ? labels.claimedCta
-          : (isInProgress ? labels.inProgressCta : labels.startCta);
+          : (isVerifying ? labels.verifyingCta : (isInProgress ? labels.inProgressCta : labels.startCta));
         const ctaClass = isClaimed
           ? 'adsos-ow-cta adsos-ow-cta--claimed'
           : (isInProgress ? 'adsos-ow-cta adsos-ow-cta--progress' : 'adsos-ow-cta adsos-ow-cta--start');
+        const iconFallbackDiv = '<div class="adsos-ow-icon-fallback" style="background:' + iconGradients[idx % iconGradients.length] + '">' + escapeHtml(offer.initials) + '</div>';
         const iconHtml = offer.iconUrl
-          ? '<img class="adsos-ow-icon-img" src="' + escapeHtml(offer.iconUrl) + '" alt="' + escapeHtml(offer.brandName) + '" width="52" height="52" loading="lazy" />'
-          : '<div class="adsos-ow-icon-fallback" style="background:' + iconGradients[idx % iconGradients.length] + '">' + escapeHtml(offer.initials) + '</div>';
+          ? '<img class="adsos-ow-icon-img" src="' + escapeHtml(offer.iconUrl) + '" alt="' + escapeHtml(offer.brandName) + '" width="52" height="52" loading="lazy" onerror="this.style.display=\'none\';if(this.nextElementSibling)this.nextElementSibling.style.display=\'flex\';" />' +
+            '<div class="adsos-ow-icon-fallback" style="display:none;background:' + iconGradients[idx % iconGradients.length] + '">' + escapeHtml(offer.initials) + '</div>'
+          : iconFallbackDiv;
         const stepsHtml = offer.steps.slice(0, 3).map((step) =>
           '<span class="adsos-ow-step-tag">' + escapeHtml(step) + '</span>'
         ).join('');
+        const isCopied = Boolean(offer.promoCode && copiedPromoCode === offer.promoCode);
         const promoHtml = offer.promoCode
-          ? '<span class="adsos-ow-promo-pill" data-adsos-promo-code="' + escapeHtml(offer.promoCode) + '">Code: ' + escapeHtml(offer.promoCode) + '</span>'
+          ? '<button type="button" class="adsos-ow-promo-pill" data-adsos-promo-code="' + escapeHtml(offer.promoCode) + '" data-adsos-ow-copy-promo="' + escapeHtml(offer.promoCode) + '" aria-label="Copy promo code ' + escapeHtml(offer.promoCode) + '">' + (isCopied ? escapeHtml(labels.copiedText) : ('Code: ' + escapeHtml(offer.promoCode))) + '</button>'
           : '';
         const adBadgeText = escapeHtml(offer.adLabel || labels.adLabel);
         const showMenu = openFeedbackId && openFeedbackId === offer.id;
@@ -466,7 +595,7 @@ function renderOfferwallHtml(offers, opts) {
               '<div class="adsos-ow-card-body">' +
                 '<div class="adsos-ow-card-meta">' +
                   '<span class="adsos-ow-brand">' + escapeHtml(offer.brandName) + '</span>' +
-                  '<button type="button" class="adsos-ow-adchoices-btn" data-adsos-ow-menu-toggle="' + escapeHtml(offer.id) + '" aria-label="' + adBadgeText + ' info">' + adBadgeText + ' · ⓘ</button>' +
+                  '<button type="button" class="adsos-ow-adchoices-btn" data-adsos-ow-menu-toggle="' + escapeHtml(offer.id) + '" aria-expanded="' + (showMenu ? 'true' : 'false') + '" aria-label="' + adBadgeText + ' info">' + adBadgeText + ' · ⓘ</button>' +
                 '</div>' +
                 '<h3 class="adsos-ow-card-title">' + escapeHtml(offer.title) + '</h3>' +
                 '<p class="adsos-ow-card-subtitle">' + escapeHtml(offer.subtitle) + '</p>' +
@@ -474,7 +603,7 @@ function renderOfferwallHtml(offers, opts) {
             '</div>' +
             '<div class="adsos-ow-card-footer">' +
               '<div class="adsos-ow-steps">' + stepsHtml + promoHtml + '</div>' +
-              '<button type="button" class="' + ctaClass + '" data-adsos-ow-cta="' + escapeHtml(offer.id) + '" data-adsos-status="' + escapeHtml(offer.status) + '"' + (isClaimed ? ' disabled' : '') + '>' +
+              '<button type="button" class="' + ctaClass + '" data-adsos-ow-cta="' + escapeHtml(offer.id) + '" data-adsos-status="' + escapeHtml(offer.status) + '"' + (isClaimed || isVerifying ? ' disabled' : '') + '>' +
                 '<span class="adsos-ow-cta-reward">' + escapeHtml(offer.rewardLabel) + '</span>' +
                 '<span class="adsos-ow-cta-state">' + escapeHtml(stateText) + '</span>' +
               '</button>' +
@@ -491,7 +620,7 @@ function renderOfferwallHtml(offers, opts) {
   const css = [
     '.adsos-ow-root{box-sizing:border-box;width:100%;max-width:' + maxWidth + ';margin:0 auto;padding:12px;background:' + tokens.bgColor + ';color:' + tokens.textColor + ';font-family:' + tokens.fontFamily + ';border-radius:' + tokens.borderRadius + ';overflow-x:hidden;}',
     '.adsos-ow-root *,.adsos-ow-root *::before,.adsos-ow-root *::after{box-sizing:border-box;}',
-    '.adsos-ow-header{background:' + tokens.headerBg + ';color:' + tokens.headerText + ';border-radius:12px;padding:16px;margin-bottom:12px;box-shadow:0 6px 18px rgba(15,23,42,0.16);}',
+    '.adsos-ow-header{background-color:' + (tokens.theme === 'dark' ? '#0f172a' : '#1e3a8a') + ';background-image:' + tokens.headerBg + ';color:' + tokens.headerText + ';border-radius:12px;padding:16px;margin-bottom:12px;box-shadow:0 6px 18px rgba(15,23,42,0.16);}',
     '.adsos-ow-header-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;}',
     '.adsos-ow-title{margin:0;font-size:18px;font-weight:700;line-height:1.25;color:' + tokens.headerText + ';}',
     '.adsos-ow-subtitle{margin:4px 0 0;font-size:12px;line-height:1.4;color:' + tokens.headerSubtext + ';}',
@@ -500,35 +629,38 @@ function renderOfferwallHtml(offers, opts) {
     '.adsos-ow-balance-val{font-size:17px;font-weight:800;line-height:1.2;color:' + tokens.balancePillText + ';margin-top:2px;}',
     '.adsos-ow-header-stats{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:11px;font-weight:600;color:' + tokens.headerSubtext + ';}',
     '.adsos-ow-stat-chip{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;background:rgba(15,23,42,0.28);color:' + tokens.headerText + ';}',
+    '.adsos-ow-banner{margin-bottom:10px;padding:8px 12px;border-radius:10px;font-size:12px;font-weight:600;line-height:1.4;}',
+    '.adsos-ow-banner--info{background:rgba(29,78,216,0.12);color:' + tokens.textColor + ';border:1px solid ' + tokens.borderColor + ';}',
+    '.adsos-ow-banner--error{background:#fef2f2;color:#991b1b;border:1px solid #fecaca;}',
     '.adsos-ow-list{display:flex;flex-direction:column;gap:10px;}',
     '.adsos-ow-card{position:relative;background:' + tokens.surfaceColor + ';border:1px solid ' + tokens.borderColor + ';border-radius:12px;padding:12px;box-shadow:0 2px 8px rgba(15,23,42,0.06);}',
     '.adsos-ow-card-top{display:flex;align-items:flex-start;gap:12px;}',
-    '.adsos-ow-icon-wrap{flex:0 0 52px;width:52px;height:52px;border-radius:12px;overflow:hidden;}',
-    '.adsos-ow-icon-img{display:block;width:52px;height:52px;object-fit:cover;border-radius:12px;}',
+    '.adsos-ow-icon-wrap{flex:0 0 52px;width:52px;height:52px;border-radius:12px;overflow:hidden;background:' + tokens.tagBg + ';}',
+    '.adsos-ow-icon-img{display:block;width:52px;height:52px;object-fit:contain;border-radius:12px;}',
     '.adsos-ow-icon-fallback{width:52px;height:52px;border-radius:12px;display:flex;align-items:center;justify-content:center;color:#ffffff;font-weight:800;font-size:18px;letter-spacing:0.02em;}',
     '.adsos-ow-card-body{flex:1 1 auto;min-width:0;}',
     '.adsos-ow-card-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:3px;}',
     '.adsos-ow-brand{font-size:11px;font-weight:600;color:' + tokens.mutedColor + ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-    '.adsos-ow-adchoices-btn{border:0;cursor:pointer;padding:2px 7px;border-radius:999px;background:' + tokens.badgeBg + ';color:' + tokens.badgeText + ';font-size:10px;font-weight:600;line-height:1.4;white-space:nowrap;}',
-    '.adsos-ow-card-title{margin:0;font-size:15px;font-weight:700;line-height:1.3;color:' + tokens.textColor + ';}',
-    '.adsos-ow-card-subtitle{margin:3px 0 0;font-size:12px;line-height:1.4;color:' + tokens.mutedColor + ';}',
+    '.adsos-ow-adchoices-btn{border:0;cursor:pointer;display:inline-flex;align-items:center;min-height:44px;padding:6px 12px;border-radius:999px;background:' + tokens.badgeBg + ';color:' + tokens.badgeText + ';font-size:11px;font-weight:600;line-height:1.2;white-space:nowrap;}',
+    '.adsos-ow-card-title{margin:0;font-size:15px;font-weight:700;line-height:1.3;color:' + tokens.textColor + ';overflow-wrap:anywhere;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}',
+    '.adsos-ow-card-subtitle{margin:3px 0 0;font-size:12px;line-height:1.4;color:' + tokens.mutedColor + ';overflow-wrap:anywhere;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}',
     '.adsos-ow-card-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid ' + tokens.borderColor + ';flex-wrap:wrap;}',
     '.adsos-ow-steps{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1 1 160px;min-width:0;}',
     '.adsos-ow-step-tag{display:inline-flex;align-items:center;padding:3px 8px;border-radius:999px;background:' + tokens.tagBg + ';color:' + tokens.tagText + ';font-size:11px;font-weight:500;line-height:1.3;}',
-    '.adsos-ow-promo-pill{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;background:#fef3c7;color:#0f172a;border:1px dashed #d97706;font-size:11px;font-weight:800;line-height:1.3;letter-spacing:0.02em;}',
-    '.adsos-ow-cta{border:0;cursor:pointer;display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:700;line-height:1.2;white-space:nowrap;transition:transform 0.12s ease,opacity 0.12s ease;}',
+    '.adsos-ow-promo-pill{cursor:pointer;display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;background:#fef3c7;color:#0f172a;border:1px dashed #d97706;font-size:11px;font-weight:800;line-height:1.3;letter-spacing:0.02em;}',
+    '.adsos-ow-cta{border:0;cursor:pointer;display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:8px 16px;border-radius:999px;font-size:12px;font-weight:700;line-height:1.2;white-space:nowrap;transition:transform 0.12s ease,opacity 0.12s ease;}',
     '.adsos-ow-cta--start{background:' + tokens.ctaBg + ';color:' + tokens.ctaText + ';}',
     '.adsos-ow-cta--progress{background:' + tokens.inProgressBg + ';color:' + tokens.inProgressText + ';}',
     '.adsos-ow-cta--claimed{background:' + tokens.claimedBg + ';color:' + tokens.claimedText + ';cursor:default;opacity:0.95;}',
     '.adsos-ow-cta-reward{font-weight:800;}',
-    '.adsos-ow-cta-state{padding-left:6px;border-left:1px solid rgba(255,255,255,0.35);font-weight:600;}',
+    '.adsos-ow-cta-state{padding-left:6px;border-left:1px solid currentColor;font-weight:600;opacity:0.92;}',
     '.adsos-ow-feedback-menu{margin-top:8px;padding:8px;border-radius:10px;background:' + tokens.tagBg + ';border:1px solid ' + tokens.borderColor + ';display:flex;align-items:center;gap:8px;flex-wrap:wrap;}',
     '.adsos-ow-feedback-menu[hidden]{display:none;}',
-    '.adsos-ow-fb-item{border:1px solid ' + tokens.borderColor + ';background:' + tokens.surfaceColor + ';color:' + tokens.textColor + ';border-radius:8px;padding:5px 10px;font-size:11px;font-weight:600;text-decoration:none;cursor:pointer;}',
+    '.adsos-ow-fb-item{border:1px solid ' + tokens.borderColor + ';background:' + tokens.surfaceColor + ';color:' + tokens.textColor + ';border-radius:8px;min-height:44px;padding:6px 12px;font-size:11px;font-weight:600;text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;}',
     '.adsos-ow-empty{background:' + tokens.surfaceColor + ';border:1px solid ' + tokens.borderColor + ';border-radius:12px;padding:24px 16px;text-align:center;}',
     '.adsos-ow-empty-title{font-size:15px;font-weight:700;color:' + tokens.textColor + ';}',
     '.adsos-ow-empty-sub{font-size:12px;color:' + tokens.mutedColor + ';margin-top:4px;}',
-    '.adsos-ow-refresh-btn{margin-top:12px;border:0;cursor:pointer;padding:8px 16px;border-radius:999px;background:' + tokens.ctaBg + ';color:' + tokens.ctaText + ';font-size:12px;font-weight:700;}'
+    '.adsos-ow-refresh-btn{margin-top:12px;border:0;cursor:pointer;min-height:44px;padding:10px 18px;border-radius:999px;background:' + tokens.ctaBg + ';color:' + tokens.ctaText + ';font-size:12px;font-weight:700;}'
   ].join('');
 
   return (
@@ -550,6 +682,7 @@ function renderOfferwallHtml(offers, opts) {
           '<span class="adsos-ow-stat-chip" data-adsos-ow-claimed="' + claimedCount + '">' + claimedCount + ' ' + escapeHtml(labels.claimedCta) + '</span>' +
         '</div>' +
       '</header>' +
+      statusBannerHtml +
       '<div class="adsos-ow-list">' + cardsHtml + '</div>' +
     '</section>'
   );
@@ -597,6 +730,10 @@ function mountOfferwall(container, client, opts) {
     theme: o.theme || '',
     style: o.style || null,
     openFeedbackOfferId: '',
+    verifyingOfferId: '',
+    copiedPromoCode: '',
+    loading: false,
+    errorMessage: '',
     destroyed: false
   };
 
@@ -606,7 +743,11 @@ function mountOfferwall(container, client, opts) {
       balance: state.balance,
       theme: state.theme || o.theme,
       style: state.style || o.style,
-      openFeedbackOfferId: state.openFeedbackOfferId
+      openFeedbackOfferId: state.openFeedbackOfferId,
+      verifyingOfferId: state.verifyingOfferId,
+      copiedPromoCode: state.copiedPromoCode,
+      loading: state.loading,
+      errorMessage: state.errorMessage
     }));
     if ('innerHTML' in container) {
       container.innerHTML = html;
@@ -614,20 +755,36 @@ function mountOfferwall(container, client, opts) {
     return html;
   }
 
+  const claimedOffersByKey = new Map();
+
   async function refresh() {
     if (!client || typeof client.requestOffer !== 'function') {
       render();
       return state.offers;
     }
-    const resp = await client.requestOffer({
-      siteId: o.siteId || '',
-      zoneId: o.zoneId || '',
-      publisherId: o.publisherId || '',
-      userId: o.userId || o.userKey || '',
-      brandId: o.brandId,
-      language: o.locale || o.language || 'en',
-      consent: o.consent
-    });
+    state.loading = true;
+    state.errorMessage = '';
+    render();
+    let resp = null;
+    try {
+      resp = await client.requestOffer({
+        siteId: o.siteId || '',
+        zoneId: o.zoneId || '',
+        publisherId: o.publisherId || '',
+        userId: o.userId || o.userKey || '',
+        brandId: o.brandId,
+        language: o.locale || o.language || 'en',
+        consent: o.consent
+      });
+    } catch (err) {
+      if (state.destroyed) return state.offers;
+      state.loading = false;
+      state.errorMessage = (err && err.message) ? String(err.message) : 'network_error';
+      render();
+      return state.offers;
+    }
+    if (state.destroyed) return state.offers;
+    state.loading = false;
     if (resp && resp.status === 200 && resp.body) {
       const list = Array.isArray(resp.body.offers)
         ? resp.body.offers
@@ -635,6 +792,25 @@ function mountOfferwall(container, client, opts) {
       const valid = list.filter(Boolean).map((item, i) => normalizeOffer(item, i, currency));
       if (valid.length > 0) {
         if (!state.style && valid[0].style) state.style = valid[0].style;
+        // Wave 42 R-05: Never allow refresh() to regress an already-claimed task back to available!
+        const prevClaimed = new Map(claimedOffersByKey);
+        for (let i = 0; i < state.offers.length; i++) {
+          const prev = state.offers[i];
+          if (prev && prev.status === 'claimed') {
+            if (prev.id) prevClaimed.set(prev.id, prev.claimedEventId || '');
+            if (prev.taskId) prevClaimed.set(prev.taskId, prev.claimedEventId || '');
+          }
+        }
+        for (let i = 0; i < valid.length; i++) {
+          const item = valid[i];
+          const claimedEv = prevClaimed.has(item.id)
+            ? prevClaimed.get(item.id)
+            : (prevClaimed.has(item.taskId) ? prevClaimed.get(item.taskId) : null);
+          if (claimedEv !== null && claimedEv !== undefined) {
+            item.status = 'claimed';
+            if (claimedEv) item.claimedEventId = claimedEv;
+          }
+        }
         state.offers = valid;
       }
     }
@@ -682,9 +858,13 @@ function mountOfferwall(container, client, opts) {
     }
     // Wave 42 R-05: Require an explicit submitTaskCallback transport; never mark claimed without confirmed receipt.
     if (!client || typeof client.submitTaskCallback !== 'function') {
+      state.errorMessage = 'missing_submit_handler';
       render();
       return { offer, callbackResp: null, ok: false, reason: 'missing_submit_handler' };
     }
+    state.verifyingOfferId = offer.id;
+    state.errorMessage = '';
+    render();
     const work = (async () => {
       let callbackResp = null;
       try {
@@ -702,9 +882,12 @@ function mountOfferwall(container, client, opts) {
           signature: ext.signature || offer.signature || ''
         });
       } catch (_) {
+        if (state.verifyingOfferId === offer.id) state.verifyingOfferId = '';
+        state.errorMessage = 'transport_error';
         render();
         return { offer, callbackResp: null, ok: false, reason: 'transport_error' };
       }
+      if (state.verifyingOfferId === offer.id) state.verifyingOfferId = '';
       const st = callbackResp && typeof callbackResp.status === 'number' ? callbackResp.status : 0;
       const body = callbackResp && callbackResp.body && typeof callbackResp.body === 'object' && !Array.isArray(callbackResp.body)
         ? callbackResp.body
@@ -723,24 +906,45 @@ function mountOfferwall(container, client, opts) {
         respEventId !== ''
       );
       if (!okResp) {
+        state.errorMessage = (body && body.error) ? String(body.error) : 'unconfirmed_receipt';
         render();
         return { offer, callbackResp, ok: false, reason: 'unconfirmed_receipt' };
       }
       if (state.destroyed) {
         return { offer, callbackResp, ok: false, reason: 'session_destroyed' };
       }
-      if (offer.status === 'claimed' || claimedEventIds.has(respEventId)) {
+      const brandScope = String(o.brandId || (client && client.brandId) || '').trim();
+      const userScope = respUserId || uid;
+      const alreadyClaimedGlobally = isClaimedEventPersisted(brandScope, userScope, respEventId);
+      if (offer.status === 'claimed' || claimedEventIds.has(respEventId) || alreadyClaimedGlobally) {
         offer.status = 'claimed';
         offer.claimedEventId = offer.claimedEventId || respEventId;
-        return { offer, callbackResp, ok: true, replay: true };
+        claimedEventIds.add(respEventId);
+        claimedOffersByKey.set(offer.id, offer.claimedEventId);
+        claimedOffersByKey.set(offer.taskId, offer.claimedEventId);
+        const liveRef = findOffer(offer.id) || findOffer(offer.taskId);
+        if (liveRef) {
+          liveRef.status = 'claimed';
+          liveRef.claimedEventId = liveRef.claimedEventId || respEventId;
+        }
+        render();
+        return { offer: liveRef || offer, callbackResp, ok: true, replay: true };
       }
       claimedEventIds.add(respEventId);
+      persistClaimedEvent(brandScope, userScope, respEventId);
       offer.claimedEventId = respEventId;
       offer.status = 'claimed';
+      claimedOffersByKey.set(offer.id, respEventId);
+      claimedOffersByKey.set(offer.taskId, respEventId);
+      const liveRef = findOffer(offer.id) || findOffer(offer.taskId);
+      if (liveRef && liveRef !== offer) {
+        liveRef.claimedEventId = respEventId;
+        liveRef.status = 'claimed';
+      }
       state.balance = Number((state.balance + offer.rewardAmount).toFixed(2));
       render();
-      if (typeof o.onOfferClaimed === 'function') o.onOfferClaimed(offer, callbackResp);
-      return { offer, callbackResp, ok: true };
+      if (typeof o.onOfferClaimed === 'function') o.onOfferClaimed(liveRef || offer, callbackResp);
+      return { offer: liveRef || offer, callbackResp, ok: true };
     })();
     const tracked = work.finally(() => {
       if (inFlightOffers.get(key) === tracked) {
@@ -779,6 +983,21 @@ function mountOfferwall(container, client, opts) {
   function onClick(ev) {
     const target = ev && ev.target && typeof ev.target.closest === 'function' ? ev.target : null;
     if (!target) return;
+    const copyPromoBtn = target.closest('[data-adsos-ow-copy-promo]');
+    if (copyPromoBtn) {
+      const code = copyPromoBtn.getAttribute('data-adsos-ow-copy-promo') || '';
+      if (code) {
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            void navigator.clipboard.writeText(code);
+          }
+        } catch (_) {}
+        state.copiedPromoCode = code;
+        render();
+        if (typeof o.onPromoCopy === 'function') o.onPromoCopy(code);
+      }
+      return;
+    }
     const toggleBtn = target.closest('[data-adsos-ow-menu-toggle]');
     if (toggleBtn) {
       const id = toggleBtn.getAttribute('data-adsos-ow-menu-toggle') || '';
@@ -965,6 +1184,7 @@ module.exports = {
   isOfferHidden,
   recordOfferClickHide,
   clearHiddenOffers,
+  clearClaimedOffers,
   resolveOfferwallStyleTokens,
   renderOfferwallHtml,
   mountOfferwall

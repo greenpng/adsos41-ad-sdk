@@ -68,11 +68,15 @@ test('Offerwall renderOfferwallHtml renders commercial task hall with light/dark
   assert.match(lightHtml, /\+500 Coins/);
   assert.match(lightHtml, /\+\$1\.50/);
   assert.match(lightHtml, /Claimed ✓/);
-  assert.match(lightHtml, /In Progress/);
+  assert.match(lightHtml, /Claim Reward/);
   assert.match(lightHtml, /Sponsored · ⓘ/);
   assert.match(lightHtml, /#1e40af/);
   assert.ok(!lightHtml.includes('<script>evil()</script>'), 'raw script must be HTML-escaped');
   assert.ok(!lightHtml.includes('javascript:alert(1)'), 'unsafe URLs/tokens must be stripped');
+
+  // WCAG auto-contrast: light pastel CTA background MUST flip ctaText to dark #0f172a (>=4.5:1)
+  const pastelTokens = resolveOfferwallStyleTokens({ tokens: { cta_bg: '#fef08a' } });
+  assert.equal(pastelTokens.ctaText, '#0f172a', 'light cta_bg must auto-pick high-contrast dark text');
 
   const darkTokens = resolveOfferwallStyleTokens({ tokens: { theme: 'dark', cta_bg: '#2563eb' } });
   assert.equal(darkTokens.theme, 'dark');

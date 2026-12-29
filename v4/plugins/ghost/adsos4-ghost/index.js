@@ -164,9 +164,12 @@ function adsos4ZoneHelper(options) {
   const height = Number(hash.height || 250) || 250;
   const brandAttr = brandId ? ` data-adsos-brand="${escapeAttr(brandId)}"` : '';
   const isFluid = ['native', 'native_widget', 'native_feed', 'native_content', 'dpa', 'carousel', 'out_stream'].includes(format.toLowerCase());
-  const styleStr = isFluid
-    ? 'position:relative;width:100%;max-width:100%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
-    : `position:relative;width:${width}px;height:${height}px;max-width:100%;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;`;
+  const isSticky = format.toLowerCase() === 'sticky_bar';
+  const styleStr = isSticky
+    ? 'position:relative;width:100%;max-width:100%;min-height:0px;background:transparent;color:inherit;box-sizing:border-box;'
+    : (isFluid
+      ? 'position:relative;width:100%;max-width:100%;min-height:250px;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
+      : `position:relative;width:${width}px;height:${height}px;min-height:${height}px;max-width:100%;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;`);
   return `<div class="adsos4-zone" data-adsos-zone="${escapeAttr(zoneId)}" data-adsos-site="${escapeAttr(siteId)}" data-adsos-format="${escapeAttr(format)}" data-adsos-presentation="${escapeAttr(format)}"${brandAttr} style="${styleStr}"></div>`;
 }
 

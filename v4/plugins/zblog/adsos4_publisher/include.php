@@ -184,13 +184,16 @@ function adsos4_zblog_post_slot_hook(&$template): void
     $article = $template->GetTags('article');
     if (is_object($article) && isset($article->Content)) {
         $brandAttr = $cfg['brand_id'] !== '' ? ' data-adsos-brand="' . htmlspecialchars($cfg['brand_id'], ENT_QUOTES, 'UTF-8') . '"' : '';
+        $fmtLow = strtolower((string) $cfg['format']);
+        $minH = in_array($fmtLow, ['native', 'native_widget', 'native_feed', 'dpa', 'out_stream'], true) ? 250 : ($fmtLow === 'sticky_bar' ? 0 : 90);
         $article->Content .= sprintf(
-            '<div class="adsos4-zone" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="%s" data-adsos-presentation="%s"%s style="position:relative;max-width:100%%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;"></div>',
+            '<div class="adsos4-zone" data-adsos-zone="%s" data-adsos-site="%s" data-adsos-format="%s" data-adsos-presentation="%s"%s style="position:relative;width:100%%;max-width:100%%;min-height:%dpx;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;"></div>',
             htmlspecialchars($cfg['default_zone_id'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['site_id'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['format'], ENT_QUOTES, 'UTF-8'),
             htmlspecialchars($cfg['format'], ENT_QUOTES, 'UTF-8'),
-            $brandAttr
+            $brandAttr,
+            $minH
         );
     }
 }

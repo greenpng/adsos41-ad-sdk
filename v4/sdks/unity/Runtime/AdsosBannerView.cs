@@ -83,6 +83,11 @@ namespace Adsos.Sdk
         {
             var rootRt = transform as RectTransform;
             if (rootRt == null) return;
+            var parentCanvas = GetComponentInParent<Canvas>();
+            if (parentCanvas != null)
+            {
+                AdsosUnityStyleBridge.EnsureResponsiveCanvasScaler(parentCanvas.transform);
+            }
 
             if (_cardBackground == null)
             {
@@ -96,7 +101,7 @@ namespace Adsos.Sdk
 
             if (targetImage == null)
             {
-                var imgGo = new GameObject("AdsosBannerMedia", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage));
+                var imgGo = new GameObject("AdsosBannerMedia", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage), typeof(AspectRatioFitter));
                 imgGo.transform.SetParent(transform, false);
                 var imgRt = imgGo.GetComponent<RectTransform>();
                 imgRt.anchorMin = Vector2.zero;
@@ -105,6 +110,8 @@ namespace Adsos.Sdk
                 imgRt.offsetMax = Vector2.zero;
                 targetImage = imgGo.GetComponent<RawImage>();
                 targetImage.color = new Color(1f, 1f, 1f, 0f);
+                var arf = imgGo.GetComponent<AspectRatioFitter>();
+                arf.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
             }
 
             if (adClickButton == null)
@@ -161,50 +168,67 @@ namespace Adsos.Sdk
                 closeButton.gameObject.SetActive(false);
             }
 
-            // In-frame translucent feedback overlay panel.
+            // In-frame horizontally scrollable translucent feedback overlay panel (never overflows 320x50 strips).
             if (_feedbackOverlay == null)
             {
-                _feedbackOverlay = new GameObject("AdsosFeedbackOverlay", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                _feedbackOverlay = new GameObject("AdsosFeedbackOverlay", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(RectMask2D));
                 _feedbackOverlay.transform.SetParent(transform, false);
                 var ort = _feedbackOverlay.GetComponent<RectTransform>();
                 ort.anchorMin = Vector2.zero;
                 ort.anchorMax = Vector2.one;
                 ort.offsetMin = Vector2.zero;
                 ort.offsetMax = Vector2.zero;
-                _feedbackOverlay.GetComponent<Image>().color = new Color(0.059f, 0.09f, 0.165f, 0.93f);
+                AdsosUnityStyleBridge.ApplyRoundedImage(_feedbackOverlay.GetComponent<Image>(), new Color(0.059f, 0.09f, 0.165f, 0.93f), 8f);
 
-                _feedbackButtonsRow = new GameObject("Actions", typeof(RectTransform), typeof(HorizontalLayoutGroup));
-                _feedbackButtonsRow.transform.SetParent(_feedbackOverlay.transform, false);
+                var scrollGo = new GameObject("FeedbackScroll", typeof(RectTransform), typeof(ScrollRect));
+                scrollGo.transform.SetParent(_feedbackOverlay.transform, false);
+                var srt = scrollGo.GetComponent<RectTransform>();
+                srt.anchorMin = Vector2.zero;
+                srt.anchorMax = Vector2.one;
+                srt.offsetMin = new Vector2(4f, 4f);
+                srt.offsetMax = new Vector2(-4f, -4f);
+                var scroll = scrollGo.GetComponent<ScrollRect>();
+                scroll.horizontal = true;
+                scroll.vertical = false;
+                scroll.movementType = ScrollRect.MovementType.Clamped;
+
+                _feedbackButtonsRow = new GameObject("Actions", typeof(RectTransform), typeof(HorizontalLayoutGroup), typeof(ContentSizeFitter));
+                _feedbackButtonsRow.transform.SetParent(scrollGo.transform, false);
                 var hrt = _feedbackButtonsRow.GetComponent<RectTransform>();
-                hrt.anchorMin = Vector2.zero;
-                hrt.anchorMax = Vector2.one;
-                hrt.offsetMin = new Vector2(8f, 6f);
-                hrt.offsetMax = new Vector2(-8f, -6f);
+                hrt.anchorMin = new Vector2(0f, 0.5f);
+                hrt.anchorMax = new Vector2(0f, 0.5f);
+                hrt.pivot = new Vector2(0f, 0.5f);
+                hrt.anchoredPosition = Vector2.zero;
+                hrt.sizeDelta = new Vector2(300f, 30f);
                 var hlg = _feedbackButtonsRow.GetComponent<HorizontalLayoutGroup>();
-                hlg.spacing = 6f;
+                hlg.spacing = 4f;
                 hlg.childAlignment = TextAnchor.MiddleCenter;
                 hlg.childControlWidth = false;
                 hlg.childControlHeight = false;
+                var csf = _feedbackButtonsRow.GetComponent<ContentSizeFitter>();
+                csf.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+                csf.verticalFit = ContentSizeFitter.FitMode.Unconstrained;
+                scroll.content = hrt;
 
                 var chipBg = new Color(1f, 1f, 1f, 0.14f);
                 Text muteLbl;
-                var muteBtn = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "MuteBtn", "Mute ad", chipBg, Color.white, 10, new Vector2(68f, 26f), out muteLbl);
+                var muteBtn = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "MuteBtn", "Mute", chipBg, Color.white, 10, new Vector2(54f, 26f), out muteLbl);
                 muteBtn.onClick.AddListener(() => OnReportClicked("not_interested", "mute"));
 
                 if (reportButton == null)
                 {
-                    reportButton = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "ReportBtn", "Report", chipBg, Color.white, 10, new Vector2(64f, 26f), out reportText);
+                    reportButton = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "ReportBtn", "Report", chipBg, Color.white, 10, new Vector2(56f, 26f), out reportText);
                 }
                 if (whyThisAdButton == null)
                 {
-                    whyThisAdButton = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "WhyBtn", "Why this ad", new Color(0.22f, 0.74f, 0.97f, 0.22f), new Color(0.22f, 0.74f, 0.97f, 1f), 10, new Vector2(82f, 26f), out whyThisAdText);
+                    whyThisAdButton = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "WhyBtn", "Why ad", new Color(0.22f, 0.74f, 0.97f, 0.22f), new Color(0.22f, 0.74f, 0.97f, 1f), 10, new Vector2(62f, 26f), out whyThisAdText);
                 }
                 if (doNotSellButton == null)
                 {
-                    doNotSellButton = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "DnsBtn", "Do Not Sell", chipBg, Color.white, 10, new Vector2(78f, 26f), out doNotSellText);
+                    doNotSellButton = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "DnsBtn", "Privacy", chipBg, Color.white, 10, new Vector2(60f, 26f), out doNotSellText);
                 }
                 Text cancelLbl;
-                var cancelBtn = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "CancelBtn", "×", new Color(1f, 1f, 1f, 0.10f), Color.white, 12, new Vector2(28f, 26f), out cancelLbl);
+                var cancelBtn = AdsosUnityStyleBridge.CreatePillButton(_feedbackButtonsRow.transform, "CancelBtn", "×", new Color(1f, 1f, 1f, 0.10f), Color.white, 12, new Vector2(26f, 26f), out cancelLbl);
                 cancelBtn.onClick.AddListener(CloseFeedbackOverlay);
 
                 _feedbackConfirmationText = AdsosUnityStyleBridge.CreateLabel(
@@ -340,6 +364,11 @@ namespace Adsos.Sdk
                     {
                         targetImage.texture = _loadedTexture;
                         targetImage.color = Color.white;
+                        var arf = targetImage.GetComponent<AspectRatioFitter>();
+                        if (arf != null && _loadedTexture.height > 0)
+                        {
+                            arf.aspectRatio = (float)_loadedTexture.width / (float)_loadedTexture.height;
+                        }
                     }
                     if (_fallbackTitleText != null)
                     {
@@ -377,11 +406,11 @@ namespace Adsos.Sdk
             var tokens = AdsosUnityStyleBridge.ResolveTokens(decision);
             if (_cardBackground != null)
             {
-                _cardBackground.color = AdsosUnityStyleBridge.ToUnityColor(tokens.BgRgba);
+                AdsosUnityStyleBridge.ApplyRoundedImage(_cardBackground, AdsosUnityStyleBridge.ToUnityColor(tokens.BgRgba), tokens.CornerRadiusPx);
             }
             if (_adPillBackground != null)
             {
-                _adPillBackground.color = AdsosUnityStyleBridge.ToUnityColor(tokens.BadgeBgRgba);
+                AdsosUnityStyleBridge.ApplyRoundedImage(_adPillBackground, AdsosUnityStyleBridge.ToUnityColor(tokens.BadgeBgRgba), 9f);
             }
             if (_fallbackTitleText != null)
             {
@@ -598,6 +627,11 @@ namespace Adsos.Sdk
         private void OnDestroy()
         {
             StopActiveRoutines();
+            if (_loadedTexture != null)
+            {
+                Destroy(_loadedTexture);
+                _loadedTexture = null;
+            }
             if (_activeDecision != null && !_rendered && !_passbackActive && client != null)
             {
                 client.StartCoroutine(client.ReleaseOnNoRender(_activeDecision, "view_destroyed"));

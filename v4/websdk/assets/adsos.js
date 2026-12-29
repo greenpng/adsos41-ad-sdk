@@ -462,18 +462,33 @@
     return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
   }
 
+  var NAMED_CSS_RGB = {
+    black: [0, 0, 0], white: [255, 255, 255], gray: [128, 128, 128], grey: [128, 128, 128],
+    silver: [192, 192, 192], red: [255, 0, 0], maroon: [128, 0, 0], yellow: [255, 255, 0],
+    olive: [128, 128, 0], lime: [0, 255, 0], green: [0, 128, 0], aqua: [0, 255, 255],
+    cyan: [0, 255, 255], teal: [0, 128, 128], blue: [0, 0, 255], navy: [0, 0, 128],
+    fuchsia: [255, 0, 255], magenta: [255, 0, 255], purple: [128, 0, 128],
+    orange: [255, 165, 0], gold: [255, 215, 0]
+  };
+
   function parseCssColorRelativeLuminance(raw) {
     var s = String(raw || '').trim().toLowerCase();
     if (!s || s === 'transparent' || s === 'inherit' || s === 'initial') return null;
-    var hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (Object.prototype.hasOwnProperty.call(NAMED_CSS_RGB, s)) {
+      var nr = NAMED_CSS_RGB[s];
+      return 0.2126 * srgbChannelLinear(nr[0]) + 0.7152 * srgbChannelLinear(nr[1]) + 0.0722 * srgbChannelLinear(nr[2]);
+    }
+    var hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
     var r, g, b;
     if (hex) {
       var h = hex[1];
-      if (h.length === 3) {
+      if (h.length === 3 || h.length === 4) {
+        if (h.length === 4 && parseInt(h[3] + h[3], 16) / 255 < 0.15) return null;
         r = parseInt(h[0] + h[0], 16);
         g = parseInt(h[1] + h[1], 16);
         b = parseInt(h[2] + h[2], 16);
       } else {
+        if (h.length === 8 && parseInt(h.slice(6, 8), 16) / 255 < 0.15) return null;
         r = parseInt(h.slice(0, 2), 16);
         g = parseInt(h.slice(2, 4), 16);
         b = parseInt(h.slice(4, 6), 16);
@@ -490,6 +505,13 @@
       return 0.2126 * srgbChannelLinear(r) + 0.7152 * srgbChannelLinear(g) + 0.0722 * srgbChannelLinear(b);
     }
     return null;
+  }
+
+  function wcagContrastRatio(fgCol, bgCol) {
+    var lf = parseCssColorRelativeLuminance(fgCol);
+    var lb = parseCssColorRelativeLuminance(bgCol);
+    if (lf === null || lb === null) return null;
+    return (Math.max(lf, lb) + 0.05) / (Math.min(lf, lb) + 0.05);
   }
 
   function computeContrastTextColor(bgColor, fallback) {
@@ -1876,11 +1898,13 @@
     var borderCol = tokens.border_color || (dark ? 'rgba(148,163,184,0.22)' : '#e2e8f0');
     var textCol = tokens.text_color || (dark ? '#f8fafc' : '#0f172a');
     var mutedCol = tokens.muted_color || (dark ? '#94a3b8' : '#64748b');
-    var priceCol = tokens.accent_color || (dark ? '#34d399' : '#059669');
+    var rawPriceCol = tokens.accent_color || (dark ? '#34d399' : '#047857');
+    var priceRatio = wcagContrastRatio(rawPriceCol, cardBg);
+    var priceCol = (priceRatio !== null && priceRatio >= 4.5) ? rawPriceCol : (dark ? '#6ee7b7' : '#047857');
     var ctaBg = tokens.cta_bg || tokens.accent_color || (dark ? '#38bdf8' : '#0f172a');
     var ctaTxt = tokens.cta_text || computeContrastTextColor(ctaBg, dark ? '#0f172a' : '#ffffff');
-    var badgeBg = tokens.badge_bg || '#ef4444';
-    var badgeTxt = tokens.badge_text || '#ffffff';
+    var badgeBg = tokens.badge_bg || '#dc2626';
+    var badgeTxt = tokens.badge_text || computeContrastTextColor(badgeBg, '#ffffff');
     var radius = tokens.border_radius || '12px';
     var font = tokens.font_family || 'system-ui,-apple-system,sans-serif';
     var rawProducts = Array.isArray(d.products) ? d.products.slice(0, 12) : [];
@@ -1941,8 +1965,8 @@
       );
     }
     var navBtns = products.length > 1
-      ? '<button type="button" data-adsos-dpa-prev="1" aria-label="Previous products" style="position:absolute;left:4px;top:50%;transform:translateY(-50%);z-index:8;width:30px;height:30px;border-radius:999px;border:1px solid rgba(255,255,255,0.22);background:rgba(15,23,42,0.74);backdrop-filter:blur(6px);color:#fff;font-size:16px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(0,0,0,0.24)">‹</button>' +
-        '<button type="button" data-adsos-dpa-next="1" aria-label="Next products" style="position:absolute;right:4px;top:50%;transform:translateY(-50%);z-index:8;width:30px;height:30px;border-radius:999px;border:1px solid rgba(255,255,255,0.22);background:rgba(15,23,42,0.74);backdrop-filter:blur(6px);color:#fff;font-size:16px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(0,0,0,0.24)">›</button>'
+      ? '<button type="button" data-adsos-dpa-prev="1" aria-label="Previous products" style="position:absolute;left:4px;top:50%;transform:translateY(-50%);z-index:8;width:36px;height:36px;border-radius:999px;border:1px solid rgba(255,255,255,0.22);background:rgba(15,23,42,0.78);backdrop-filter:blur(6px);color:#fff;font-size:18px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(0,0,0,0.24)">‹</button>' +
+        '<button type="button" data-adsos-dpa-next="1" aria-label="Next products" style="position:absolute;right:4px;top:50%;transform:translateY(-50%);z-index:8;width:36px;height:36px;border-radius:999px;border:1px solid rgba(255,255,255,0.22);background:rgba(15,23,42,0.78);backdrop-filter:blur(6px);color:#fff;font-size:18px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(0,0,0,0.24)">›</button>'
       : '';
     var dotsBar = products.length > 1
       ? '<div data-adsos-dpa-dots="1" style="display:flex;align-items:center;justify-content:center;gap:5px;margin-top:8px">' + dots.join('') + '</div>'
@@ -2026,7 +2050,7 @@
     var slotWidth = (typeof to.containerWidth === 'number' && to.containerWidth > 0) ? to.containerWidth : (d.width || 0);
     var slotHeight = (typeof d.height === 'number' && d.height > 0) ? d.height : 0;
     var useRowLayout = slotWidth >= 480;
-    var isCompactNative = !useRowLayout && slotHeight > 0 && slotHeight <= 260;
+    var isCompactNative = !useRowLayout && slotWidth > 0 && slotWidth <= 320 && slotHeight > 0 && slotHeight <= 260;
     var mediaCss = useRowLayout
       ? ('flex:0 0 42%;width:42%;max-width:300px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:' + (dark ? '#0b2239' : '#f1f5f9'))
       : isCompactNative
@@ -2040,7 +2064,7 @@
       : '';
     // Keep all theme & layout CSS inline on the card elements so live inline (!useSandbox) DOMParser
     // rendering preserves 100% of theme tokens and never leaks/collides across multiple slots on one page.
-    var effectivePad = isCompactNative ? '10px 12px' : pad;
+    var effectivePad = isCompactNative ? '26px 12px 10px' : pad;
     var cardLayoutCss = useRowLayout
       ? 'display:flex;flex-direction:row;align-items:center;gap:16px;'
       : isCompactNative
@@ -2059,7 +2083,7 @@
       ? 'font-size:13px;font-weight:700;color:' + escapeAttr(textCol) + ';line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden'
       : 'font-size:16px;font-weight:700;color:' + escapeAttr(textCol) + ';line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden';
     var bodyFontCss = isCompactNative
-      ? 'font-size:11px;color:' + escapeAttr(mutedCol) + ';line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden'
+      ? 'font-size:11px;color:' + escapeAttr(mutedCol) + ';line-height:1.3;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden'
       : 'font-size:13px;color:' + escapeAttr(mutedCol) + ';line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden';
     var ctaRowCss = isCompactNative
       ? 'margin-top:auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap'
@@ -2471,7 +2495,9 @@
         var imgSrc = sanitizeSafeHref(decision.imageUrl);
         if (imgSrc) {
           var imgSrcset = buildImageSrcsetAttr(imgSrc, decision);
-          var imgTag = '<img src="' + escapeAttr(imgSrc) + '"' + imgSrcset + ' alt="' + escapeAttr(decision.title || '') + '" style="width:100%;height:auto;max-width:100%;object-fit:cover;border-radius:8px;display:block;border:0"/>';
+          var isWideBannerL2 = (width > 0 && height > 0 && (width / height) > 2.1);
+          var imgFitL2 = isWideBannerL2 ? 'contain' : 'cover';
+          var imgTag = '<img src="' + escapeAttr(imgSrc) + '"' + imgSrcset + ' alt="' + escapeAttr(decision.title || '') + '" style="width:100%;height:auto;max-width:100%;object-fit:' + imgFitL2 + ';border-radius:8px;display:block;border:0"/>';
           var mHtml = safeClickHref ? '<a href="' + escapeAttr(safeClickHref) + '" target="_blank" rel="noopener noreferrer" style="display:block">' + imgTag + '</a>' : imgTag;
           mediaParts.push(mHtml);
           parts.push(mHtml);
@@ -2506,11 +2532,50 @@
         var sNode = '<div data-adsos-style-block="' + escapeAttr(blk) + '" style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;opacity:.78">' + l2IconHtml + '<span>' + spText + '</span></div>';
         textParts.push(sNode);
         parts.push(sNode);
+      } else if (blk === 'price') {
+        var rawPrice = decision.price || (decision.priceMicros != null ? ('$' + (Number(decision.priceMicros) / 1000000).toFixed(2)) : (decision.price_micros != null ? ('$' + (Number(decision.price_micros) / 1000000).toFixed(2)) : ''));
+        var rawMsrp = decision.msrp || decision.originalPrice || decision.original_price || '';
+        if (rawPrice) {
+          var pNode = '<div data-adsos-style-block="price" style="display:inline-flex;align-items:baseline;gap:6px;font-weight:800;font-size:15px">' +
+            '<span>' + escapeAttr(String(rawPrice)) + '</span>' +
+            (rawMsrp ? '<span style="font-size:12px;font-weight:500;opacity:0.65;text-decoration:line-through">' + escapeAttr(String(rawMsrp)) + '</span>' : '') +
+            '</div>';
+          textParts.push(pNode);
+          parts.push(pNode);
+        }
+      } else if (blk === 'promo') {
+        var pCode = decision.promoCode || decision.promo_code || '';
+        var l2BgLum = parseCssColorRelativeLuminance(tokens.bg_color || '');
+        var l2IsDark = String(tokens.theme || '').toLowerCase() === 'dark' || (l2BgLum !== null && l2BgLum < 0.45);
+        var pBadge = buildPromoBadgeHtml(pCode, { tokens: tokens, darkMode: l2IsDark });
+        if (pBadge) {
+          var prNode = '<div data-adsos-style-block="promo">' + pBadge + '</div>';
+          textParts.push(prNode);
+          parts.push(prNode);
+        }
+      } else if (blk === 'rating') {
+        var rVal = Number(decision.rating);
+        if (isFinite(rVal) && rVal > 0) {
+          var clamped = Math.max(0, Math.min(5, rVal));
+          var fullStars = Math.round(clamped);
+          var stars = '';
+          for (var rs = 0; rs < 5; rs++) stars += rs < fullStars ? '★' : '☆';
+          var revCnt = decision.reviewCount || decision.review_count || '';
+          var rtBgLum = parseCssColorRelativeLuminance(tokens.bg_color || '');
+          var rtIsDark = String(tokens.theme || '').toLowerCase() === 'dark' || (rtBgLum !== null && rtBgLum < 0.45);
+          var rtCol = rtIsDark ? '#fbbf24' : '#b45309';
+          var rtNode = '<div data-adsos-style-block="rating" style="display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;color:' + rtCol + '">' +
+            '<span>' + stars + '</span><span style="color:inherit;opacity:0.92">' + clamped.toFixed(1) + (revCnt ? (' (' + escapeAttr(String(revCnt)) + ')') : '') + '</span></div>';
+          textParts.push(rtNode);
+          parts.push(rtNode);
+        }
       } else if (blk === 'cta') {
         var ctaBg = tokens.cta_bg || tokens.accent_color || '#2563eb';
         var ctaTxt = tokens.cta_text || computeContrastTextColor(ctaBg, '#ffffff');
         var ctaLabel = escapeAttr(decision.cta || 'Learn more');
-        var l2Promo = buildPromoBadgeHtml(decision.promoCode || decision.promo_code, { tokens: tokens, darkMode: String(tokens.theme || '').toLowerCase() === 'dark' });
+        var ctaBgLum = parseCssColorRelativeLuminance(tokens.bg_color || '');
+        var ctaIsDark = String(tokens.theme || '').toLowerCase() === 'dark' || (ctaBgLum !== null && ctaBgLum < 0.45);
+        var l2Promo = buildPromoBadgeHtml(decision.promoCode || decision.promo_code, { tokens: tokens, darkMode: ctaIsDark });
         var cLink = safeClickHref
           ? '<a data-adsos-style-block="cta" href="' + escapeAttr(safeClickHref) + '" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;padding:7px 14px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';text-decoration:none;font-weight:700;font-size:12px">' + ctaLabel + ' →</a>'
           : '<span data-adsos-style-block="cta" style="display:inline-flex;align-items:center;padding:7px 14px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';font-weight:700;font-size:12px">' + ctaLabel + '</span>';
@@ -4312,9 +4377,24 @@
       return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'ambiguous_click_receipt' };
     }
     var match = matches[0];
-    var acceptedOk = typeof parsed.accepted === 'number' ? parsed.accepted >= 1 : true;
-    if (match.ok === true && acceptedOk) {
+    // Wave 42 R-03: Fail closed on malformed/contradictory batch summary fields:
+    // accepted MUST be a strict integer matching exact ok===true result count, total MUST match results.length,
+    // and top-level parsed.ok MUST be strictly true before evicting from the click outbox!
+    var okCount = 0;
+    for (var j = 0; j < results.length; j++) {
+      if (results[j] && typeof results[j] === 'object' && results[j].ok === true) okCount++;
+    }
+    var hasAcceptedField = Object.prototype.hasOwnProperty.call(parsed, 'accepted');
+    var hasTotalField = Object.prototype.hasOwnProperty.call(parsed, 'total');
+    var hasOkField = Object.prototype.hasOwnProperty.call(parsed, 'ok');
+    var acceptedValid = hasAcceptedField && typeof parsed.accepted === 'number' && Number.isInteger(parsed.accepted) && parsed.accepted === okCount && parsed.accepted >= 1;
+    var totalValid = hasTotalField && typeof parsed.total === 'number' && Number.isInteger(parsed.total) && parsed.total === results.length;
+    var topOkValid = hasOkField && parsed.ok === true;
+    if (match.ok === true && acceptedValid && totalValid && topOkValid) {
       return { ok: true, delivered: true, terminal: false, retryable: false, status: st, item: match };
+    }
+    if (match.ok === true) {
+      return { ok: false, delivered: false, terminal: false, retryable: true, status: st, error: 'contradictory_batch_receipt', item: match };
     }
     if (match.ok === false) {
       var errStr = String(match.error || '').toLowerCase() || 'item_rejected';
@@ -4640,8 +4720,8 @@
     var forceDismiss = Boolean(opts.isOverlay || (opts.isDismissible && (!isPushFmt || zc.closeable !== false)));
     var c = decision.compliance;
     if (!c) {
-      if (!forceDismiss && zc.closeable !== true) return null;
-      c = { ad_label_required: Boolean(opts.isOverlay), one_click_close_required: forceDismiss || zc.closeable === true };
+      // P1-13: Always render a minimal AdChoices disclosure pill even when server compliance metadata is absent.
+      c = { ad_label_required: true, ad_label_text: 'Ad', one_click_close_required: forceDismiss || zc.closeable === true };
     } else if (forceDismiss) {
       c = Object.assign({}, c, { one_click_close_required: true });
     }
@@ -4739,7 +4819,7 @@
     var panelChipBorder = (!isOverlayBar && !themeDark) ? '#cbd5e1' : 'rgba(255,255,255,0.2)';
     var panelChipFg = (!isOverlayBar && !themeDark) ? '#0f172a' : '#f8fafc';
     if (isOverlayBar) {
-      bar.style.cssText = 'position:relative;z-index:' + barZ + ';pointer-events:auto;display:flex;flex-wrap:nowrap;align-items:center;justify-content:space-between;gap:6px;font:600 11px/1.3 ' + panelFont + ';color:#f8fafc;background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);padding:6px 10px;border-bottom:1px solid rgba(255,255,255,0.12);width:' + ovWidth + 'px;max-width:calc(100vw - 24px);border-radius:16px 16px 0 0;box-sizing:border-box;';
+      bar.style.cssText = 'position:relative;z-index:' + barZ + ';pointer-events:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 6px;font:600 11px/1.3 ' + panelFont + ';color:#f8fafc;background:rgba(15,23,42,0.92);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);padding:6px 10px;border-bottom:1px solid rgba(255,255,255,0.12);width:' + ovWidth + 'px;max-width:calc(100vw - 24px);border-radius:16px 16px 0 0;box-sizing:border-box;';
     } else if (isStickyFmt) {
       // U2 / V6: Dock sticky_bar compact AdChoices + close tab cleanly above the 50px bar (0px coverage of headline & Play Free CTA!).
       bar.style.cssText = 'position:absolute;top:-22px;right:6px;z-index:' + barZ + ';pointer-events:auto;display:inline-flex;align-items:center;gap:4px;font:600 10px/1.2 ' + panelFont + ';color:#f8fafc;background:rgba(15,23,42,0.88);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.14);border-bottom:0;border-radius:8px 8px 0 0;padding:1px 6px;min-height:22px;box-shadow:0 -2px 8px rgba(0,0,0,0.2);max-width:calc(100% - 12px);box-sizing:border-box;';
@@ -4748,9 +4828,12 @@
       // (above the video footer, 100% clear of top-right video timecodes like 00:05 / 00:06 and bottom-left countdown).
       bar.style.cssText = 'position:absolute;bottom:50px;right:48px;top:auto;z-index:' + barZ + ';pointer-events:auto;display:inline-flex;align-items:center;gap:4px;font:600 10px/1.3 ' + panelFont + ';color:#f8fafc;background:rgba(15,23,42,0.76);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border-radius:999px;padding:2px 8px;box-shadow:0 1px 4px rgba(0,0,0,0.28);max-width:calc(100% - 160px);box-sizing:border-box;';
     } else {
-      // Sleek in-frame translucent frosted top-right AdChoices pill (0px height/width inflation on IAB slots; compact icon chip on <=90px!).
-      var pillPad = isCompactChip ? '1px 4px' : '2px 8px';
-      bar.style.cssText = 'position:absolute;top:4px;right:4px;z-index:' + barZ + ';pointer-events:auto;display:inline-flex;align-items:center;gap:' + (isCompactChip ? '3px' : '4px') + ';font:600 10px/1.3 ' + panelFont + ';color:#f8fafc;background:rgba(15,23,42,' + (isCompactChip ? '0.62' : '0.70') + ');backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border-radius:999px;padding:' + pillPad + ';box-shadow:0 1px 4px rgba(0,0,0,0.2);max-width:calc(100% - 8px);box-sizing:border-box;';
+      // Sleek in-frame translucent frosted top-right AdChoices pill (0px height/width inflation on IAB slots; ultra-compact on <=60px strips!).
+      var isStrip50 = isCompactChip && slotH <= 60;
+      var pillPad = isStrip50 ? '1px 4px' : (isCompactChip ? '1px 5px' : '2px 8px');
+      var pillPos = isStrip50 ? 'top:1px;right:1px;' : 'top:4px;right:4px;';
+      var pillFont = isStrip50 ? ('font:600 9px/1.15 ' + panelFont) : ('font:600 10px/1.3 ' + panelFont);
+      bar.style.cssText = 'position:absolute;' + pillPos + 'z-index:' + barZ + ';pointer-events:auto;display:inline-flex;align-items:center;gap:' + (isCompactChip ? '3px' : '4px') + ';' + pillFont + ';color:#f8fafc;background:rgba(15,23,42,' + (isCompactChip ? '0.68' : '0.72') + ');backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border-radius:999px;padding:' + pillPad + ';box-shadow:0 1px 4px rgba(0,0,0,0.2);max-width:calc(100% - 6px);box-sizing:border-box;';
     }
     if (typeof bar.addEventListener === 'function') {
       bar.addEventListener('click', function (ev) {
@@ -4759,7 +4842,7 @@
     }
     var left = document.createElement('span');
     left.style.cssText = isOverlayBar
-      ? 'display:inline-flex;align-items:center;gap:4px;white-space:nowrap;min-width:0;flex:1 1 auto;overflow:hidden;'
+      ? 'display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0;flex:1 1 auto;'
       : 'display:inline-flex;align-items:center;gap:4px;white-space:nowrap;';
     var primaryAdSpan = null;
     if (c.ad_label_required !== false) {
@@ -4965,12 +5048,28 @@
               }
               unregisterMountedSlot(dismissTarget);
               unregisterFixedEdgeOverlay(dismissTarget);
+              // P0-06: On fullscreen overlays, run full modal cleanup (restore body scroll, release Tab/focus traps,
+              // clear rewarded countdown timer, release fullscreen modal mutex) before replacing/dismissing DOM!
+              if (isOverlayBar && typeof opts.onClose === 'function') {
+                opts.onClose();
+              }
               dismissTarget.innerHTML = '';
               var badge = document.createElement('div');
               badge.setAttribute('data-adsos-feedback-confirmed', '1');
-              badge.style.cssText = 'display:flex;align-items:center;justify-content:center;text-align:center;width:100%;height:100%;min-height:' + Math.min(250, Math.max(48, slotH)) + 'px;box-sizing:border-box;font:500 12px/1.4 system-ui,-apple-system,sans-serif;color:#64748b;background:#f8fafc;border:1px solid #e2e8f0;padding:8px 12px;border-radius:8px;';
+              var fbDark = Boolean(
+                opts.darkMode ||
+                (opts.themeCtx && opts.themeCtx.darkMode) ||
+                (dismissTarget && dismissTarget.getAttribute && dismissTarget.getAttribute('data-adsos-theme') === 'dark')
+              );
+              var fbBg = fbDark ? '#1e293b' : '#f8fafc';
+              var fbColor = fbDark ? '#e2e8f0' : '#475569';
+              var fbBorder = fbDark ? '#334155' : '#e2e8f0';
+              badge.style.cssText = 'display:flex;align-items:center;justify-content:center;text-align:center;width:100%;height:100%;min-height:' + Math.min(250, Math.max(48, slotH)) + 'px;box-sizing:border-box;font:500 12px/1.4 system-ui,-apple-system,sans-serif;color:' + fbColor + ';background:' + fbBg + ';border:1px solid ' + fbBorder + ';padding:8px 12px;border-radius:8px;';
               badge.textContent = (opts.i18n && opts.i18n.feedback_submitted) || 'Ad closed · Feedback received ✓';
               dismissTarget.appendChild(badge);
+              if (isOverlayBar && dismissTarget.style) {
+                dismissTarget.style.display = 'none';
+              }
             }
             if (typeof opts.onMuteOrDismiss === 'function') {
               opts.onMuteOrDismiss(payload.action, payload.reason_code);
@@ -4979,7 +5078,8 @@
             var existingErr = typeof panel.querySelector === 'function' ? panel.querySelector('[data-adsos-feedback-failed="1"]') : null;
             var errEl = existingErr || document.createElement('span');
             errEl.setAttribute('data-adsos-feedback-failed', '1');
-            errEl.style.cssText = 'font:600 11px/1.4 system-ui,sans-serif;color:#fca5a5;width:100%;';
+            var errCol = (!isOverlayBar && !themeDark) ? '#b91c1c' : '#fca5a5';
+            errEl.style.cssText = 'font:600 11px/1.4 system-ui,sans-serif;color:' + errCol + ';width:100%;';
             errEl.textContent = (opts.i18n && opts.i18n.feedback_failed) || 'Feedback failed. Please try again.';
             if (!existingErr) panel.appendChild(errEl);
           }
@@ -5606,22 +5706,65 @@
         } catch (_) {}
       }
       if ((fmtTpl.format === 'interstitial_countdown' || fmtTpl.format === 'rewarded_card' || fmtTpl.format === 'rewarded') && typeof document.createElement === 'function') {
-        var rawSec = typeof opts.countdownSec === 'number' ? Math.max(0, Math.floor(opts.countdownSec)) : (fmtTpl.countdownSec || 5);
-        var totalSec = Math.min(5, rawSec);
-        var secLeft = totalSec;
         var isRewardedFmt = fmtTpl.format === 'rewarded_card' || fmtTpl.format === 'rewarded';
+        var rpPolicySec = (d.rewardPolicy && (d.rewardPolicy.minWatchSec || d.rewardPolicy.min_watch_sec || d.rewardPolicy.countdownSec || d.rewardPolicy.countdown_sec)) ||
+          (d.reward_policy && (d.reward_policy.minWatchSec || d.reward_policy.min_watch_sec || d.reward_policy.countdownSec || d.reward_policy.countdown_sec));
+        var rawSec = typeof opts.countdownSec === 'number'
+          ? Math.max(0, Math.floor(opts.countdownSec))
+          : (isRewardedFmt && typeof rpPolicySec === 'number' && rpPolicySec > 0 ? Math.floor(rpPolicySec) : (fmtTpl.countdownSec || 5));
+        // Interstitials stay strictly capped at <=5s (CBA/IAB LEAN); rewarded ads respect policy/video watch duration up to 60s.
+        var totalSec = isRewardedFmt ? Math.min(60, rawSec) : Math.min(5, rawSec);
+        var secLeft = totalSec;
         if (secLeft > 0) {
           var ringCirc = 50.265;
           var cdBadge = document.createElement('span');
           cdBadge.setAttribute('data-adsos-countdown', '1');
           cdBadge.setAttribute('data-adsos-countdown-remaining', String(secLeft));
           cdBadge.style.cssText = 'display:inline-flex;align-items:center;gap:5px;padding:2px 8px 2px 4px;border-radius:999px;background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.18);color:#f8fafc;font-size:11px;font-weight:700;font-family:system-ui,-apple-system,sans-serif;';
-          function renderCountdownRingHtml(rem) {
+          var cdDoc = document;
+          function updateCountdownRingDom(el, rem) {
             var frac = totalSec > 0 ? Math.max(0, Math.min(1, rem / totalSec)) : 0;
             var dashOffset = (ringCirc * (1 - frac)).toFixed(2);
-            return '<svg width="18" height="18" viewBox="0 0 20 20" style="transform:rotate(-90deg);display:block"><circle cx="10" cy="10" r="8" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="2.2"/><circle cx="10" cy="10" r="8" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="' + ringCirc + '" stroke-dashoffset="' + dashOffset + '"/></svg><span>' + rem + 's</span>';
+            el.textContent = '';
+            var doc = (el && el.ownerDocument) || cdDoc || (typeof document !== 'undefined' ? document : null);
+            if (!doc || typeof doc.createElement !== 'function') {
+              el.textContent = String(rem) + 's';
+              return;
+            }
+            var svgNS = 'http://www.w3.org/2000/svg';
+            var mkSvg = function (tag) {
+              return typeof doc.createElementNS === 'function' ? doc.createElementNS(svgNS, tag) : doc.createElement(tag);
+            };
+            var svg = mkSvg('svg');
+            svg.setAttribute('width', '18');
+            svg.setAttribute('height', '18');
+            svg.setAttribute('viewBox', '0 0 20 20');
+            if (svg.style) svg.style.cssText = 'transform:rotate(-90deg);display:block';
+            var bgCircle = mkSvg('circle');
+            bgCircle.setAttribute('cx', '10');
+            bgCircle.setAttribute('cy', '10');
+            bgCircle.setAttribute('r', '8');
+            bgCircle.setAttribute('fill', 'none');
+            bgCircle.setAttribute('stroke', 'rgba(255,255,255,0.2)');
+            bgCircle.setAttribute('stroke-width', '2.2');
+            var fgCircle = mkSvg('circle');
+            fgCircle.setAttribute('cx', '10');
+            fgCircle.setAttribute('cy', '10');
+            fgCircle.setAttribute('r', '8');
+            fgCircle.setAttribute('fill', 'none');
+            fgCircle.setAttribute('stroke', '#38bdf8');
+            fgCircle.setAttribute('stroke-width', '2.2');
+            fgCircle.setAttribute('stroke-linecap', 'round');
+            fgCircle.setAttribute('stroke-dasharray', String(ringCirc));
+            fgCircle.setAttribute('stroke-dashoffset', dashOffset);
+            svg.appendChild(bgCircle);
+            svg.appendChild(fgCircle);
+            var txtSpan = doc.createElement('span');
+            txtSpan.textContent = String(rem) + 's';
+            el.appendChild(svg);
+            el.appendChild(txtSpan);
           }
-          cdBadge.innerHTML = renderCountdownRingHtml(secLeft);
+          updateCountdownRingDom(cdBadge, secLeft);
           var rewardPill = null;
           var rpObj = d.rewardPolicy || d.reward_policy || null;
           var rewardLabel = formatRewardLabel(rpObj);
@@ -5638,9 +5781,9 @@
                 rewardPill.style.color = '#fef9c3';
               } else if (st === 'granted') {
                 rewardPill.setAttribute('data-adsos-reward-unlocked', '1');
-                rewardPill.style.background = '#10b981';
+                rewardPill.style.background = '#047857';
                 rewardPill.style.borderColor = '#34d399';
-                rewardPill.style.color = '#052e16';
+                rewardPill.style.color = '#ffffff';
               } else if (st === 'rejected') {
                 rewardPill.setAttribute('data-adsos-reward-unlocked', '0');
                 rewardPill.style.background = 'rgba(239,68,68,0.25)';
@@ -5672,7 +5815,7 @@
             wrapper.appendChild(cdBadge);
             if (rewardPill) wrapper.appendChild(rewardPill);
           }
-          // P1-E: Pause rewarded countdown when page is backgrounded; never credit poster_only video failures.
+          // P1-E / P1-12: Pause rewarded countdown & sandbox iframe video when page is backgrounded; never credit poster_only video failures.
           var rewardPaused = typeof document !== 'undefined' && document.visibilityState === 'hidden';
           rewardVisListener = function () {
             rewardPaused = document.visibilityState !== 'visible';
@@ -5681,6 +5824,10 @@
               if (rv) {
                 if (rewardPaused) rv.pause();
                 else if (typeof rv.play === 'function') { var p = rv.play(); if (p && p.catch) p.catch(function () {}); }
+              }
+              var rIfr = wrapper.querySelector && wrapper.querySelector('iframe');
+              if (rIfr && rIfr.contentWindow && typeof rIfr.contentWindow.postMessage === 'function') {
+                rIfr.contentWindow.postMessage({ type: 'adsos-video-visibility', visible: !rewardPaused }, '*');
               }
             } catch (_) {}
           };
@@ -5748,16 +5895,20 @@
           countdownTimer = setInterval(function () {
             if (isRewardedFmt && rewardPaused) return;
             if (isRewardedFmt && typeof container.getAttribute === 'function' && container.getAttribute('data-adsos-media-ready') === '0') return;
+            if (isRewardedFmt && typeof wrapper.querySelector === 'function') {
+              var rvTick = wrapper.querySelector('video');
+              if (rvTick && (rvTick.error || (rvTick.paused && !rvTick.ended && rvTick.readyState >= 1))) return;
+            }
             secLeft -= 1;
             if (secLeft <= 0) {
               clearInterval(countdownTimer);
               countdownTimer = null;
               cdBadge.setAttribute('data-adsos-countdown-remaining', '0');
-              cdBadge.innerHTML = renderCountdownRingHtml(0);
+              updateCountdownRingDom(cdBadge, 0);
               verifyAndGrantReward();
             } else {
               cdBadge.setAttribute('data-adsos-countdown-remaining', String(secLeft));
-              cdBadge.innerHTML = renderCountdownRingHtml(secLeft);
+              updateCountdownRingDom(cdBadge, secLeft);
               if (rewardPill) {
                 rewardPill.textContent = 'Watch ' + secLeft + 's for ' + rewardLabel;
               }
@@ -5773,7 +5924,20 @@
         if (ecIcon || d.sponsor) {
           var ecMeta = document.createElement('div');
           ecMeta.style.cssText = 'display:inline-flex;align-items:center;gap:8px;color:#e2e8f0;font:600 12px/1.3 system-ui,-apple-system,sans-serif;';
-          ecMeta.innerHTML = (ecIcon ? '<img src="' + escapeAttr(ecIcon) + '" alt="" width="24" height="24" style="width:24px;height:24px;border-radius:999px;object-fit:cover;display:block"/>' : '') + (d.sponsor ? '<span>' + escapeAttr(d.sponsor) + '</span>' : '');
+          if (ecIcon) {
+            var ecImg = document.createElement('img');
+            ecImg.setAttribute('src', ecIcon);
+            ecImg.setAttribute('alt', '');
+            ecImg.setAttribute('width', '24');
+            ecImg.setAttribute('height', '24');
+            ecImg.style.cssText = 'width:24px;height:24px;border-radius:999px;object-fit:cover;display:block';
+            ecMeta.appendChild(ecImg);
+          }
+          if (d.sponsor) {
+            var ecSponsor = document.createElement('span');
+            ecSponsor.textContent = String(d.sponsor);
+            ecMeta.appendChild(ecSponsor);
+          }
           endCardWrap.appendChild(ecMeta);
         }
         wrapper.appendChild(endCardWrap);
@@ -6224,7 +6388,8 @@
           };
       var isCompactNativeFrame = Boolean(
         isNativeDecision && !isDpaDecision &&
-        (measuredWidth > 0 ? measuredWidth : width) < 480 &&
+        (measuredWidth > 0 ? measuredWidth : width) > 0 &&
+        (measuredWidth > 0 ? measuredWidth : width) <= 320 &&
         height > 0 && height <= 260
       );
       if (isCompactNativeFrame && iframe.style) {
@@ -6554,16 +6719,20 @@
           inlinePosterImg.setAttribute('data-adsos-video-poster', '1');
           inlinePosterImg.src = effectiveInlinePoster;
           inlinePosterImg.alt = '';
-          inlinePosterImg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;z-index:1;display:block;';
+          inlinePosterImg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#0f172a;pointer-events:none;z-index:1;display:block;';
           if (typeof inlinePosterImg.addEventListener === 'function') {
             inlinePosterImg.addEventListener('error', function () {
+              if (inlinePosterImg && typeof inlinePosterImg.setAttribute === 'function') {
+                inlinePosterImg.setAttribute('data-adsos-poster-failed', '1');
+              }
               if (inlinePosterImg && inlinePosterImg.style) inlinePosterImg.style.display = 'none';
             }, { once: true });
           }
+          v.__adsosPosterImg = inlinePosterImg;
           stage.appendChild(inlinePosterImg);
         }
         if (typeof stage.appendChild === 'function') stage.appendChild(v);
-        if (v.style) v.style.cssText = 'position:relative;z-index:2;width:100%;height:100%;object-fit:cover;background:transparent;display:block;' + (inlinePosterImg ? 'opacity:0;transition:opacity 0.16s ease;' : '');
+        if (v.style) v.style.cssText = 'position:relative;z-index:2;width:100%;height:100%;object-fit:contain;background:transparent;display:block;' + (inlinePosterImg ? 'opacity:0;transition:opacity 0.16s ease;' : '');
         if (inlinePosterImg && typeof v.addEventListener === 'function') {
           var hideInlinePoster = function () {
             if (((v.readyState >= 2 && v.videoWidth > 0) || (v.currentTime > 0 && v.videoWidth > 0))) {
@@ -6645,13 +6814,13 @@
             var tSpan = typeof na.querySelector === 'function' ? na.querySelector('.adsos-video-title') : null;
             if (tSpan) {
               titleText = tSpan.textContent || titleText;
-              if (tSpan.style) tSpan.style.cssText = 'color:' + ft.text + ';font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+              if (tSpan.style) tSpan.style.cssText = 'flex:1 1 auto;min-width:0;color:' + ft.text + ';font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
             }
             var spans = typeof na.querySelectorAll === 'function' ? na.querySelectorAll('span') : [];
             if (spans && spans.length > 0) {
               var lastSp = spans[spans.length - 1];
               ctaText = lastSp.textContent || ctaText;
-              if (lastSp.style) lastSp.style.cssText = 'flex:0 0 auto;padding:5px 12px;border-radius:999px;background:' + ft.accent + ';color:' + ft.ctaText + ';font-size:11px;font-weight:700;text-decoration:none;white-space:nowrap;';
+              if (lastSp.style) lastSp.style.cssText = 'flex:0 0 auto;max-width:42%;overflow:hidden;text-overflow:ellipsis;padding:5px 12px;border-radius:999px;background:' + ft.accent + ';color:' + ft.ctaText + ';font-size:11px;font-weight:700;text-decoration:none;white-space:nowrap;';
             }
           }
         }
@@ -8339,39 +8508,53 @@
       triggerRefreshFn();
     }
 
+    function pauseRefreshTimer() {
+      clearTimer();
+      pausedOffscreen = true;
+    }
+
+    function resumeRefreshTimerIfEligible() {
+      if (cancelled || !pausedOffscreen) return;
+      var check = isEligibleNow();
+      if (check.terminal) {
+        clearListeners();
+        slot.__adsosRefreshHandle__ = null;
+        return;
+      }
+      if (check.ok) {
+        pausedOffscreen = false;
+        // Require a full continuous active-viewable interval (sec * 1000) after returning to viewport/tab focus
+        // rather than a premature 500ms burst after sitting offscreen or backgrounded.
+        armTimer(sec * 1000);
+      }
+    }
+
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       visListener = function () {
         if (cancelled) return;
-        if (document.visibilityState === 'visible' && pausedOffscreen) {
-          var check = isEligibleNow();
-          if (check.terminal) {
-            clearListeners();
-            return;
-          }
-          if (check.ok) {
-            pausedOffscreen = false;
-            armTimer(500);
-          }
+        if (document.visibilityState !== 'visible') {
+          pauseRefreshTimer();
+          return;
         }
+        resumeRefreshTimerIfEligible();
       };
       document.addEventListener('visibilitychange', visListener);
     }
 
-    armTimer(sec * 1000);
+    var initCheck = isEligibleNow();
+    if (initCheck.ok) {
+      armTimer(sec * 1000);
+    } else if (!initCheck.terminal) {
+      pausedOffscreen = true;
+    }
     return {
       notifyVisibilityChange: function (ratioBps) {
         if (cancelled) return;
-        if (pausedOffscreen && typeof ratioBps === 'number' && ratioBps >= thresholdBps) {
-          var check = isEligibleNow();
-          if (check.terminal) {
-            clearListeners();
-            return;
-          }
-          if (check.ok) {
-            pausedOffscreen = false;
-            armTimer(500);
-          }
+        if (typeof ratioBps !== 'number' || isNaN(ratioBps) || ratioBps < thresholdBps) {
+          pauseRefreshTimer();
+          return;
         }
+        resumeRefreshTimerIfEligible();
       },
       cancel: function () {
         cancelled = true;
@@ -8747,15 +8930,24 @@
               if (typeof slot.__adsosRevealCompliance__ === 'function') {
                 slot.__adsosRevealCompliance__();
               }
+              if (rMode === 'poster_only' && presKeyInit === 'rewarded') {
+                // Rewarded video falling back to static poster_only MUST NOT emit a billable rewarded impression.
+                void sdk.releaseOnNoRender('rewarded_poster_only_no_video');
+                return;
+              }
               if (require1px && typeof IntersectionObserver !== 'undefined') {
                 slot.setAttribute('data-adsos-imp-gated', 'viewport_1px');
                 impGateObserver = observeViewport1px(viewTarget, function () {
                   if (closedByUser || slot.__adsosGen__ !== gen || !isSlotRenderableInDocument(slot, viewTarget, isFixedChromeInit)) return;
                   slot.setAttribute('data-adsos-imp-gated', 'satisfied');
-                  void sdk.trackImpression({ rendered: true, viewport_1px_satisfied: true });
+                  var impPayload1px = { rendered: true, viewport_1px_satisfied: true };
+                  if (rMode === 'poster_only') impPayload1px.render_mode = 'poster_only';
+                  void sdk.trackImpression(impPayload1px);
                 });
               } else {
-                void sdk.trackImpression({ rendered: true });
+                var impPayload = { rendered: true };
+                if (rMode === 'poster_only') impPayload.render_mode = 'poster_only';
+                void sdk.trackImpression(impPayload);
               }
               void sdk.trackDomSample(viewTarget);
               attachParentVerification(viewTarget, activeDecision, config.endpoint);

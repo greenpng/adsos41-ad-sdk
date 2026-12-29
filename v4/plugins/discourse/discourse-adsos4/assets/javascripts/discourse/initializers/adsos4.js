@@ -34,23 +34,45 @@ export default {
         } catch (_) {}
       }
 
+      const escAttr = (val) =>
+        String(val || "")
+          .replace(/&/g, "&amp;")
+          .replace(/"/g, "&quot;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/'/g, "&#39;");
+
       const placements = String(settings.adsos4_placements || "above-main-container|topic-above-posts")
         .split("|")
         .map((s) => s.trim())
         .filter(Boolean);
 
-      placements.forEach((outlet) => {
-        const pres = format === "banner" ? "native_widget" : format;
-        api.renderInOutlet(outlet, {
-          template: `<div class="adsos4-discourse-slot adsos4-forum-floor" data-adsos-zone="${zoneId}" data-adsos-site="${siteId}" data-adsos-format="${format}" data-adsos-presentation="${pres}" data-adsos-style-preset="official-forum-floor-native"${brandId ? ` data-adsos-brand="${brandId}"` : ""} style="position:relative;width:100%;max-width:100%;margin:12px 0;background:transparent;color:inherit;box-sizing:border-box;"></div>`,
-        });
-      });
+      const pres = format === "banner" ? "native_widget" : format;
+      const minH = pres === "sticky_bar" ? "0px" : "120px";
+      const slotMarkup = `<div class="adsos4-discourse-slot adsos4-forum-floor" data-adsos-zone="${escAttr(zoneId)}" data-adsos-site="${escAttr(siteId)}" data-adsos-format="${escAttr(format)}" data-adsos-presentation="${escAttr(pres)}" data-adsos-style-preset="official-forum-floor-native"${brandId ? ` data-adsos-brand="${escAttr(brandId)}"` : ""} style="position:relative;width:100%;max-width:100%;min-height:${minH};margin:12px 0;background:transparent;color:inherit;box-sizing:border-box;"></div>`;
 
       api.onPageChange(() => {
+        placements.forEach((outlet) => {
+          const host =
+            document.querySelector(`[data-outlet="${escAttr(outlet)}"]`) ||
+            document.getElementById("main-outlet");
+          if (!host || host.querySelector(`.adsos4-discourse-slot[data-adsos-outlet="${escAttr(outlet)}"]`)) return;
+          const wrap = document.createElement("div");
+          wrap.innerHTML = slotMarkup;
+          const slotEl = wrap.firstElementChild;
+          if (slotEl) {
+            slotEl.setAttribute("data-adsos-outlet", outlet);
+            host.insertBefore(slotEl, host.firstChild);
+          }
+        });
+
         const scriptSrc = useProxy
           ? endpoint + sdkPath
           : (resolvedUrl || ((sdkOrigin || origin) + "/sdk/adsos4-universal.js"));
-        if (!document.querySelector(`script[src="${scriptSrc}"]`)) {
+        const existingScript = Array.from(document.querySelectorAll("script[src]")).find(
+          (el) => el.getAttribute("src") === scriptSrc
+        );
+        if (!existingScript) {
           const sc = document.createElement("script");
           sc.async = true;
           sc.src = scriptSrc;

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Image, Linking, Modal, Pressable, Text, View } from 'react-native';
+import { AppState, Image, Linking, Modal, Pressable, SafeAreaView, ScrollView, Text, View, useColorScheme } from 'react-native';
 import {
   AdsosRnConfig,
   COMPLIANCE_I18N_LABELS,
@@ -67,11 +67,15 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
   const [remaining, setRemaining] = useState(initialCompleted ? 0 : totalSec);
   const [rewardState, setRewardState] = useState<RewardedState>(initialCompleted ? 'granted' : 'watching');
   const [unlocked, setUnlocked] = useState(initialCompleted);
+  const [muted, setMuted] = useState(true);
   const [showFeedback, setShowFeedback] = useState(false);
+  const systemScheme = typeof useColorScheme === 'function' ? useColorScheme() : 'light';
   const rewardSentRef = useRef(false);
   const appActiveRef = useRef(true);
   const mediaFailedRef = useRef(false);
-  const mediaReadyRef = useRef(Boolean(!decision?.imageUrl && !decision?.videoUrl));
+  // Gate media readiness strictly on imageUrl (when only videoUrl is present without native Video player,
+  // do NOT deadlock countdown waiting for an unmounted <Image onLoad>!).
+  const mediaReadyRef = useRef(Boolean(!decision?.imageUrl));
   const activeEffectRef = useRef(true);
   const activeRequestIdRef = useRef<string | undefined>(decision?.requestId);
 
@@ -119,8 +123,10 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
     activeRequestIdRef.current = decision.requestId;
     rewardSentRef.current = false;
     mediaFailedRef.current = false;
-    mediaReadyRef.current = Boolean(!decision.imageUrl && !decision.videoUrl);
+    mediaReadyRef.current = Boolean(!decision.imageUrl);
     appActiveRef.current = !AppState || !AppState.currentState || AppState.currentState === 'active';
+    const zcInit = resolveZoneControls(decision);
+    setMuted(zcInit.videoStartMuted != null ? Boolean(zcInit.videoStartMuted) : true);
     setShowFeedback(false);
     if (config) {
       void trackImpression(config, decision, true);
@@ -161,7 +167,8 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
   if (!visible || !decision) return null;
 
   const zc = resolveZoneControls(decision);
-  const tokens = resolveStyleTokens(decision.style, { zoneControls: zc });
+  const tokens = resolveStyleTokens(decision.style, { theme: systemScheme === 'dark' ? 'dark' : 'light', zoneControls: zc });
+  const fontStyle = tokens.fontFamily ? { fontFamily: tokens.fontFamily } : {};
   const i18n = COMPLIANCE_I18N_LABELS[locale] || COMPLIANCE_I18N_LABELS.en;
   const isZh = locale.startsWith('zh');
   const adBadgeText = decision.compliance?.ad_label_text || i18n.adLabel;
@@ -169,6 +176,10 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
   const initials = sponsorName.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'AD';
   const ctaText = decision.cta || (isZh ? '立即领取' : 'Install & Claim');
   const promoCode = String(decision.promoCode || decision.promo_code || '').trim().slice(0, 40);
+  const oneClickClose = Boolean(decision.compliance?.one_click_close_required === true);
+  // NEVER trap the user in the modal when reward is rejected or media failed!
+  const canClose = unlocked || rewardState === 'rejected' || oneClickClose;
+  const progressPct = Math.max(0, Math.min(100, ((totalSec - remaining) / totalSec) * 100));
   const rp = resolveRewardDisplay(decision, locale);
   const capsuleText = rewardState === 'verifying'
     ? (isZh ? '奖励验证中…' : 'Verifying reward…')
@@ -191,7 +202,7 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
   };
 
   const handleClosePress = () => {
-    if (!unlocked) return;
+    if (!canClose) return;
     onClose?.(unlocked);
   };
 
@@ -205,18 +216,23 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
   };
 
   const content = (
-    <View
+    <SafeAreaView
       testID="adsos-rewarded-backdrop"
       style={{
         flex: 1,
         width: '100%',
         height: '100%',
         backgroundColor: 'rgba(2, 6, 23, 0.86)',
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: 20,
       }}
     >
+      <ScrollView
+        contentContainerStyle={{
+          flexGrow: 1,
+          justifyContent: 'center',
+          alignItems: 'center',
+          padding: 20,
+        }}
+      >
       <View
         testID="adsos-rewarded-card"
         style={{
@@ -230,7 +246,7 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
           overflow: 'hidden',
         }}
       >
-        {/* Top bar: Golden reward capsule + AdChoices pill + 44x44 circular close */}
+        {/* Top bar: Reward capsule (gold->green) + mute + AdChoices + 44x44 circular close */}
         <View
           style={{
             flexDirection: 'row',
@@ -245,28 +261,54 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
           <View
             testID="adsos-rewarded-capsule"
             style={{
-              backgroundColor: tokens.rewardBg,
-              paddingHorizontal: 12,
+              backgroundColor: unlocked ? '#047857' : tokens.rewardBg,
+              paddingHorizontal: 10,
               paddingVertical: 6,
               borderRadius: 999,
+              flexShrink: 1,
+              minWidth: 0,
             }}
           >
-            <Text style={{ color: tokens.rewardText, fontSize: 12, fontWeight: '800' }}>{capsuleText}</Text>
+            <Text numberOfLines={1} style={[{ color: unlocked ? '#ffffff' : tokens.rewardText, fontSize: 12, fontWeight: '800' }, fontStyle]}>{capsuleText}</Text>
           </View>
 
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <Pressable
+              onPress={() => setMuted((m) => !m)}
+              testID="adsos-rewarded-mute"
+              accessibilityRole="button"
+              accessibilityLabel={muted ? 'Unmute audio' : 'Mute audio'}
+              hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 22,
+                minWidth: 44,
+                minHeight: 44,
+                flexShrink: 0,
+                backgroundColor: 'rgba(30, 41, 59, 0.92)',
+                borderWidth: 1,
+                borderColor: 'rgba(255, 255, 255, 0.25)',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ color: '#f8fafc', fontSize: 13 }}>{muted ? '🔇' : '🔊'}</Text>
+            </Pressable>
             <Pressable
               onPress={() => setShowFeedback((v) => !v)}
+              testID="adsos-rewarded-adchoices"
               style={{
                 paddingHorizontal: 8,
                 paddingVertical: 4,
                 borderRadius: 999,
+                flexShrink: 0,
                 backgroundColor: tokens.badgeBg,
               }}
             >
-              <Text style={{ color: tokens.badgeText, fontSize: 10, fontWeight: '600' }}>{`${adBadgeText} · ⓘ`}</Text>
+              <Text style={[{ color: tokens.badgeText, fontSize: 10, fontWeight: '600' }, fontStyle]}>{`${adBadgeText} · ⓘ`}</Text>
             </Pressable>
-            {unlocked ? (
+            {canClose ? (
               <Pressable
                 onPress={handleClosePress}
                 testID="adsos-rewarded-close"
@@ -276,6 +318,9 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
                   width: 44,
                   height: 44,
                   borderRadius: 22,
+                  minWidth: 44,
+                  minHeight: 44,
+                  flexShrink: 0,
                   backgroundColor: 'rgba(30, 41, 59, 0.95)',
                   borderWidth: 1.5,
                   borderColor: 'rgba(255, 255, 255, 0.35)',
@@ -292,6 +337,9 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
                   width: 44,
                   height: 44,
                   borderRadius: 22,
+                  minWidth: 44,
+                  minHeight: 44,
+                  flexShrink: 0,
                   backgroundColor: 'rgba(30, 41, 59, 0.95)',
                   borderWidth: 2,
                   borderColor: tokens.rewardBg,
@@ -319,8 +367,8 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
             {decision.iconUrl || decision.imageUrl ? (
               <Image
                 source={{ uri: decision.iconUrl || decision.imageUrl }}
-                style={{ width: 72, height: 72, borderRadius: 18 }}
-                resizeMode="cover"
+                style={{ width: 72, height: 72, borderRadius: 18, backgroundColor: tokens.theme === 'dark' ? '#0f172a' : '#f1f5f9' }}
+                resizeMode={decision.iconUrl ? 'cover' : 'contain'}
               />
             ) : (
               <View
@@ -333,13 +381,13 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
                   justifyContent: 'center',
                 }}
               >
-                <Text style={{ color: tokens.ctaText, fontSize: 24, fontWeight: '800' }}>{initials}</Text>
+                <Text style={[{ color: tokens.ctaText, fontSize: 24, fontWeight: '800' }, fontStyle]}>{initials}</Text>
               </View>
             )}
-            <Text style={{ color: tokens.textColor, fontSize: 18, fontWeight: '800', textAlign: 'center' }}>
+            <Text style={[{ color: tokens.textColor, fontSize: 18, fontWeight: '800', textAlign: 'center' }, fontStyle]}>
               {decision.title || sponsorName}
             </Text>
-            <Text style={{ color: tokens.mutedColor, fontSize: 13, textAlign: 'center', lineHeight: 19 }}>
+            <Text style={[{ color: tokens.mutedColor, fontSize: 13, textAlign: 'center', lineHeight: 19 }, fontStyle]}>
               {decision.body || sponsorName}
             </Text>
             {Boolean(promoCode) && (
@@ -371,17 +419,17 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
                 marginTop: 4,
               }}
             >
-              <Text style={{ color: tokens.ctaText, fontSize: 14, fontWeight: '700' }}>{ctaText}</Text>
+              <Text style={[{ color: tokens.ctaText, fontSize: 14, fontWeight: '700' }, fontStyle]}>{ctaText}</Text>
             </Pressable>
           </View>
         ) : (
           <View>
-            <View style={{ width: '100%', height: 210, backgroundColor: '#020617', justifyContent: 'center', alignItems: 'center' }}>
+            <View style={{ width: '100%', height: 210, backgroundColor: '#020617', justifyContent: 'center', alignItems: 'center', position: 'relative' }}>
               {decision.imageUrl ? (
                 <Image
                   source={{ uri: decision.imageUrl }}
                   style={{ width: '100%', height: 210 }}
-                  resizeMode="cover"
+                  resizeMode="contain"
                   onLoad={() => { mediaReadyRef.current = true; }}
                   onError={() => {
                     mediaFailedRef.current = true;
@@ -391,13 +439,16 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
                   }}
                 />
               ) : (
-                <Text style={{ color: '#f8fafc', fontSize: 16, fontWeight: '700', paddingHorizontal: 16, textAlign: 'center' }}>
+                <Text style={[{ color: '#f8fafc', fontSize: 16, fontWeight: '700', paddingHorizontal: 16, textAlign: 'center' }, fontStyle]}>
                   {decision.title || sponsorName}
                 </Text>
               )}
+              <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 4, backgroundColor: 'rgba(255,255,255,0.22)' }}>
+                <View style={{ height: 4, width: `${progressPct.toFixed(1)}%` as `${number}%`, backgroundColor: '#f59e0b' }} />
+              </View>
             </View>
             <View style={{ padding: 14, gap: 10 }}>
-              <Text style={{ color: tokens.textColor, fontSize: 15, fontWeight: '700' }}>
+              <Text style={[{ color: tokens.textColor, fontSize: 15, fontWeight: '700' }, fontStyle]}>
                 {decision.title || sponsorName}
               </Text>
               <Pressable
@@ -410,7 +461,7 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
                   alignItems: 'center',
                 }}
               >
-                <Text style={{ color: tokens.ctaText, fontSize: 13, fontWeight: '700' }}>{ctaText}</Text>
+                <Text style={[{ color: tokens.ctaText, fontSize: 13, fontWeight: '700' }, fontStyle]}>{ctaText}</Text>
               </Pressable>
             </View>
           </View>
@@ -431,24 +482,25 @@ export function AdsosRewardedModal(props: AdsosRewardedModalProps) {
               padding: 16,
             }}
           >
-            <View style={{ width: '100%', backgroundColor: '#ffffff', borderRadius: 12, padding: 14, gap: 10 }}>
-              <Text style={{ color: '#0f172a', fontSize: 13, fontWeight: '700' }}>{`${adBadgeText} · ${i18n.reportOrMute}`}</Text>
+            <View style={{ width: '100%', backgroundColor: tokens.surfaceColor, borderColor: tokens.borderColor, borderWidth: 1, borderRadius: 12, padding: 14, gap: 10 }}>
+              <Text style={[{ color: tokens.textColor, fontSize: 13, fontWeight: '700' }, fontStyle]}>{`${adBadgeText} · ${i18n.reportOrMute}`}</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                <Pressable onPress={() => handleReport('misleading', 'report')} style={{ backgroundColor: '#f1f5f9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
-                  <Text style={{ color: '#0f172a', fontSize: 12, fontWeight: '600' }}>{i18n.reportOrMute}</Text>
+                <Pressable onPress={() => handleReport('misleading', 'report')} style={{ backgroundColor: tokens.bgColor, borderColor: tokens.borderColor, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                  <Text style={[{ color: tokens.textColor, fontSize: 12, fontWeight: '600' }, fontStyle]}>{i18n.reportOrMute}</Text>
                 </Pressable>
-                <Pressable onPress={() => handleReport('repetitive', 'mute')} style={{ backgroundColor: '#f1f5f9', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
-                  <Text style={{ color: '#0f172a', fontSize: 12, fontWeight: '600' }}>{i18n.closeAd}</Text>
+                <Pressable onPress={() => handleReport('repetitive', 'mute')} style={{ backgroundColor: tokens.bgColor, borderColor: tokens.borderColor, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
+                  <Text style={[{ color: tokens.textColor, fontSize: 12, fontWeight: '600' }, fontStyle]}>{i18n.closeAd}</Text>
                 </Pressable>
                 <Pressable onPress={() => setShowFeedback(false)} style={{ backgroundColor: tokens.ctaBg, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}>
-                  <Text style={{ color: tokens.ctaText, fontSize: 12, fontWeight: '700' }}>✕</Text>
+                  <Text style={[{ color: tokens.ctaText, fontSize: 12, fontWeight: '700' }, fontStyle]}>✕</Text>
                 </Pressable>
               </View>
             </View>
           </View>
         )}
       </View>
-    </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 
   if (inline || typeof Modal === 'undefined') {

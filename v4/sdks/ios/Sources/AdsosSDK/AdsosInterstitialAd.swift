@@ -37,12 +37,12 @@ public enum AdsosInterstitialHTMLBuilder {
         <style>
         :root{\(tokens.toCssVariables())}
         *{box-sizing:border-box}
-        html,body{margin:0;padding:0;width:100%;height:100%;background:rgba(2,6,23,0.82);font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display',sans-serif;display:flex;align-items:center;justify-content:center}
-        .adsos-stage{position:relative;width:min(360px,92vw);border-radius:16px;overflow:hidden;background:var(--adsos-bg);color:var(--adsos-text);border:1px solid var(--adsos-border);box-shadow:0 24px 64px rgba(0,0,0,0.45)}
+        html,body{margin:0;padding:0;width:100%;height:100%;background:rgba(2,6,23,0.82);font-family:var(--adsos-font,-apple-system,BlinkMacSystemFont,'SF Pro Display',sans-serif);display:flex;align-items:center;justify-content:center}
+        .adsos-stage{position:relative;width:min(360px,92vw);max-height:92vh;overflow-y:auto;border-radius:16px;background:var(--adsos-bg);color:var(--adsos-text);border:1px solid var(--adsos-border);box-shadow:0 24px 64px rgba(0,0,0,0.45)}
         .adsos-topbar{position:absolute;top:12px;left:12px;right:12px;display:flex;align-items:center;justify-content:space-between;z-index:5}
         .adsos-pill{padding:4px 10px;border-radius:999px;background:var(--adsos-badge-bg);color:var(--adsos-badge-text);font-size:11px;font-weight:600;border:1px solid rgba(255,255,255,0.18)}
         .adsos-close{width:44px;height:44px;border-radius:22px;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,0.78);color:#F8FAFC;font-size:15px;font-weight:700;border:1px solid rgba(255,255,255,0.22)}
-        .adsos-hero-img{width:100%;height:240px;object-fit:cover;display:block}
+        .adsos-hero-img{width:100%;height:240px;object-fit:contain;background:#0F172A;display:block}
         .adsos-hero-fallback{width:100%;height:220px;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#1E3A8A,#0F172A);color:#E2E8F0;font-size:18px;font-weight:700}
         .adsos-endcard{padding:18px;display:flex;flex-direction:column;gap:8px}
         .adsos-sponsor{font-size:11px;font-weight:600;color:var(--adsos-muted);text-transform:uppercase;letter-spacing:0.05em}
@@ -99,6 +99,8 @@ public final class AdsosInterstitialOverlayView: UIView {
     private let cardView = UIView()
     private let webView: WKWebView
     private let endCardView = UIView()
+    private let endCardScrollView = UIScrollView()
+    private let endCardHeroImageView = UIImageView()
     private let endCardSponsorLabel = UILabel()
     private let endCardTitleLabel = UILabel()
     private let endCardBodyLabel = UILabel()
@@ -106,9 +108,13 @@ public final class AdsosInterstitialOverlayView: UIView {
     private let endCardCtaButton = UIButton(type: .system)
     private let adPillLabel = UILabel()
     private let closeButton = UIButton(type: .system)
+    private let feedbackOverlay = UIView()
+    private var activeDecisionRef: AdsosClient.Decision?
 
     public var onCloseTapped: (() -> Void)?
     public var onCtaTapped: (() -> Void)?
+    public var onReportFeedback: ((AdsosClient.Decision, String, String) -> Void)?
+    public var onWhyThisAd: ((URL) -> Void)?
 
     public override init(frame: CGRect) {
         let cfg = WKWebViewConfiguration()
@@ -145,12 +151,24 @@ public final class AdsosInterstitialOverlayView: UIView {
         endCardView.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(endCardView)
 
+        endCardScrollView.showsVerticalScrollIndicator = false
+        endCardScrollView.translatesAutoresizingMaskIntoConstraints = false
+        endCardView.addSubview(endCardScrollView)
+
         let endStack = UIStackView()
         endStack.axis = .vertical
         endStack.spacing = 10
         endStack.alignment = .fill
         endStack.translatesAutoresizingMaskIntoConstraints = false
-        endCardView.addSubview(endStack)
+        endCardScrollView.addSubview(endStack)
+
+        endCardHeroImageView.contentMode = .scaleAspectFit
+        endCardHeroImageView.clipsToBounds = true
+        endCardHeroImageView.layer.cornerRadius = 10
+        endCardHeroImageView.backgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.12)
+        endCardHeroImageView.isHidden = true
+        endCardHeroImageView.translatesAutoresizingMaskIntoConstraints = false
+        endCardHeroImageView.heightAnchor.constraint(equalToConstant: 150).isActive = true
 
         endCardSponsorLabel.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
         endCardTitleLabel.font = UIFont.systemFont(ofSize: 20, weight: .bold)
@@ -171,6 +189,7 @@ public final class AdsosInterstitialOverlayView: UIView {
         endCardCtaButton.configuration = ctaCfg
         endCardCtaButton.addTarget(self, action: #selector(handleCtaTap), for: .touchUpInside)
 
+        endStack.addArrangedSubview(endCardHeroImageView)
         endStack.addArrangedSubview(endCardSponsorLabel)
         endStack.addArrangedSubview(endCardTitleLabel)
         endStack.addArrangedSubview(endCardBodyLabel)
@@ -183,7 +202,9 @@ public final class AdsosInterstitialOverlayView: UIView {
         adPillLabel.textAlignment = .center
         adPillLabel.layer.cornerRadius = 11
         adPillLabel.layer.masksToBounds = true
+        adPillLabel.isUserInteractionEnabled = true
         adPillLabel.translatesAutoresizingMaskIntoConstraints = false
+        adPillLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handlePillTap)))
         cardView.addSubview(adPillLabel)
 
         var closeCfg = UIButton.Configuration.filled()
@@ -196,6 +217,34 @@ public final class AdsosInterstitialOverlayView: UIView {
         closeButton.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)
         cardView.addSubview(closeButton)
 
+        feedbackOverlay.isHidden = true
+        feedbackOverlay.backgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.94)
+        feedbackOverlay.translatesAutoresizingMaskIntoConstraints = false
+        let fbStack = UIStackView()
+        fbStack.axis = .vertical
+        fbStack.spacing = 10
+        fbStack.alignment = .center
+        fbStack.translatesAutoresizingMaskIntoConstraints = false
+        for (title, sel) in [
+            ("Mute this ad", #selector(handleFbMute)),
+            ("Report misleading ad", #selector(handleFbReport)),
+            ("Why this ad", #selector(handleFbWhy)),
+            ("Cancel", #selector(handleFbCancel)),
+        ] {
+            let b = UIButton(type: .system)
+            var bCfg = UIButton.Configuration.filled()
+            bCfg.baseBackgroundColor = UIColor.white.withAlphaComponent(0.14)
+            bCfg.baseForegroundColor = .white
+            bCfg.cornerStyle = .capsule
+            bCfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
+            bCfg.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .semibold)]))
+            b.configuration = bCfg
+            b.addTarget(self, action: sel, for: .touchUpInside)
+            fbStack.addArrangedSubview(b)
+        }
+        feedbackOverlay.addSubview(fbStack)
+        cardView.addSubview(feedbackOverlay)
+
         NSLayoutConstraint.activate([
             blurView.topAnchor.constraint(equalTo: topAnchor),
             blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -206,11 +255,11 @@ public final class AdsosInterstitialOverlayView: UIView {
             scrimView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrimView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            cardView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            cardView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            cardView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -32),
+            cardView.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.centerXAnchor),
+            cardView.centerYAnchor.constraint(equalTo: safeAreaLayoutGuide.centerYAnchor),
+            cardView.widthAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.widthAnchor, constant: -24),
             cardView.widthAnchor.constraint(equalToConstant: 340).withPriority(.defaultHigh),
-            cardView.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, constant: -64),
+            cardView.heightAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.heightAnchor, constant: -24),
             cardView.heightAnchor.constraint(equalToConstant: 460).withPriority(.defaultHigh),
 
             webView.topAnchor.constraint(equalTo: cardView.topAnchor),
@@ -222,9 +271,23 @@ public final class AdsosInterstitialOverlayView: UIView {
             endCardView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
             endCardView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
             endCardView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-            endStack.leadingAnchor.constraint(equalTo: endCardView.leadingAnchor, constant: 20),
-            endStack.trailingAnchor.constraint(equalTo: endCardView.trailingAnchor, constant: -20),
-            endStack.centerYAnchor.constraint(equalTo: endCardView.centerYAnchor),
+
+            endCardScrollView.topAnchor.constraint(equalTo: endCardView.topAnchor, constant: 54),
+            endCardScrollView.bottomAnchor.constraint(equalTo: endCardView.bottomAnchor, constant: -16),
+            endCardScrollView.leadingAnchor.constraint(equalTo: endCardView.leadingAnchor),
+            endCardScrollView.trailingAnchor.constraint(equalTo: endCardView.trailingAnchor),
+
+            endStack.topAnchor.constraint(equalTo: endCardScrollView.contentLayoutGuide.topAnchor, constant: 8),
+            endStack.bottomAnchor.constraint(equalTo: endCardScrollView.contentLayoutGuide.bottomAnchor, constant: -8),
+            endStack.leadingAnchor.constraint(equalTo: endCardScrollView.frameLayoutGuide.leadingAnchor, constant: 20),
+            endStack.trailingAnchor.constraint(equalTo: endCardScrollView.frameLayoutGuide.trailingAnchor, constant: -20),
+
+            feedbackOverlay.topAnchor.constraint(equalTo: cardView.topAnchor),
+            feedbackOverlay.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
+            feedbackOverlay.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+            feedbackOverlay.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
+            fbStack.centerXAnchor.constraint(equalTo: feedbackOverlay.centerXAnchor),
+            fbStack.centerYAnchor.constraint(equalTo: feedbackOverlay.centerYAnchor),
 
             adPillLabel.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
             adPillLabel.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
@@ -239,6 +302,8 @@ public final class AdsosInterstitialOverlayView: UIView {
     }
 
     public func configure(decision: AdsosClient.Decision, tokens: AdsosStyleTokens, locale: String, remainingSeconds: Int) {
+        activeDecisionRef = decision
+        feedbackOverlay.isHidden = true
         let pack = AdsosClient.complianceI18nLabels[locale] ?? AdsosClient.complianceI18nLabels["en"]!
         let adText = (decision.compliance?.ad_label_text?.isEmpty == false) ? decision.compliance!.ad_label_text! : (pack["adLabel"] ?? "Ad")
         adPillLabel.text = "  \(adText) · ⓘ  "
@@ -270,15 +335,62 @@ public final class AdsosInterstitialOverlayView: UIView {
         )
         endCardCtaButton.configuration = ctaCfg
 
+        if let heroUrl = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl) {
+            endCardHeroImageView.isHidden = false
+            let expectedReq = decision.requestId
+            Task { [weak self] in
+                let session = AdsosClient.makeDefaultSecureSession(ephemeral: true)
+                if let (data, _) = try? await session.data(from: heroUrl), let img = UIImage(data: data) {
+                    await MainActor.run {
+                        guard let self, self.activeDecisionRef?.requestId == expectedReq else { return }
+                        self.endCardHeroImageView.image = img
+                    }
+                }
+            }
+        } else {
+            endCardHeroImageView.image = nil
+            endCardHeroImageView.isHidden = true
+        }
+
         let hasCustomHtml = (decision.html?.isEmpty == false)
-        let htmlDoc = hasCustomHtml
-            ? AdsosMraidBridge.buildCreativeDocument(decision, allowRichMediaMraid: true, width: 340, height: 460).html
-            : AdsosInterstitialHTMLBuilder.buildHTML(decision: decision, style: tokens, locale: locale, countdownSeconds: remainingSeconds)
-        webView.loadHTMLString(htmlDoc, baseURL: nil)
-        webView.isHidden = !hasCustomHtml
-        endCardView.isHidden = hasCustomHtml
+        let hasVideoStage = AdsosMraidBridge.isValidHttpsURL(decision.videoUrl) != nil
+        let useWebStage = hasCustomHtml || hasVideoStage
+        if useWebStage {
+            let htmlDoc = AdsosMraidBridge.buildCreativeDocument(decision, allowRichMediaMraid: true, width: 340, height: 460).html
+            webView.loadHTMLString(htmlDoc, baseURL: nil)
+            webView.isHidden = false
+            endCardView.isHidden = true
+        } else {
+            // P0-03: Native image/copy interstitial uses UIKit endCardView directly (0 duplicate WebView chrome & 100% live CTA taps).
+            webView.isHidden = true
+            endCardView.isHidden = false
+        }
         updateCountdown(remainingSeconds: remainingSeconds)
     }
+
+    @objc private func handlePillTap() {
+        feedbackOverlay.isHidden = !feedbackOverlay.isHidden
+        if !feedbackOverlay.isHidden {
+            cardView.bringSubviewToFront(feedbackOverlay)
+        }
+    }
+    @objc private func handleFbMute() {
+        feedbackOverlay.isHidden = true
+        if let d = activeDecisionRef { onReportFeedback?(d, "not_interested", "mute") }
+        onCloseTapped?()
+    }
+    @objc private func handleFbReport() {
+        feedbackOverlay.isHidden = true
+        if let d = activeDecisionRef { onReportFeedback?(d, "misleading", "report") }
+        onCloseTapped?()
+    }
+    @objc private func handleFbWhy() {
+        feedbackOverlay.isHidden = true
+        if let u = AdsosMraidBridge.isValidHttpsURL(activeDecisionRef?.compliance?.why_this_ad_url) {
+            onWhyThisAd?(u)
+        }
+    }
+    @objc private func handleFbCancel() { feedbackOverlay.isHidden = true }
 
     public func updateCountdown(remainingSeconds: Int) {
         var cfg = closeButton.configuration ?? UIButton.Configuration.filled()
@@ -361,20 +473,34 @@ public final class AdsosInterstitialAd {
         self.decision = decision
         self.rendered = false
         let tokens = AdsosStyleTokens.parse(decision: decision)
-        self.remainingCountdownSeconds = tokens.countdownSeconds
+        let hasExplicitDelay = decision.zoneControls?.closeDelaySec != nil || decision.style?.tokens?["countdown_seconds"] != nil || decision.style?.tokens?["countdown_sec"] != nil
+        let oneClick = decision.compliance?.one_click_close_required == true
+        self.remainingCountdownSeconds = hasExplicitDelay ? tokens.countdownSeconds : (oneClick ? 0 : tokens.countdownSeconds)
         onLoaded?(decision)
     }
 
     public func show(in hostView: UIView) {
         guard let dec = decision, !isShowing else { return }
         let tokens = AdsosStyleTokens.resolve(for: dec, traitCollection: hostView.traitCollection)
-        remainingCountdownSeconds = tokens.countdownSeconds
+        let hasExplicitDelay = dec.zoneControls?.closeDelaySec != nil || dec.style?.tokens?["countdown_seconds"] != nil || dec.style?.tokens?["countdown_sec"] != nil
+        let oneClick = dec.compliance?.one_click_close_required == true
+        remainingCountdownSeconds = hasExplicitDelay ? tokens.countdownSeconds : (oneClick ? 0 : tokens.countdownSeconds)
 
         let stage = AdsosInterstitialOverlayView(frame: hostView.bounds)
         stage.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         stage.configure(decision: dec, tokens: tokens, locale: locale, remainingSeconds: remainingCountdownSeconds)
         stage.onCloseTapped = { [weak self] in self?.attemptClose() }
         stage.onCtaTapped = { [weak self] in self?.handleClick() }
+        stage.onReportFeedback = { [weak self] targetDec, reason, action in
+            guard let self else { return }
+            Task { [client = self.client] in
+                _ = try? await client.reportAdFeedback(decision: targetDec, reasonCode: reason, action: action)
+            }
+            self.dismiss()
+        }
+        stage.onWhyThisAd = { url in
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
 
         hostView.addSubview(stage)
         stage.layoutIfNeeded()

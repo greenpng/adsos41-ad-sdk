@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Dimensions, Image, Linking, Pressable, Text, View } from 'react-native';
+import { AppState, Dimensions, Image, Linking, Pressable, ScrollView, Text, View, useColorScheme } from 'react-native';
 import {
   AdRequestInput,
   AdsosRnConfig,
@@ -318,24 +318,27 @@ export function AdsosBanner(props: AdsosBannerProps) {
     onClose?.();
   };
 
+  const systemScheme = typeof useColorScheme === 'function' ? useColorScheme() : 'light';
+
   if (closed) {
-    return <View style={{ width, height }} />;
+    return null;
   }
 
   if (passbackHtml !== null) {
     return (
-      <View testID="adsos-passback" style={{ width, height, justifyContent: 'center', alignItems: 'center', overflow: 'hidden' }}>
+      <View testID="adsos-passback" style={{ width, maxWidth: '100%', height, justifyContent: 'center', alignItems: 'center', overflow: 'hidden' }}>
         <Text numberOfLines={3}>{passbackHtml.replace(/<[^>]+>/g, ' ').trim()}</Text>
       </View>
     );
   }
 
   if (!decision || isCreativeHidden(decision)) {
-    return <View style={{ width, height }} />;
+    return <View style={{ width, maxWidth: '100%', height }} />;
   }
 
   const zc = resolveZoneControls(decision);
-  const tokens = resolveStyleTokens(decision.style, { zoneControls: zc });
+  const tokens = resolveStyleTokens(decision.style, { theme: systemScheme === 'dark' ? 'dark' : 'light', zoneControls: zc });
+  const fontStyle = tokens.fontFamily ? { fontFamily: tokens.fontFamily } : {};
   const hasImage = Boolean(decision.imageUrl);
   const comp = decision.compliance;
   const i18n = COMPLIANCE_I18N_LABELS[locale] || COMPLIANCE_I18N_LABELS.en;
@@ -343,6 +346,7 @@ export function AdsosBanner(props: AdsosBannerProps) {
   const showWhy = Boolean(comp && comp.why_this_ad_required && comp.why_this_ad_url);
   const showDns = Boolean(comp && comp.do_not_sell_link);
   const showClose = Boolean((comp && comp.one_click_close_required) || zc.closeable === true);
+  const isShortStrip = height <= 60;
 
   return (
     <View
@@ -351,6 +355,7 @@ export function AdsosBanner(props: AdsosBannerProps) {
       testID="adsos-banner-root"
       style={{
         width,
+        maxWidth: '100%',
         height,
         position: 'relative',
         overflow: 'hidden',
@@ -358,19 +363,19 @@ export function AdsosBanner(props: AdsosBannerProps) {
         borderRadius: Math.min(8, tokens.borderRadiusNum),
       }}
     >
-      <Pressable onPress={handlePress} style={{ width, height, overflow: 'hidden' }} accessibilityRole="link">
+      <Pressable onPress={handlePress} style={{ width: '100%', height, overflow: 'hidden' }} accessibilityRole="link">
         {hasImage ? (
           <Image
             source={{ uri: decision.imageUrl }}
-            style={{ width, height }}
-            resizeMode="cover"
+            style={{ width: '100%', height }}
+            resizeMode="contain"
             onLoad={() => handleAssetRendered(decision)}
             onError={() => handleAssetError(decision, 'asset_load_error')}
           />
         ) : (
           <View
             style={{
-              width,
+              width: '100%',
               height,
               justifyContent: 'center',
               alignItems: 'center',
@@ -379,25 +384,25 @@ export function AdsosBanner(props: AdsosBannerProps) {
             }}
             onLayout={() => handleAssetRendered(decision)}
           >
-            <Text numberOfLines={2} style={{ color: tokens.textColor, fontSize: 13, fontWeight: '700' }}>
+            <Text numberOfLines={2} style={[{ color: tokens.textColor, fontSize: 13, fontWeight: '700' }, fontStyle]}>
               {decision.title || adBadgeText}
             </Text>
           </View>
         )}
       </Pressable>
 
-      {/* In-frame translucent corner AdChoices pill (0px height inflation) */}
+      {/* In-frame translucent corner AdChoices pill (compact icon-only on <=60px strips for 0px CTA crowding) */}
       <View
         testID="adsos-banner-corner-pill"
         style={{
           position: 'absolute',
-          top: 4,
-          right: 4,
+          top: isShortStrip ? 2 : 4,
+          right: isShortStrip ? 2 : 4,
           zIndex: 10,
           flexDirection: 'row',
           alignItems: 'center',
-          gap: 4,
-          paddingHorizontal: 7,
+          gap: isShortStrip ? 2 : 4,
+          paddingHorizontal: isShortStrip ? 5 : 7,
           paddingVertical: 2,
           borderRadius: 999,
           backgroundColor: tokens.badgeBg,
@@ -405,21 +410,27 @@ export function AdsosBanner(props: AdsosBannerProps) {
       >
         <Pressable
           onPress={() => setShowFeedback((v) => !v)}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
           accessibilityRole="button"
-          accessibilityLabel="AdChoices and feedback"
+          accessibilityLabel={`${adBadgeText} · AdChoices and feedback`}
         >
-          <Text style={{ color: tokens.badgeText, fontSize: 10, fontWeight: '600' }}>
-            {`${adBadgeText} · ⓘ`}
+          <Text style={[{ color: tokens.badgeText, fontSize: 10, fontWeight: '600' }, fontStyle]}>
+            {isShortStrip ? 'ⓘ' : `${adBadgeText} · ⓘ`}
           </Text>
         </Pressable>
         {showClose && (
-          <Pressable onPress={handleClose} accessibilityRole="button" accessibilityLabel="Close ad">
-            <Text style={{ color: tokens.badgeText, fontSize: 12, fontWeight: '700', paddingHorizontal: 2 }}>×</Text>
+          <Pressable
+            onPress={handleClose}
+            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            accessibilityRole="button"
+            accessibilityLabel="Close ad"
+          >
+            <Text style={[{ color: tokens.badgeText, fontSize: 12, fontWeight: '700', paddingHorizontal: 2 }, fontStyle]}>×</Text>
           </Pressable>
         )}
       </View>
 
-      {/* In-slot translucent feedback card overlay (0px height inflation) */}
+      {/* In-slot scrollable translucent feedback card overlay (never clips chips on 320x50 strips) */}
       {showFeedback && (
         <View
           testID="adsos-banner-feedback-card"
@@ -430,22 +441,29 @@ export function AdsosBanner(props: AdsosBannerProps) {
             right: 0,
             bottom: 0,
             zIndex: 20,
-            backgroundColor: 'rgba(15, 23, 42, 0.90)',
-            flexDirection: 'row',
-            flexWrap: 'wrap',
-            alignItems: 'center',
+            backgroundColor: 'rgba(15, 23, 42, 0.92)',
             justifyContent: 'center',
-            gap: 6,
             paddingHorizontal: 6,
             paddingVertical: 4,
           }}
         >
+          <ScrollView
+            horizontal={isShortStrip}
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{
+              flexDirection: 'row',
+              flexWrap: isShortStrip ? 'nowrap' : 'wrap',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+            }}
+          >
           {showWhy && (
             <Pressable
               onPress={handleWhyThisAd}
               style={{ backgroundColor: '#ffffff', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6 }}
             >
-              <Text style={{ color: '#0f172a', fontSize: 10, fontWeight: '700' }}>{i18n.whyThisAd}</Text>
+              <Text style={[{ color: '#0f172a', fontSize: 10, fontWeight: '700' }, fontStyle]}>{i18n.whyThisAd}</Text>
             </Pressable>
           )}
           {showDns && (
@@ -474,6 +492,7 @@ export function AdsosBanner(props: AdsosBannerProps) {
           >
             <Text style={{ color: tokens.ctaText, fontSize: 10, fontWeight: '700' }}>✕</Text>
           </Pressable>
+          </ScrollView>
         </View>
       )}
     </View>

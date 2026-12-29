@@ -245,9 +245,12 @@ function adsos4_render_zone_block( array $attributes = array(), string $content 
 	wp_add_inline_script( 'adsos4-websdk', $init_js );
 
 	$is_fluid = in_array( strtolower( $format ), array( 'native', 'native_widget', 'native_feed', 'native_content', 'dpa', 'carousel', 'out_stream' ), true );
-	$slot_style = $is_fluid
-		? 'position:relative;width:100%;max-width:100%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
-		: sprintf( 'position:relative;width:%dpx;height:%dpx;max-width:100%%;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;', max( 1, $width ), max( 1, $height ) );
+	$is_sticky = 'sticky_bar' === strtolower( $format );
+	$slot_style = $is_sticky
+		? 'position:relative;width:100%;max-width:100%;min-height:0px;background:transparent;color:inherit;box-sizing:border-box;'
+		: ( $is_fluid
+			? 'position:relative;width:100%;max-width:100%;min-height:250px;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
+			: sprintf( 'position:relative;width:%dpx;height:%dpx;max-width:100%%;min-height:%dpx;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;', max( 1, $width ), max( 1, $height ), max( 1, $height ) ) );
 	$pres_attr = $is_fluid ? sprintf( ' data-adsos-presentation="%s"', esc_attr( 'native' === strtolower( $format ) ? 'native_widget' : $format ) ) : '';
 	$extra_attrs = '';
 	if ( ! empty( $attributes['companionGroup'] ) ) {

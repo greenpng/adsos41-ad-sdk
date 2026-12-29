@@ -53,12 +53,13 @@ export function renderCocosBannerHtml(
     ? '<button type="button" data-adsos-banner-close="1" aria-label="Close ad" style="border:0;background:transparent;color:#ffffff;font-size:13px;font-weight:700;cursor:pointer;padding:0 2px;line-height:1">×</button>'
     : '';
   const mediaHtml = decision.imageUrl
-    ? `<img data-adsos-banner-img="1" src="${escapeHtml(decision.imageUrl)}" alt="${title}" style="display:block;width:${width}px;height:${height}px;object-fit:cover;border:0" />`
-    : `<div style="width:${width}px;height:${height}px;display:flex;align-items:center;justify-content:center;padding:0 12px;box-sizing:border-box;background:${escapeHtml(tokens.surfaceColor)};color:${escapeHtml(tokens.textColor)};font-size:13px;font-weight:700">${title}</div>`;
+    ? `<img data-adsos-banner-img="1" src="${escapeHtml(decision.imageUrl)}" alt="${title}" style="display:block;width:${width}px;height:${height}px;max-width:100%;object-fit:contain;background:${escapeHtml(tokens.bgColor)};border:0" />`
+    : `<div style="width:${width}px;height:${height}px;max-width:100%;display:flex;align-items:center;justify-content:center;padding:0 12px;box-sizing:border-box;background:${escapeHtml(tokens.surfaceColor)};color:${escapeHtml(tokens.textColor)};font-size:13px;font-weight:700">${title}</div>`;
   const feedbackHtml = opts?.showFeedback
-    ? `<div data-adsos-banner-feedback="1" style="position:absolute;inset:0;z-index:20;background:rgba(15,23,42,0.90);display:flex;align-items:center;justify-content:center;gap:6px;padding:4px 8px;box-sizing:border-box">` +
-        `<button type="button" data-adsos-fb-action="report" style="border:0;border-radius:6px;background:#ffffff;color:#0f172a;font-size:10px;font-weight:700;padding:4px 8px;cursor:pointer">${escapeHtml(base.reportOrMute)}</button>` +
-        `<button type="button" data-adsos-fb-action="close-menu" style="border:0;border-radius:6px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};font-size:10px;font-weight:700;padding:4px 8px;cursor:pointer">${escapeHtml(base.closeAd)}</button>` +
+    ? `<div data-adsos-banner-feedback="1" style="position:absolute;inset:0;z-index:20;background:rgba(15,23,42,0.92);display:flex;align-items:center;justify-content:center;gap:6px;padding:4px 8px;box-sizing:border-box;overflow-x:auto;white-space:nowrap">` +
+        `<button type="button" data-adsos-fb-action="mute" style="border:0;border-radius:6px;background:#f1f5f9;color:#0f172a;font-size:10px;font-weight:700;padding:4px 8px;cursor:pointer;flex:0 0 auto">${escapeHtml(base.closeAd)}</button>` +
+        `<button type="button" data-adsos-fb-action="report" style="border:0;border-radius:6px;background:#ffffff;color:#0f172a;font-size:10px;font-weight:700;padding:4px 8px;cursor:pointer;flex:0 0 auto">${escapeHtml(base.reportOrMute)}</button>` +
+        `<button type="button" data-adsos-fb-action="close-menu" style="border:0;border-radius:6px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};font-size:10px;font-weight:700;padding:4px 8px;cursor:pointer;flex:0 0 auto">✕</button>` +
       '</div>'
     : '';
 
@@ -73,7 +74,7 @@ export function renderCocosBannerHtml(
       '</div>';
 
   return (
-    `<div data-adsos-cocos-banner="1" style="position:relative;width:${width}px;height:${height}px;overflow:hidden;box-sizing:border-box;border-radius:${escapeHtml(zc.borderRadiusPx !== null ? `${zc.borderRadiusPx}px` : '8px')};background:${escapeHtml(tokens.bgColor)};font-family:${escapeHtml(tokens.fontFamily)}">` +
+    `<div data-adsos-cocos-banner="1" style="position:relative;width:${width}px;height:${height}px;max-width:100%;overflow:hidden;box-sizing:border-box;border-radius:${escapeHtml(zc.borderRadiusPx !== null ? `${zc.borderRadiusPx}px` : '8px')};background:${escapeHtml(tokens.bgColor)};font-family:${escapeHtml(tokens.fontFamily)}">` +
       mediaHtml +
       promoHtml +
       cornerPillHtml +
@@ -343,6 +344,12 @@ export class AdsosBannerView {
     const ccObj = (globalThis as any).cc;
     if (ccObj && typeof ccObj.Node === 'function') {
       const root = new ccObj.Node('AdsosBannerRoot');
+      const bw = Math.max(120, Math.floor(this.callbacks.width || decision.width || 320));
+      const bh = Math.max(40, Math.floor(this.callbacks.height || decision.height || 50));
+      if (ccObj.UITransform) {
+        const ut = root.addComponent(ccObj.UITransform);
+        ut?.setContentSize?.(bw, bh);
+      }
       if (decision.imageUrl && ccObj.Sprite && ccObj.assetManager?.loadRemote) {
         const sprite = root.addComponent(ccObj.Sprite);
         ccObj.assetManager.loadRemote(decision.imageUrl, (err: unknown, imgAsset: any) => {
@@ -373,11 +380,23 @@ export class AdsosBannerView {
         });
       }
 
+      let childOffsetX = bw / 2 - 28;
       const addLabelBtn = (name: string, text: string, handler: () => void) => {
         const child = new ccObj.Node(name);
+        if (ccObj.UITransform) {
+          const cut = child.addComponent(ccObj.UITransform);
+          cut?.setContentSize?.(Math.max(24, text.length * 7 + 12), 20);
+        }
+        if (typeof child.setPosition === 'function') {
+          child.setPosition(childOffsetX, bh / 2 - 12, 0);
+          childOffsetX -= Math.max(30, text.length * 7 + 16);
+        }
         if (ccObj.Label) {
           const lbl = child.addComponent(ccObj.Label);
-          if (lbl) lbl.string = text;
+          if (lbl) {
+            lbl.string = text;
+            lbl.fontSize = 11;
+          }
         }
         if (ccObj.Button) child.addComponent(ccObj.Button);
         if (typeof child.on === 'function' && ccObj.Node?.EventType?.TOUCH_END) {
@@ -414,25 +433,48 @@ export class AdsosBannerView {
     if (doc && container && typeof doc.createElement === 'function') {
       const width = Math.max(120, Math.floor(this.callbacks.width || decision.width || 320));
       const height = Math.max(40, Math.floor(this.callbacks.height || decision.height || 50));
+      const zc = resolveZoneControls(decision);
+      const domTokens = resolveStyleTokens(decision.style, { zoneControls: zc });
       const wrap = doc.createElement('div');
       wrap.setAttribute?.('data-adsos-cocos-banner', '1');
       if (wrap.style) {
         wrap.style.position = 'relative';
         wrap.style.width = `${width}px`;
+        wrap.style.maxWidth = '100%';
         wrap.style.height = `${height}px`;
         wrap.style.overflow = 'hidden';
         wrap.style.boxSizing = 'border-box';
-        wrap.style.borderRadius = '8px';
-        wrap.style.background = tokens.bgColor;
+        wrap.style.borderRadius = zc.borderRadiusPx !== null ? `${zc.borderRadiusPx}px` : '8px';
+        wrap.style.background = domTokens.bgColor;
+        wrap.style.fontFamily = domTokens.fontFamily;
       }
-      if (decision.imageUrl) {
+      if (decision.videoUrl) {
+        const vid = doc.createElement('video');
+        vid.src = decision.videoUrl;
+        vid.muted = zc.videoStartMuted !== false;
+        vid.autoplay = true;
+        vid.playsInline = true;
+        if (decision.imageUrl) vid.poster = decision.imageUrl;
+        if (vid.style) {
+          vid.style.display = 'block';
+          vid.style.width = `${width}px`;
+          vid.style.maxWidth = '100%';
+          vid.style.height = `${height}px`;
+          vid.style.objectFit = 'contain';
+          vid.style.background = '#0f172a';
+        }
+        vid.addEventListener?.('loadeddata', () => { void this.confirmRendered(); });
+        vid.addEventListener?.('error', () => { void this.failRender('asset_load_error'); });
+        wrap.appendChild?.(vid);
+      } else if (decision.imageUrl) {
         const img = doc.createElement('img');
         img.src = decision.imageUrl;
         if (img.style) {
           img.style.display = 'block';
           img.style.width = `${width}px`;
+          img.style.maxWidth = '100%';
           img.style.height = `${height}px`;
-          img.style.objectFit = 'cover';
+          img.style.objectFit = 'contain';
         }
         img.addEventListener?.('load', () => { void this.confirmRendered(); });
         img.addEventListener?.('error', () => { void this.failRender('asset_load_error'); });
@@ -482,7 +524,10 @@ export class AdsosBannerView {
         fbOverlay.style.alignItems = 'center';
         fbOverlay.style.justifyContent = 'center';
         fbOverlay.style.gap = '6px';
-        fbOverlay.style.background = 'rgba(15, 23, 42, 0.90)';
+        fbOverlay.style.padding = '4px 8px';
+        fbOverlay.style.overflowX = 'auto';
+        fbOverlay.style.whiteSpace = 'nowrap';
+        fbOverlay.style.background = 'rgba(15, 23, 42, 0.92)';
       }
 
       const mkBtn = (txt: string, fn: () => void, bg = '#ffffff', color = '#0f172a') => {
@@ -520,8 +565,29 @@ export class AdsosBannerView {
         pill.style.height = '20px';
       }
       pill.appendChild?.(adBtn);
-      if (labels.oneClickCloseRequired) {
+      const showCloseDom = labels.oneClickCloseRequired || zc.closeable === true;
+      if (showCloseDom) {
         pill.appendChild?.(mkBtn('×', () => { void this.close(); }, 'transparent', '#ffffff'));
+      }
+      const domPromo = String(decision.promoCode || decision.promo_code || '').trim().slice(0, 40);
+      if (domPromo && !isCompactDom) {
+        const promoEl = doc.createElement('span');
+        promoEl.setAttribute?.('data-adsos-promo-code', domPromo);
+        promoEl.textContent = `Code: ${domPromo}`;
+        if (promoEl.style) {
+          promoEl.style.position = 'absolute';
+          promoEl.style.left = '6px';
+          promoEl.style.bottom = '6px';
+          promoEl.style.zIndex = '10';
+          promoEl.style.padding = '2px 8px';
+          promoEl.style.borderRadius = '999px';
+          promoEl.style.background = '#fef3c7';
+          promoEl.style.color = '#0f172a';
+          promoEl.style.border = '1px dashed #d97706';
+          promoEl.style.fontSize = '10px';
+          promoEl.style.fontWeight = '800';
+        }
+        wrap.appendChild?.(promoEl);
       }
 
       if (labels.whyThisAdUrl) fbOverlay.appendChild?.(mkBtn(labels.whyThisAd, () => { this.handleWhyThisAd(); }));

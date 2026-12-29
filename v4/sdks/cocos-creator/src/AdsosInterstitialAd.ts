@@ -29,6 +29,7 @@ export class AdsosInterstitialAd {
   private decision: Decision | null = null;
   private shown = false;
   private closed = false;
+  private showFeedback = false;
   private elapsedMs = 0;
   private countdownMs = 5000;
   private overlayNode: any = null;
@@ -64,7 +65,10 @@ export class AdsosInterstitialAd {
     }
     this.decision = res.decision;
     const zc = resolveZoneControls(res.decision);
-    const sec = zc.closeDelaySec ?? res.decision.countdownSec ?? this.callbacks.countdownSec ?? 5;
+    const hasExplicitDelay = zc.closeDelaySec !== null || typeof res.decision.countdownSec === 'number' || typeof this.callbacks.countdownSec === 'number';
+    const sec = hasExplicitDelay
+      ? (zc.closeDelaySec ?? res.decision.countdownSec ?? this.callbacks.countdownSec ?? 5)
+      : (res.decision.compliance?.one_click_close_required ? 0 : 5);
     this.countdownMs = Math.max(0, sec * 1000);
     return this.decision;
   }
@@ -182,15 +186,24 @@ export class AdsosInterstitialAd {
     const ringSvg = buildCircularProgressRingSvg(remSec, totalSec, { ringColor: '#f8fafc', size: 44 });
 
     const heroHtml = d.imageUrl
-      ? `<img src="${escapeHtml(d.imageUrl)}" alt="${title}" style="display:block;width:100%;height:260px;object-fit:cover;border:0" />`
-      : `<div style="width:100%;height:260px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;color:#f8fafc;font-size:20px;font-weight:800;text-align:center">${title}</div>`;
+      ? `<img src="${escapeHtml(d.imageUrl)}" alt="${title}" style="display:block;width:100%;height:240px;object-fit:contain;background:#0f172a;border:0" />`
+      : `<div style="width:100%;height:240px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;color:#f8fafc;font-size:20px;font-weight:800;text-align:center">${title}</div>`;
     const iconHtml = d.iconUrl
       ? `<img src="${escapeHtml(d.iconUrl)}" alt="${sponsor}" style="width:44px;height:44px;border-radius:12px;object-fit:cover;flex-shrink:0" />`
       : `<div style="width:44px;height:44px;border-radius:12px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;flex-shrink:0">${initials}</div>`;
+    const feedbackSheetHtml = this.showFeedback
+      ? '<div data-adsos-interstitial-feedback="1" style="position:absolute;inset:0;z-index:30;background:rgba(15,23,42,0.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px;box-sizing:border-box">' +
+          `<div style="color:#f8fafc;font-size:14px;font-weight:800">${adLabel} · AdChoices</div>` +
+          `<button type="button" data-adsos-fb-mute="1" style="width:100%;max-width:220px;border:0;border-radius:999px;padding:10px 16px;background:rgba(255,255,255,0.14);color:#f8fafc;font-size:13px;font-weight:700;cursor:pointer">${escapeHtml(labels.closeAd)}</button>` +
+          `<button type="button" data-adsos-fb-report="1" style="width:100%;max-width:220px;border:0;border-radius:999px;padding:10px 16px;background:rgba(255,255,255,0.14);color:#f8fafc;font-size:13px;font-weight:700;cursor:pointer">${escapeHtml(labels.reportOrMute)}</button>` +
+          (d.compliance?.why_this_ad_url ? `<button type="button" data-adsos-fb-why="1" style="width:100%;max-width:220px;border:0;border-radius:999px;padding:10px 16px;background:rgba(56,189,248,0.2);color:#38bdf8;font-size:13px;font-weight:700;cursor:pointer">${escapeHtml(labels.whyThisAd)}</button>` : '') +
+          '<button type="button" data-adsos-fb-cancel="1" style="border:0;background:transparent;color:#cbd5e1;font-size:12px;font-weight:600;padding:6px 12px;cursor:pointer">Cancel</button>' +
+        '</div>'
+      : '';
 
     return (
-      '<div data-adsos-cocos-interstitial="1" style="position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.86);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif">' +
-        `<div data-adsos-interstitial-card="1" style="position:relative;width:100%;max-width:420px;border-radius:${escapeHtml(tokens.borderRadius)};background:${escapeHtml(tokens.surfaceColor)};color:${escapeHtml(tokens.textColor)};border:1px solid ${escapeHtml(tokens.borderColor)};overflow:hidden;box-shadow:0 24px 56px rgba(2,6,23,0.55)">` +
+      `<div data-adsos-cocos-interstitial="1" style="position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.86);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom));box-sizing:border-box;font-family:${escapeHtml(tokens.fontFamily)}">` +
+        `<div data-adsos-interstitial-card="1" style="position:relative;width:100%;max-width:420px;max-height:92vh;overflow-y:auto;border-radius:${escapeHtml(tokens.borderRadius)};background:${escapeHtml(tokens.surfaceColor)};color:${escapeHtml(tokens.textColor)};border:1px solid ${escapeHtml(tokens.borderColor)};box-shadow:0 24px 56px rgba(2,6,23,0.55)">` +
           '<div style="position:relative;width:100%;background:#0f172a">' +
             heroHtml +
             `<button type="button" data-adsos-interstitial-adchoices="1" style="position:absolute;top:12px;left:12px;border:0;border-radius:999px;padding:4px 10px;background:${escapeHtml(tokens.badgeBg)};color:${escapeHtml(tokens.badgeText)};font-size:11px;font-weight:600;cursor:pointer">${adLabel} · ⓘ</button>` +
@@ -205,6 +218,7 @@ export class AdsosInterstitialAd {
             promoHtml +
             `<button type="button" data-adsos-interstitial-cta="1" style="width:100%;border:0;border-radius:999px;padding:12px 18px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};font-size:14px;font-weight:800;cursor:pointer;margin-top:4px">${cta}</button>` +
           '</div>' +
+          feedbackSheetHtml +
         '</div>' +
       '</div>'
     );
@@ -236,14 +250,29 @@ export class AdsosInterstitialAd {
       const wrap = doc.createElement('div');
       wrap.innerHTML = this.renderHtml();
       wrap.addEventListener?.('click', (ev?: any) => {
-        const tgt = ev?.target?.closest?.('[data-adsos-interstitial-close],[data-adsos-interstitial-cta],[data-adsos-interstitial-adchoices]');
+        const tgt = ev?.target?.closest?.('[data-adsos-interstitial-close],[data-adsos-interstitial-cta],[data-adsos-interstitial-adchoices],[data-adsos-fb-mute],[data-adsos-fb-report],[data-adsos-fb-why],[data-adsos-fb-cancel]');
         if (!tgt) return;
         if (tgt.hasAttribute?.('data-adsos-interstitial-close')) {
           void this.close();
         } else if (tgt.hasAttribute?.('data-adsos-interstitial-cta')) {
           void this.handleClick();
         } else if (tgt.hasAttribute?.('data-adsos-interstitial-adchoices')) {
+          this.showFeedback = !this.showFeedback;
+          this.refreshDomOverlay();
+        } else if (tgt.hasAttribute?.('data-adsos-fb-mute')) {
+          void this.reportAd('repetitive', 'mute');
+        } else if (tgt.hasAttribute?.('data-adsos-fb-report')) {
           void this.reportAd('misleading', 'report');
+        } else if (tgt.hasAttribute?.('data-adsos-fb-why')) {
+          const u = (this.decision?.compliance?.why_this_ad_url || '').trim();
+          if (u.startsWith('https://') || u.startsWith('http://')) {
+            (globalThis as any).open?.(u, '_blank', 'noopener,noreferrer');
+          }
+          this.showFeedback = false;
+          this.refreshDomOverlay();
+        } else if (tgt.hasAttribute?.('data-adsos-fb-cancel')) {
+          this.showFeedback = false;
+          this.refreshDomOverlay();
         }
       });
       container.appendChild?.(wrap);

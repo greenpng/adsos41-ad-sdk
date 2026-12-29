@@ -8,7 +8,7 @@
   data-adsos-presentation="{{ block.settings.format | default: 'banner' | escape }}"
   data-site="{{ block.settings.site_id | escape }}"
   data-brand="{{ block.settings.brand_id | escape }}"
-  style="position:relative;max-width:100%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;"></div>
+  style="position:relative;width:100%;max-width:100%;min-height:{% if block.settings.format == 'native_widget' or block.settings.format == 'dpa' or block.settings.format == 'out_stream' %}250px{% elsif block.settings.format == 'sticky_bar' %}0px{% else %}90px{% endif %};background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;"></div>
 <script>
 window.__ADSOS4_SHOPIFY_CONFIG__ = {
   endpoint: {{ block.settings.display_origin | json }},

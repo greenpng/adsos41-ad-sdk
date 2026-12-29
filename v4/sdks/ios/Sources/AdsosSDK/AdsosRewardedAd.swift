@@ -60,19 +60,25 @@ public enum AdsosRewardedHTMLBuilder {
             return "<div class=\"adsos-promo\" data-adsos-promo=\"1\">Code: \(AdsosStyleTokens.escapeHTML(trimmed))</div>"
         }()
 
+        let safeImg = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl)?.absoluteString ?? ""
+        let stageMediaHtml = !safeImg.isEmpty
+            ? "<img class=\"adsos-hero-img\" src=\"\(AdsosStyleTokens.escapeHTML(safeImg))\" alt=\"\"/>"
+            : "<strong>\(title)</strong>"
+
         return """
         <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="\(AdsosMraidBridge.staticCSP)">
         <style>
         :root{\(tokens.toCssVariables())}
         *{box-sizing:border-box}
-        html,body{margin:0;padding:0;width:100%;height:100%;background:#020617;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display',sans-serif;display:flex;align-items:center;justify-content:center}
-        .adsos-stage{position:relative;width:min(360px,92vw);border-radius:16px;overflow:hidden;background:var(--adsos-bg);color:var(--adsos-text);border:1px solid var(--adsos-border);box-shadow:0 24px 64px rgba(0,0,0,0.55)}
+        html,body{margin:0;padding:0;width:100%;height:100%;background:#020617;font-family:var(--adsos-font,-apple-system,BlinkMacSystemFont,'SF Pro Display',sans-serif);display:flex;align-items:center;justify-content:center}
+        .adsos-stage{position:relative;width:min(360px,92vw);max-height:92vh;overflow-y:auto;border-radius:16px;background:var(--adsos-bg);color:var(--adsos-text);border:1px solid var(--adsos-border);box-shadow:0 24px 64px rgba(0,0,0,0.55)}
         .adsos-topbar{position:absolute;top:12px;left:12px;right:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;z-index:5}
-        .adsos-capsule{padding:6px 12px;border-radius:999px;background:rgba(15,23,42,0.84);color:#F8FAFC;font-size:11.5px;font-weight:700;border:1px solid rgba(255,255,255,0.20)}
-        .adsos-controls{display:flex;align-items:center;gap:6px}
+        .adsos-capsule{max-width:196px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:6px 12px;border-radius:999px;background:rgba(15,23,42,0.84);color:#F8FAFC;font-size:11.5px;font-weight:700;border:1px solid rgba(255,255,255,0.20)}
+        .adsos-controls{display:flex;align-items:center;gap:6px;flex:0 0 auto}
         .adsos-circle{width:44px;height:44px;border-radius:22px;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,0.82);color:#F8FAFC;font-size:15px;font-weight:700;border:1px solid rgba(255,255,255,0.22)}
-        .adsos-video-stage{height:240px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:linear-gradient(135deg,#0F172A,#1E293B);color:#F8FAFC;padding:24px;text-align:center}
+        .adsos-video-stage{height:240px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:linear-gradient(135deg,#0F172A,#1E293B);color:#F8FAFC;padding:56px 16px 16px;text-align:center}
+        .adsos-hero-img{width:100%;max-height:164px;object-fit:contain;border-radius:10px;display:block}
         .adsos-ad-tag{font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--adsos-badge-bg);color:var(--adsos-badge-text)}
         .adsos-endcard{padding:18px;display:flex;flex-direction:column;gap:8px}
         .adsos-sponsor{font-size:11px;font-weight:600;color:var(--adsos-muted);text-transform:uppercase;letter-spacing:0.05em}
@@ -90,7 +96,7 @@ public enum AdsosRewardedHTMLBuilder {
           </div>
           <div class="adsos-video-stage">
             <span class="adsos-ad-tag">\(adBadge) · ⓘ</span>
-            <strong>\(title)</strong>
+            \(stageMediaHtml)
           </div>
           <div class="adsos-endcard">
             <div class="adsos-sponsor">\(sponsor)</div>
@@ -114,6 +120,7 @@ import AVFoundation
 private final class RewardedTimerCleanupBox: @unchecked Sendable {
     private let lock = NSLock()
     private var timer: Timer?
+    private var observers: [NSObjectProtocol] = []
 
     func setTimer(_ newTimer: Timer?) {
         let old: Timer?
@@ -124,8 +131,20 @@ private final class RewardedTimerCleanupBox: @unchecked Sendable {
         old?.invalidate()
     }
 
+    func setObservers(_ newObservers: [NSObjectProtocol]) {
+        let old: [NSObjectProtocol]
+        lock.lock()
+        old = observers
+        observers = newObservers
+        lock.unlock()
+        for obs in old {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
     func invalidate() {
         setTimer(nil)
+        setObservers([])
     }
 }
 
@@ -136,6 +155,7 @@ public final class AdsosRewardedOverlayView: UIView {
     private let scrimView = UIView()
     private let stageView = UIView()
     private let videoStageView = UIView()
+    private let heroImageView = UIImageView()
     private let videoPlaceholderLabel = UILabel()
     private let rewardCapsuleLabel = UILabel()
     private let adPillLabel = UILabel()
@@ -146,22 +166,29 @@ public final class AdsosRewardedOverlayView: UIView {
     private var progressFillWidthConstraint: NSLayoutConstraint?
 
     private let endCardView = UIView()
+    private let endCardScrollView = UIScrollView()
     private let endCardBadgeLabel = UILabel()
     private let endCardSponsorLabel = UILabel()
     private let endCardTitleLabel = UILabel()
     private let endCardBodyLabel = UILabel()
     private let endCardPromoLabel = UILabel()
     private let endCardCtaButton = UIButton(type: .system)
+    private let feedbackOverlay = UIView()
+    private var activeDecisionRef: AdsosClient.Decision?
     private var rewardTargetLabel: String = "Reward"
 
     #if canImport(AVFoundation)
     private var player: AVPlayer?
     private var playerLayer: AVPlayerLayer?
+    private var playerItemStatusObs: NSKeyValueObservation?
     #endif
 
     public var onMuteToggle: (() -> Void)?
     public var onCloseTapped: (() -> Void)?
     public var onCtaTapped: (() -> Void)?
+    public var onMediaLoadFailed: (() -> Void)?
+    public var onReportFeedback: ((AdsosClient.Decision, String, String) -> Void)?
+    public var onWhyThisAd: ((URL) -> Void)?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -188,6 +215,12 @@ public final class AdsosRewardedOverlayView: UIView {
         videoStageView.translatesAutoresizingMaskIntoConstraints = false
         stageView.addSubview(videoStageView)
 
+        heroImageView.contentMode = .scaleAspectFit
+        heroImageView.clipsToBounds = true
+        heroImageView.isHidden = true
+        heroImageView.translatesAutoresizingMaskIntoConstraints = false
+        videoStageView.addSubview(heroImageView)
+
         videoPlaceholderLabel.font = UIFont.systemFont(ofSize: 16, weight: .bold)
         videoPlaceholderLabel.textColor = UIColor(red: 0.973, green: 0.98, blue: 0.988, alpha: 1.0)
         videoPlaceholderLabel.textAlignment = .center
@@ -199,7 +232,7 @@ public final class AdsosRewardedOverlayView: UIView {
         progressTrack.translatesAutoresizingMaskIntoConstraints = false
         videoStageView.addSubview(progressTrack)
 
-        progressFill.backgroundColor = UIColor(red: 0.961, green: 0.62, blue: 0.043, alpha: 1.0)
+        progressFill.backgroundColor = UIColor(red: 0.016, green: 0.471, blue: 0.341, alpha: 1.0)
         progressFill.translatesAutoresizingMaskIntoConstraints = false
         progressTrack.addSubview(progressFill)
 
@@ -207,16 +240,20 @@ public final class AdsosRewardedOverlayView: UIView {
         endCardView.translatesAutoresizingMaskIntoConstraints = false
         stageView.addSubview(endCardView)
 
+        endCardScrollView.showsVerticalScrollIndicator = false
+        endCardScrollView.translatesAutoresizingMaskIntoConstraints = false
+        endCardView.addSubview(endCardScrollView)
+
         let endStack = UIStackView()
         endStack.axis = .vertical
         endStack.spacing = 10
         endStack.alignment = .fill
         endStack.translatesAutoresizingMaskIntoConstraints = false
-        endCardView.addSubview(endStack)
+        endCardScrollView.addSubview(endStack)
 
         endCardBadgeLabel.font = UIFont.systemFont(ofSize: 12, weight: .bold)
-        endCardBadgeLabel.textColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 1.0)
-        endCardBadgeLabel.backgroundColor = UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 1.0)
+        endCardBadgeLabel.textColor = .white
+        endCardBadgeLabel.backgroundColor = UIColor(red: 0.016, green: 0.471, blue: 0.341, alpha: 1.0)
         endCardBadgeLabel.textAlignment = .center
         endCardBadgeLabel.layer.cornerRadius = 12
         endCardBadgeLabel.layer.masksToBounds = true
@@ -265,8 +302,38 @@ public final class AdsosRewardedOverlayView: UIView {
         adPillLabel.textAlignment = .center
         adPillLabel.layer.cornerRadius = 9
         adPillLabel.layer.masksToBounds = true
+        adPillLabel.isUserInteractionEnabled = true
         adPillLabel.translatesAutoresizingMaskIntoConstraints = false
+        adPillLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handlePillTap)))
         stageView.addSubview(adPillLabel)
+
+        feedbackOverlay.isHidden = true
+        feedbackOverlay.backgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.94)
+        feedbackOverlay.translatesAutoresizingMaskIntoConstraints = false
+        let fbStack = UIStackView()
+        fbStack.axis = .vertical
+        fbStack.spacing = 10
+        fbStack.alignment = .center
+        fbStack.translatesAutoresizingMaskIntoConstraints = false
+        for (title, sel) in [
+            ("Mute this ad", #selector(handleFbMute)),
+            ("Report misleading ad", #selector(handleFbReport)),
+            ("Why this ad", #selector(handleFbWhy)),
+            ("Cancel", #selector(handleFbCancel)),
+        ] {
+            let b = UIButton(type: .system)
+            var bCfg = UIButton.Configuration.filled()
+            bCfg.baseBackgroundColor = UIColor.white.withAlphaComponent(0.14)
+            bCfg.baseForegroundColor = .white
+            bCfg.cornerStyle = .capsule
+            bCfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
+            bCfg.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .semibold)]))
+            b.configuration = bCfg
+            b.addTarget(self, action: sel, for: .touchUpInside)
+            fbStack.addArrangedSubview(b)
+        }
+        feedbackOverlay.addSubview(fbStack)
+        stageView.addSubview(feedbackOverlay)
 
         var muteCfg = UIButton.Configuration.filled()
         muteCfg.baseBackgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.80)
@@ -304,10 +371,10 @@ public final class AdsosRewardedOverlayView: UIView {
             scrimView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrimView.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            stageView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stageView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stageView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -28),
-            stageView.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, constant: -60),
+            stageView.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.centerXAnchor),
+            stageView.centerYAnchor.constraint(equalTo: safeAreaLayoutGuide.centerYAnchor),
+            stageView.widthAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.widthAnchor, constant: -24),
+            stageView.heightAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.heightAnchor, constant: -24),
             stageW,
             stageH,
 
@@ -315,6 +382,11 @@ public final class AdsosRewardedOverlayView: UIView {
             videoStageView.bottomAnchor.constraint(equalTo: stageView.bottomAnchor),
             videoStageView.leadingAnchor.constraint(equalTo: stageView.leadingAnchor),
             videoStageView.trailingAnchor.constraint(equalTo: stageView.trailingAnchor),
+
+            heroImageView.topAnchor.constraint(equalTo: videoStageView.topAnchor, constant: 60),
+            heroImageView.bottomAnchor.constraint(equalTo: progressTrack.topAnchor, constant: -36),
+            heroImageView.leadingAnchor.constraint(equalTo: videoStageView.leadingAnchor, constant: 12),
+            heroImageView.trailingAnchor.constraint(equalTo: videoStageView.trailingAnchor, constant: -12),
 
             videoPlaceholderLabel.centerXAnchor.constraint(equalTo: videoStageView.centerXAnchor),
             videoPlaceholderLabel.centerYAnchor.constraint(equalTo: videoStageView.centerYAnchor),
@@ -335,15 +407,29 @@ public final class AdsosRewardedOverlayView: UIView {
             endCardView.bottomAnchor.constraint(equalTo: stageView.bottomAnchor),
             endCardView.leadingAnchor.constraint(equalTo: stageView.leadingAnchor),
             endCardView.trailingAnchor.constraint(equalTo: stageView.trailingAnchor),
-            endStack.leadingAnchor.constraint(equalTo: endCardView.leadingAnchor, constant: 20),
-            endStack.trailingAnchor.constraint(equalTo: endCardView.trailingAnchor, constant: -20),
-            endStack.centerYAnchor.constraint(equalTo: endCardView.centerYAnchor),
+
+            endCardScrollView.topAnchor.constraint(equalTo: endCardView.topAnchor, constant: 56),
+            endCardScrollView.bottomAnchor.constraint(equalTo: endCardView.bottomAnchor, constant: -36),
+            endCardScrollView.leadingAnchor.constraint(equalTo: endCardView.leadingAnchor),
+            endCardScrollView.trailingAnchor.constraint(equalTo: endCardView.trailingAnchor),
+
+            endStack.topAnchor.constraint(equalTo: endCardScrollView.contentLayoutGuide.topAnchor, constant: 8),
+            endStack.bottomAnchor.constraint(equalTo: endCardScrollView.contentLayoutGuide.bottomAnchor, constant: -8),
+            endStack.leadingAnchor.constraint(equalTo: endCardScrollView.frameLayoutGuide.leadingAnchor, constant: 20),
+            endStack.trailingAnchor.constraint(equalTo: endCardScrollView.frameLayoutGuide.trailingAnchor, constant: -20),
             endCardBadgeLabel.heightAnchor.constraint(equalToConstant: 26),
+
+            feedbackOverlay.topAnchor.constraint(equalTo: stageView.topAnchor),
+            feedbackOverlay.bottomAnchor.constraint(equalTo: stageView.bottomAnchor),
+            feedbackOverlay.leadingAnchor.constraint(equalTo: stageView.leadingAnchor),
+            feedbackOverlay.trailingAnchor.constraint(equalTo: stageView.trailingAnchor),
+            fbStack.centerXAnchor.constraint(equalTo: feedbackOverlay.centerXAnchor),
+            fbStack.centerYAnchor.constraint(equalTo: feedbackOverlay.centerYAnchor),
 
             rewardCapsuleLabel.topAnchor.constraint(equalTo: stageView.topAnchor, constant: 12),
             rewardCapsuleLabel.leadingAnchor.constraint(equalTo: stageView.leadingAnchor, constant: 12),
+            rewardCapsuleLabel.trailingAnchor.constraint(lessThanOrEqualTo: muteButton.leadingAnchor, constant: -8),
             rewardCapsuleLabel.heightAnchor.constraint(equalToConstant: 28),
-            rewardCapsuleLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 148),
 
             adPillLabel.bottomAnchor.constraint(equalTo: stageView.bottomAnchor, constant: -14),
             adPillLabel.leadingAnchor.constraint(equalTo: stageView.leadingAnchor, constant: 12),
@@ -370,6 +456,8 @@ public final class AdsosRewardedOverlayView: UIView {
     }
 
     public func configure(decision: AdsosClient.Decision, tokens: AdsosStyleTokens, locale: String, remainingSeconds: Int, totalSeconds: Int, muted: Bool, rewardLabel: String = "Reward") {
+        activeDecisionRef = decision
+        feedbackOverlay.isHidden = true
         self.rewardTargetLabel = rewardLabel
         endCardBadgeLabel.text = "  \(rewardLabel) Unlocked ✓  "
         let pack = AdsosClient.complianceI18nLabels[locale] ?? AdsosClient.complianceI18nLabels["en"]!
@@ -405,20 +493,53 @@ public final class AdsosRewardedOverlayView: UIView {
         endCardCtaButton.configuration = ctaCfg
 
         #if canImport(AVFoundation)
+        playerItemStatusObs?.invalidate()
+        playerItemStatusObs = nil
         playerLayer?.removeFromSuperlayer()
         player?.pause()
         player = nil
         playerLayer = nil
         if let vUrl = AdsosMraidBridge.isValidHttpsURL(decision.videoUrl) {
-            let avp = AVPlayer(url: vUrl)
+            let item = AVPlayerItem(url: vUrl)
+            let avp = AVPlayer(playerItem: item)
             avp.isMuted = muted
             let layer = AVPlayerLayer(player: avp)
-            layer.videoGravity = .resizeAspectFill
+            layer.videoGravity = .resizeAspect
             layer.frame = videoStageView.bounds
             videoStageView.layer.insertSublayer(layer, at: 0)
             player = avp
             playerLayer = layer
+            playerItemStatusObs = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+                if observed.status == .failed {
+                    Task { @MainActor [weak self] in
+                        self?.onMediaLoadFailed?()
+                    }
+                }
+            }
+            heroImageView.isHidden = true
+            videoPlaceholderLabel.isHidden = true
             avp.play()
+        } else if let imgUrl = AdsosMraidBridge.isValidHttpsURL(decision.imageUrl) {
+            heroImageView.isHidden = false
+            videoPlaceholderLabel.isHidden = true
+            let expectedReq = decision.requestId
+            Task { [weak self] in
+                let session = AdsosClient.makeDefaultSecureSession(ephemeral: true)
+                guard let (data, _) = try? await session.data(from: imgUrl), let img = UIImage(data: data) else {
+                    await MainActor.run {
+                        guard let self, self.activeDecisionRef?.requestId == expectedReq else { return }
+                        self.onMediaLoadFailed?()
+                    }
+                    return
+                }
+                await MainActor.run {
+                    guard let self, self.activeDecisionRef?.requestId == expectedReq else { return }
+                    self.heroImageView.image = img
+                }
+            }
+        } else {
+            heroImageView.isHidden = true
+            videoPlaceholderLabel.isHidden = false
         }
         #endif
 
@@ -439,12 +560,26 @@ public final class AdsosRewardedOverlayView: UIView {
         muteButton.configuration = cfg
     }
 
-    public func updateRewardState(remainingSeconds: Int, totalSeconds: Int, unlocked: Bool) {
-        if unlocked {
+    public func updateRewardState(remainingSeconds: Int, totalSeconds: Int, unlocked: Bool, phase: AdsosRewardPhase? = nil) {
+        let resolvedPhase: AdsosRewardPhase = phase ?? (unlocked ? .granted : .watching)
+        if resolvedPhase == .verifying {
+            rewardCapsuleLabel.text = "  Verifying \(rewardTargetLabel)…  "
+            rewardCapsuleLabel.backgroundColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 0.88)
+            rewardCapsuleLabel.textColor = UIColor(red: 0.973, green: 0.98, blue: 0.988, alpha: 1.0)
+            rewardCapsuleLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+        } else if resolvedPhase == .rejected {
+            rewardCapsuleLabel.text = "  \(rewardTargetLabel) Unavailable  "
+            rewardCapsuleLabel.backgroundColor = UIColor(red: 0.863, green: 0.149, blue: 0.149, alpha: 0.96)
+            rewardCapsuleLabel.textColor = .white
+            rewardCapsuleLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+            #if canImport(AVFoundation)
+            player?.pause()
+            #endif
+        } else if resolvedPhase == .granted || unlocked {
             rewardCapsuleLabel.text = "  \(rewardTargetLabel) Unlocked ✓  "
-            rewardCapsuleLabel.backgroundColor = UIColor(red: 0.961, green: 0.62, blue: 0.043, alpha: 0.96)
-            rewardCapsuleLabel.textColor = UIColor(red: 0.059, green: 0.09, blue: 0.165, alpha: 1.0)
-            rewardCapsuleLabel.layer.borderColor = UIColor(red: 0.996, green: 0.941, blue: 0.541, alpha: 0.85).cgColor
+            rewardCapsuleLabel.backgroundColor = UIColor(red: 0.016, green: 0.471, blue: 0.341, alpha: 0.96)
+            rewardCapsuleLabel.textColor = .white
+            rewardCapsuleLabel.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
             endCardView.isHidden = false
             #if canImport(AVFoundation)
             player?.pause()
@@ -465,6 +600,8 @@ public final class AdsosRewardedOverlayView: UIView {
 
     public func stopPlayback() {
         #if canImport(AVFoundation)
+        playerItemStatusObs?.invalidate()
+        playerItemStatusObs = nil
         player?.pause()
         playerLayer?.removeFromSuperlayer()
         player = nil
@@ -480,6 +617,25 @@ public final class AdsosRewardedOverlayView: UIView {
     @objc private func handleMuteTap() { onMuteToggle?() }
     @objc private func handleCloseTap() { onCloseTapped?() }
     @objc private func handleCtaTap() { onCtaTapped?() }
+    @objc private func handlePillTap() {
+        feedbackOverlay.isHidden = !feedbackOverlay.isHidden
+        if !feedbackOverlay.isHidden { stageView.bringSubviewToFront(feedbackOverlay) }
+    }
+    @objc private func handleFbMute() {
+        feedbackOverlay.isHidden = true
+        if let d = activeDecisionRef { onReportFeedback?(d, "not_interested", "mute") }
+        onCloseTapped?()
+    }
+    @objc private func handleFbReport() {
+        feedbackOverlay.isHidden = true
+        if let d = activeDecisionRef { onReportFeedback?(d, "misleading", "report") }
+        onCloseTapped?()
+    }
+    @objc private func handleFbWhy() {
+        feedbackOverlay.isHidden = true
+        if let u = AdsosMraidBridge.isValidHttpsURL(activeDecisionRef?.compliance?.why_this_ad_url) { onWhyThisAd?(u) }
+    }
+    @objc private func handleFbCancel() { feedbackOverlay.isHidden = true }
 }
 
 /// Commercial iOS Rewarded Ad controller with dynamic reward capsule, mute toggle, post-play End-Card,
@@ -594,6 +750,17 @@ public final class AdsosRewardedAd {
         stage.onMuteToggle = { [weak self] in self?.toggleMute() }
         stage.onCloseTapped = { [weak self] in self?.dismiss() }
         stage.onCtaTapped = { [weak self] in self?.handleClick() }
+        stage.onMediaLoadFailed = { [weak self] in self?.handleMediaError(posterOnly: false) }
+        stage.onReportFeedback = { [weak self] targetDec, reason, action in
+            guard let self else { return }
+            Task { [client = self.client] in
+                _ = try? await client.reportAdFeedback(decision: targetDec, reasonCode: reason, action: action)
+            }
+            self.dismiss()
+        }
+        stage.onWhyThisAd = { url in
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
 
         hostView.addSubview(stage)
         stage.layoutIfNeeded()
@@ -605,20 +772,23 @@ public final class AdsosRewardedAd {
         shownAt = Date()
         rendered = true
 
-        resignObserver = NotificationCenter.default.addObserver(
+        let rObs = NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.setForeground(false) }
         }
-        activeObserver = NotificationCenter.default.addObserver(
+        let aObs = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.setForeground(true) }
         }
+        resignObserver = rObs
+        activeObserver = aObs
+        cleanupBox.setObservers([rObs, aObs])
 
         Task { [client] in
             _ = try? await client.trackImpressionWithAnchor(dec, rendered: true)
@@ -642,6 +812,7 @@ public final class AdsosRewardedAd {
         mediaFailed = true
         rewardPhase = .rejected
         cleanupBox.invalidate()
+        overlayView?.updateRewardState(remainingSeconds: remainingSeconds, totalSeconds: totalDurationSeconds, unlocked: false, phase: .rejected)
         onRewardRejected?(posterOnly ? "poster_only" : "media_error")
     }
 
@@ -696,6 +867,7 @@ public final class AdsosRewardedAd {
         guard rewardPhase == .watching && !hasEarnedReward else { return }
         let activeReqId = dec.requestId
         rewardPhase = .verifying
+        overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: totalDurationSeconds, unlocked: false, phase: .verifying)
         Task { [weak self, client] in
             guard let self else { return }
             do {
@@ -707,11 +879,12 @@ public final class AdsosRewardedAd {
                     if res.rewardClaimed {
                         self.rewardPhase = .granted
                         self.hasEarnedReward = true
-                        self.overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: self.totalDurationSeconds, unlocked: true)
+                        self.overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: self.totalDurationSeconds, unlocked: true, phase: .granted)
                         self.onUserEarnedReward?(self.rewardItem)
                     } else {
                         let transient = res.status == 0 || res.status >= 500 || res.rewardStatus == "failed"
                         self.rewardPhase = transient ? .watching : .rejected
+                        self.overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: self.totalDurationSeconds, unlocked: false, phase: self.rewardPhase)
                         self.onRewardRejected?(res.rewardStatus.isEmpty ? "server_rejected" : res.rewardStatus)
                     }
                 }
@@ -721,6 +894,7 @@ public final class AdsosRewardedAd {
                         return
                     }
                     self.rewardPhase = .watching
+                    self.overlayView?.updateRewardState(remainingSeconds: 0, totalSeconds: self.totalDurationSeconds, unlocked: false, phase: .watching)
                     self.onRewardRejected?("network_error")
                 }
             }
@@ -741,8 +915,8 @@ public final class AdsosRewardedAd {
 
     public func dismiss() {
         cleanupBox.invalidate()
-        if let obs = resignObserver { NotificationCenter.default.removeObserver(obs); resignObserver = nil }
-        if let obs = activeObserver { NotificationCenter.default.removeObserver(obs); activeObserver = nil }
+        resignObserver = nil
+        activeObserver = nil
         overlayView?.stopPlayback()
         overlayView?.removeFromSuperview()
         overlayView = nil

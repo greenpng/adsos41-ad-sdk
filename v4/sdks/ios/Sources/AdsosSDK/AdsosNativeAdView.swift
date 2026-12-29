@@ -23,12 +23,16 @@ public enum AdsosNativeAdHTMLBuilder {
             return "<div class=\"adsos-promo\" data-adsos-promo=\"1\">Code: \(AdsosStyleTokens.escapeHTML(trimmed))</div>"
         }()
         let productsHtml: String = {
-            guard let items = decision.products, !items.isEmpty else { return "" }
-            let cards = items.prefix(4).map { p -> String in
+            guard let rawItems = decision.products else { return "" }
+            let items = rawItems.filter { ($0.availability ?? "").lowercased() != "out_of_stock" }
+            guard !items.isEmpty else { return "" }
+            let cards = items.prefix(6).map { p -> String in
                 let pTitle = AdsosStyleTokens.escapeHTML(p.title.isEmpty ? p.skuId : p.title)
+                let pImg = AdsosMraidBridge.isValidHttpsURL(p.imageUrl)?.absoluteString
+                    .map { "<img class=\"adsos-p-img\" src=\"\(AdsosStyleTokens.escapeHTML($0))\" alt=\"\(pTitle)\"/>" } ?? ""
                 let pPrice = p.price.map { "<span class=\"adsos-p-price\">\(AdsosStyleTokens.escapeHTML($0))</span>" } ?? ""
                 let pDisc = p.discountText.map { "<span class=\"adsos-p-disc\">\(AdsosStyleTokens.escapeHTML($0))</span>" } ?? ""
-                return "<div class=\"adsos-p-item\" data-sku=\"\(AdsosStyleTokens.escapeHTML(p.skuId))\"><span>\(pTitle)</span>\(pPrice)\(pDisc)</div>"
+                return "<div class=\"adsos-p-item\" data-sku=\"\(AdsosStyleTokens.escapeHTML(p.skuId))\">\(pImg)<div class=\"adsos-p-title\">\(pTitle)</div><div class=\"adsos-p-meta\">\(pPrice)\(pDisc)</div></div>"
             }.joined()
             return "<div class=\"adsos-products\" data-adsos-products=\"1\">\(cards)</div>"
         }()
@@ -37,6 +41,7 @@ public enum AdsosNativeAdHTMLBuilder {
             guard let w = decision.width, let h = decision.height, w > 0, h > 0 else { return false }
             return (Double(w) / Double(h)) > 2.2
         }()
+        let mediaBgHex = tokens.darkMode ? "#1E293B" : "#F1F5F9"
         let mediaWrapStyle = isWideBannerMedia ? " style=\"min-height:0;background:transparent\"" : ""
         let mediaImgStyle: String = {
             if isWideBannerMedia, let w = decision.width, let h = decision.height, w > 0, h > 0 {
@@ -51,6 +56,7 @@ public enum AdsosNativeAdHTMLBuilder {
             ? "<span class=\"adsos-ai\">\(AdsosStyleTokens.escapeHTML(decision.compliance?.ai_disclosure_text ?? (pack["aiLabel"] ?? "AI")))</span>"
             : ""
         let flexDir = (tokens.layout.direction == "row") ? "row" : "column"
+        let mediaWidthCss = (flexDir == "row") ? "width:124px;min-height:112px;" : "min-height:112px;"
         let gapPx = Int(tokens.layout.gapPt.rounded())
         return """
         <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -58,22 +64,22 @@ public enum AdsosNativeAdHTMLBuilder {
         <style>
         :root{\(tokens.toCssVariables())}
         *{box-sizing:border-box}
-        html,body{margin:0;padding:0;background:transparent;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif;color:var(--adsos-text)}
+        html,body{margin:0;padding:0;background:transparent;font-family:var(--adsos-font,-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif);color:var(--adsos-text)}
         .adsos-card{position:relative;display:flex;flex-direction:\(flexDir);gap:\(gapPx)px;background:var(--adsos-bg);border:1px solid var(--adsos-border);border-radius:var(--adsos-radius);padding:var(--adsos-pad);overflow:hidden;box-shadow:0 2px 10px rgba(15,23,42,0.08)}
         .adsos-pill{position:absolute;top:8px;right:8px;z-index:4;display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:var(--adsos-badge-bg);color:var(--adsos-badge-text);font-size:10px;font-weight:600;border:1px solid rgba(255,255,255,0.16)}
         .adsos-ai{margin-left:4px;opacity:0.85;font-weight:500}
-        .adsos-media{flex:0 0 auto;border-radius:calc(var(--adsos-radius) - 4px);overflow:hidden;background:#0B2239;min-height:112px;display:flex;align-items:center;justify-content:center}
-        .adsos-media img{width:100%;height:140px;object-fit:contain;display:block}
+        .adsos-media{flex:0 0 auto;\(mediaWidthCss)border-radius:calc(var(--adsos-radius) - 4px);overflow:hidden;background:\(mediaBgHex);display:flex;align-items:center;justify-content:center}
+        .adsos-media img{width:100%;height:\(flexDir == "row" ? "112px" : "140px");object-fit:contain;display:block}
         .adsos-media-placeholder{font-size:12px;font-weight:600;color:var(--adsos-muted);letter-spacing:0.03em}
         .adsos-copy{display:flex;flex-direction:column;gap:6px;min-width:0;flex:1 1 auto}
-        .adsos-sponsor{font-size:11px;font-weight:600;color:var(--adsos-muted);text-transform:uppercase;letter-spacing:0.04em}
+        .adsos-sponsor{font-size:11px;font-weight:600;color:var(--adsos-muted);text-transform:uppercase;letter-spacing:0.04em;padding-right:56px}
         .adsos-title{font-size:15px;font-weight:700;line-height:1.3;color:var(--adsos-text);margin:0}
         .adsos-body{font-size:13px;line-height:1.4;color:var(--adsos-muted);margin:0}
         .adsos-cta{align-self:flex-start;margin-top:4px;padding:8px 16px;border-radius:999px;background:var(--adsos-cta-bg);color:var(--adsos-cta-text);font-size:13px;font-weight:600;text-decoration:none;border:0}
-        .adsos-promo{align-self:flex-start;padding:3px 10px;border-radius:999px;border:1px solid var(--adsos-accent);color:var(--adsos-accent);font-size:11px;font-weight:700}
-        .adsos-products{display:flex;flex-wrap:wrap;gap:6px}.adsos-p-item{padding:4px 8px;border-radius:8px;border:1px solid var(--adsos-border);font-size:11px;display:flex;gap:4px;align-items:center}.adsos-p-price{font-weight:700}.adsos-p-disc{color:var(--adsos-accent);font-weight:700}
+        .adsos-promo{align-self:flex-start;padding:3px 10px;border-radius:999px;background:#FEF3C7;border:1px solid #D97706;color:#0F172A;font-size:11px;font-weight:700}
+        .adsos-products{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}.adsos-p-item{flex:0 0 124px;padding:6px;border-radius:10px;border:1px solid var(--adsos-border);background:var(--adsos-bg);font-size:11px;display:flex;flex-direction:column;gap:4px}.adsos-p-img{width:100%;height:68px;object-fit:contain;border-radius:6px;background:\(mediaBgHex);display:block}.adsos-p-title{font-weight:700;color:var(--adsos-text);line-height:1.25}.adsos-p-meta{display:flex;gap:6px;align-items:center}.adsos-p-price{font-weight:700;color:\(tokens.darkMode ? "#93C5FD" : "#1D4ED8")}.adsos-p-disc{color:\(tokens.darkMode ? "#6EE7B7" : "#047857");font-weight:700}
         </style></head><body>
-        <article class="adsos-card" data-format="native" data-style-schema="\(AdsosStyleTokens.escapeHTML(tokens.schemaVersion))">
+        <article class="adsos-card" data-format="native" data-dir="\(flexDir)" data-style-schema="\(AdsosStyleTokens.escapeHTML(tokens.schemaVersion))">
           <div class="adsos-pill">\(adBadge) · ⓘ\(aiBadge)</div>
           \(mediaBlock)
           <div class="adsos-copy">
@@ -127,8 +133,11 @@ public final class AdsosNativeAdView: UIView {
 
     private var paddingConstraints: [NSLayoutConstraint] = []
     private var mediaHeightConstraint: NSLayoutConstraint?
+    private var mediaWidthConstraint: NSLayoutConstraint?
     private var pillTrailingToEdge: NSLayoutConstraint?
     private var pillTrailingToClose: NSLayoutConstraint?
+    private let rowCopyStack = UIStackView()
+    private let productsScrollView = UIScrollView()
 
     private var activeDecision: AdsosClient.Decision?
     private var activeInput: AdsosClient.AdInput?
@@ -223,9 +232,25 @@ public final class AdsosNativeAdView: UIView {
         promoLabel.isHidden = true
 
         productsStack.axis = .horizontal
-        productsStack.spacing = 6
-        productsStack.distribution = .fillEqually
-        productsStack.isHidden = true
+        productsStack.spacing = 8
+        productsStack.distribution = .fill
+        productsStack.translatesAutoresizingMaskIntoConstraints = false
+        productsScrollView.showsHorizontalScrollIndicator = false
+        productsScrollView.isHidden = true
+        productsScrollView.translatesAutoresizingMaskIntoConstraints = false
+        productsScrollView.addSubview(productsStack)
+        NSLayoutConstraint.activate([
+            productsStack.topAnchor.constraint(equalTo: productsScrollView.contentLayoutGuide.topAnchor),
+            productsStack.bottomAnchor.constraint(equalTo: productsScrollView.contentLayoutGuide.bottomAnchor),
+            productsStack.leadingAnchor.constraint(equalTo: productsScrollView.contentLayoutGuide.leadingAnchor),
+            productsStack.trailingAnchor.constraint(equalTo: productsScrollView.contentLayoutGuide.trailingAnchor),
+            productsStack.heightAnchor.constraint(equalTo: productsScrollView.frameLayoutGuide.heightAnchor),
+        ])
+
+        rowCopyStack.axis = .vertical
+        rowCopyStack.spacing = 6
+        rowCopyStack.alignment = .fill
+        rowCopyStack.distribution = .fill
 
         footerRow.axis = .horizontal
         footerRow.alignment = .center
@@ -451,22 +476,46 @@ public final class AdsosNativeAdView: UIView {
             productsStack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
-        let prods = decision.products ?? []
+        let prods = (decision.products ?? []).filter { ($0.availability ?? "").lowercased() != "out_of_stock" }
         productsStack.isHidden = prods.isEmpty
-        for item in prods.prefix(3) {
-            let chip = UILabel()
-            let pricePart = item.price.map { " · \($0)" } ?? ""
-            let discPart = item.discountText.map { " (\($0))" } ?? ""
-            chip.text = " \(item.title.isEmpty ? item.skuId : item.title)\(pricePart)\(discPart) "
-            chip.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
-            chip.textColor = tokens.textUIColor
-            chip.backgroundColor = tokens.bgUIColor
-            chip.layer.cornerRadius = 6
-            chip.layer.borderWidth = 1
-            chip.layer.borderColor = tokens.borderUIColor.cgColor
-            chip.layer.masksToBounds = true
-            chip.numberOfLines = 1
-            productsStack.addArrangedSubview(chip)
+        productsScrollView.isHidden = prods.isEmpty
+        for item in prods.prefix(6) {
+            let card = UIStackView()
+            card.axis = .vertical
+            card.spacing = 3
+            card.isLayoutMarginsRelativeArrangement = true
+            card.layoutMargins = UIEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+            card.backgroundColor = tokens.bgUIColor
+            card.layer.cornerRadius = 8
+            card.layer.borderWidth = 1
+            card.layer.borderColor = tokens.borderUIColor.cgColor
+            card.translatesAutoresizingMaskIntoConstraints = false
+            card.widthAnchor.constraint(equalToConstant: 124).isActive = true
+
+            let titleLbl = UILabel()
+            titleLbl.text = item.title.isEmpty ? item.skuId : item.title
+            titleLbl.font = UIFont.systemFont(ofSize: 11, weight: .bold)
+            titleLbl.textColor = tokens.textUIColor
+            titleLbl.numberOfLines = 2
+            card.addArrangedSubview(titleLbl)
+
+            if let price = item.price, !price.isEmpty {
+                let priceLbl = UILabel()
+                priceLbl.text = price
+                priceLbl.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
+                priceLbl.textColor = tokens.accentUIColor
+                card.addArrangedSubview(priceLbl)
+            }
+            if let disc = item.discountText, !disc.isEmpty {
+                let discLbl = UILabel()
+                discLbl.text = disc
+                discLbl.font = UIFont.systemFont(ofSize: 10, weight: .bold)
+                discLbl.textColor = tokens.darkMode
+                    ? UIColor(red: 0.431, green: 0.906, blue: 0.718, alpha: 1.0)
+                    : UIColor(red: 0.016, green: 0.471, blue: 0.341, alpha: 1.0)
+                card.addArrangedSubview(discLbl)
+            }
+            productsStack.addArrangedSubview(card)
         }
 
         let ctaTitle = (decision.cta?.isEmpty == false) ? decision.cta! : tokens.ctaLabel
@@ -517,6 +566,15 @@ public final class AdsosNativeAdView: UIView {
         }
     }
 
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection),
+           let decision = activeDecision {
+            let tokens = AdsosStyleTokens.resolve(for: decision, traitCollection: traitCollection)
+            applyStyleTokens(tokens)
+        }
+    }
+
     private func applyStyleTokens(_ tokens: AdsosStyleTokens) {
         activeStyleTokens = tokens
         cardContainer.backgroundColor = tokens.bgUIColor
@@ -536,7 +594,9 @@ public final class AdsosNativeAdView: UIView {
         adPillView.backgroundColor = tokens.badgeBgUIColor
         adPillLabel.textColor = tokens.badgeTextUIColor
         mediaImageView.layer.cornerRadius = max(4, CGFloat(tokens.cornerRadiusPt) - 4)
-        mediaImageView.backgroundColor = UIColor(red: 0.043, green: 0.133, blue: 0.224, alpha: 1.0)
+        mediaImageView.backgroundColor = tokens.darkMode
+            ? UIColor(red: 0.118, green: 0.161, blue: 0.231, alpha: 1.0)
+            : UIColor(red: 0.945, green: 0.961, blue: 0.976, alpha: 1.0)
     }
 
     private func applyBlockOrder(_ order: [String]) {
@@ -544,30 +604,47 @@ public final class AdsosNativeAdView: UIView {
             mainStack.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        mainStack.addArrangedSubview(headerRow)
+        for view in rowCopyStack.arrangedSubviews {
+            rowCopyStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        let isRow = activeStyleTokens.layout.direction == "row"
+        mainStack.axis = isRow ? .horizontal : .vertical
+        mainStack.alignment = isRow ? .center : .fill
+        mediaWidthConstraint?.isActive = false
+        if isRow {
+            let wC = mediaImageView.widthAnchor.constraint(equalToConstant: 108)
+            wC.isActive = true
+            mediaWidthConstraint = wC
+            mediaHeightConstraint?.constant = 108
+            mainStack.addArrangedSubview(mediaImageView)
+            mainStack.addArrangedSubview(rowCopyStack)
+        }
+        let targetStack = isRow ? rowCopyStack : mainStack
+        targetStack.addArrangedSubview(headerRow)
         var added = Set<String>()
         for block in order {
             switch block {
             case "media", "image", "video":
-                if added.insert("media").inserted { mainStack.addArrangedSubview(mediaImageView) }
+                if !isRow && added.insert("media").inserted { mainStack.addArrangedSubview(mediaImageView) }
             case "title":
-                if added.insert("title").inserted { mainStack.addArrangedSubview(titleLabel) }
+                if added.insert("title").inserted { targetStack.addArrangedSubview(titleLabel) }
             case "body", "text":
-                if added.insert("body").inserted { mainStack.addArrangedSubview(bodyLabel) }
+                if added.insert("body").inserted { targetStack.addArrangedSubview(bodyLabel) }
             case "cta":
-                if !promoLabel.isHidden { mainStack.addArrangedSubview(promoLabel) }
-                if !productsStack.isHidden { mainStack.addArrangedSubview(productsStack) }
-                if added.insert("cta").inserted { mainStack.addArrangedSubview(footerRow) }
+                if !promoLabel.isHidden { targetStack.addArrangedSubview(promoLabel) }
+                if !productsScrollView.isHidden { targetStack.addArrangedSubview(productsScrollView) }
+                if added.insert("cta").inserted { targetStack.addArrangedSubview(footerRow) }
             default:
                 break
             }
         }
-        if !added.contains("title") { mainStack.addArrangedSubview(titleLabel) }
-        if !added.contains("body") { mainStack.addArrangedSubview(bodyLabel) }
+        if !added.contains("title") { targetStack.addArrangedSubview(titleLabel) }
+        if !added.contains("body") { targetStack.addArrangedSubview(bodyLabel) }
         if !added.contains("cta") {
-            if !promoLabel.isHidden { mainStack.addArrangedSubview(promoLabel) }
-            if !productsStack.isHidden { mainStack.addArrangedSubview(productsStack) }
-            mainStack.addArrangedSubview(footerRow)
+            if !promoLabel.isHidden { targetStack.addArrangedSubview(promoLabel) }
+            if !productsScrollView.isHidden { targetStack.addArrangedSubview(productsScrollView) }
+            targetStack.addArrangedSubview(footerRow)
         }
         cardContainer.bringSubviewToFront(adPillView)
         if !closeButton.isHidden {

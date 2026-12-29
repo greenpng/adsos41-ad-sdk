@@ -89,13 +89,17 @@ class Adsos4ZoneBlock extends BlockBase {
     }
     $fmt = (string) ($blockCfg['format'] ?? 'banner');
     $isFluid = in_array(strtolower($fmt), ['native', 'native_widget', 'native_feed', 'native_content', 'dpa', 'carousel', 'out_stream'], TRUE);
-    $slotStyle = $isFluid
-      ? 'position:relative;width:100%;max-width:100%;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
-      : sprintf(
-        'position:relative;width:%dpx;height:%dpx;max-width:100%%;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;',
-        max(1, (int) ($blockCfg['width'] ?? 300)),
-        max(1, (int) ($blockCfg['height'] ?? 250))
-      );
+    $isSticky = strtolower($fmt) === 'sticky_bar';
+    $slotStyle = $isSticky
+      ? 'position:relative;width:100%;max-width:100%;min-height:0px;background:transparent;color:inherit;box-sizing:border-box;'
+      : ($isFluid
+        ? 'position:relative;width:100%;max-width:100%;min-height:250px;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;'
+        : sprintf(
+          'position:relative;width:%dpx;height:%dpx;min-height:%dpx;max-width:100%%;overflow:hidden;background:transparent;color:inherit;margin:12px auto;box-sizing:border-box;',
+          max(1, (int) ($blockCfg['width'] ?? 300)),
+          max(1, (int) ($blockCfg['height'] ?? 250)),
+          max(1, (int) ($blockCfg['height'] ?? 250))
+        ));
     $attrs = [
       'class' => ['adsos4-zone'],
       'data-adsos-zone' => $zoneId,

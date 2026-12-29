@@ -210,8 +210,12 @@
           eventsOrigin: evOrigin || eventsOrigin,
           probeScriptUrl: pScript || probeScriptUrl,
           presentation: pres || presentation,
+          sizeMode: el.getAttribute ? (el.getAttribute('data-adsos-size-mode') || el.getAttribute('data-size-mode') || cfg.sizeMode || '') : (cfg.sizeMode || ''),
+          allowedSizes: el.getAttribute ? (el.getAttribute('data-adsos-allowed-sizes') || el.getAttribute('data-allowed-sizes') || cfg.allowedSizes || '') : (cfg.allowedSizes || ''),
           lazyLoadMarginPx: el.getAttribute && el.getAttribute('data-adsos-lazy-margin') ? parseInt(el.getAttribute('data-adsos-lazy-margin'), 10) || 0 : (cfg.lazyLoadMarginPx || 0),
-          maxAdsPerPage: el.getAttribute && el.getAttribute('data-adsos-max-ads-per-page') ? parseInt(el.getAttribute('data-adsos-max-ads-per-page'), 10) || 0 : (cfg.maxAdsPerPage || 0)
+          maxAdsPerPage: el.getAttribute && el.getAttribute('data-adsos-max-ads-per-page') ? parseInt(el.getAttribute('data-adsos-max-ads-per-page'), 10) || 0 : (cfg.maxAdsPerPage || 0),
+          companionGroup: (el.getAttribute && (el.getAttribute('data-adsos-companion-group') || el.getAttribute('data-companion-group'))) || cfg.companionGroup || '',
+          stylePreset: (el.getAttribute && el.getAttribute('data-adsos-style-preset')) || cfg.stylePreset || ''
         });
       }
 
@@ -226,7 +230,10 @@
         for (var i = 0; i < orderedNodes.length; i++) {
           var node = orderedNodes[i];
           if (!node || isNodeInHead(node)) continue;
-          if (node.tagName && String(node.tagName).toUpperCase() === 'SCRIPT') continue;
+          var upperTag = node.tagName ? String(node.tagName).toUpperCase() : '';
+          if (upperTag === 'SCRIPT') continue;
+          // P1-20: <ins> slots are exclusively batched via AdsOS.scanSlots() Auto-SPC (never double-mounted via AdsOS.init!).
+          if (upperTag === 'INS' && typeof adsosApi.scanSlots === 'function') continue;
           var nodeZone = node.getAttribute && (node.getAttribute('data-adsos-zone') || node.getAttribute('data-zone'));
           if (!nodeZone) continue;
           hasAnyVisibleBodyZoneSlot = true;
@@ -242,7 +249,7 @@
             node.getAttribute('data-adsos-locale') || locale,
             node.getAttribute('data-adsos-events-origin') || node.getAttribute('data-events-origin') || eventsOrigin,
             node.getAttribute('data-adsos-probe') || node.getAttribute('data-adsos-probe-script') || node.getAttribute('data-probe-script') || probeScriptUrl,
-            node.getAttribute('data-adsos-presentation') || node.getAttribute('data-presentation') || presentation
+            node.getAttribute('data-adsos-presentation') || node.getAttribute('data-presentation') || node.getAttribute('data-adsos-format') || node.getAttribute('data-format') || presentation
           );
         }
       }
@@ -284,7 +291,7 @@
             prevEl.getAttribute('data-adsos-locale') || locale,
             prevEl.getAttribute('data-adsos-events-origin') || prevEl.getAttribute('data-events-origin') || eventsOrigin,
             prevEl.getAttribute('data-adsos-probe-script') || prevEl.getAttribute('data-probe-script') || probeScriptUrl,
-            prevEl.getAttribute('data-adsos-presentation') || prevEl.getAttribute('data-presentation') || presentation
+            prevEl.getAttribute('data-adsos-presentation') || prevEl.getAttribute('data-presentation') || prevEl.getAttribute('data-adsos-format') || prevEl.getAttribute('data-format') || presentation
           );
         } else {
           var slot = createFallbackSlot();
@@ -323,7 +330,8 @@
         }
       }
       targets.forEach(function (t) {
-        if (t.el && t.el.getAttribute && t.el.getAttribute('data-adsos-mounted') === '1') return;
+        var curState = String((t.el && t.el.getAttribute && t.el.getAttribute('data-adsos-mount-state')) || '').toLowerCase();
+        if (t.el && t.el.getAttribute && (t.el.getAttribute('data-adsos-mounted') === '1' || curState === 'loading' || curState === 'mounted')) return;
         if (t.el && typeof t.el.setAttribute === 'function') {
           t.el.setAttribute('data-adsos-universal-mounted', '1');
         }
@@ -331,6 +339,8 @@
           endpoint: origin,
           siteId: t.site,
           zoneId: t.zone,
+          companionGroup: t.companionGroup || undefined,
+          stylePreset: t.stylePreset || undefined,
           locale: t.locale,
           consent: consent,
           slot: t.el
@@ -339,6 +349,10 @@
         if (t.eventsOrigin) initCfg.eventsOrigin = t.eventsOrigin;
         if (t.probeScriptUrl) initCfg.probeScriptUrl = t.probeScriptUrl;
         if (t.presentation) initCfg.presentation = t.presentation;
+        if (t.sizeMode) initCfg.sizeMode = t.sizeMode;
+        if (t.allowedSizes) {
+          initCfg.allowedSizes = String(t.allowedSizes).split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+        }
         if (t.lazyLoadMarginPx > 0) initCfg.lazyLoadMarginPx = t.lazyLoadMarginPx;
         if (t.maxAdsPerPage > 0) initCfg.maxAdsPerPage = t.maxAdsPerPage;
         if (cfg.sdkConfig && typeof cfg.sdkConfig === 'object') initCfg.sdkConfig = cfg.sdkConfig;
@@ -414,7 +428,9 @@
       siteId: el.getAttribute('data-adsos-site') || el.getAttribute('data-site') || el.getAttribute('data-site-id') || qp.site || qp.site_id || '',
       zoneId: el.getAttribute('data-adsos-zone') || el.getAttribute('data-zone') || el.getAttribute('data-zone-id') || qp.zone || qp.zone_id || '',
       companionGroup: el.getAttribute('data-adsos-companion-group') || el.getAttribute('data-companion-group') || qp.companion_group || '',
-      presentation: el.getAttribute('data-adsos-presentation') || el.getAttribute('data-presentation') || qp.presentation || '',
+      presentation: el.getAttribute('data-adsos-presentation') || el.getAttribute('data-presentation') || el.getAttribute('data-adsos-format') || el.getAttribute('data-format') || qp.presentation || qp.format || '',
+      sizeMode: el.getAttribute('data-adsos-size-mode') || el.getAttribute('data-size-mode') || qp.size_mode || '',
+      allowedSizes: el.getAttribute('data-adsos-allowed-sizes') || el.getAttribute('data-allowed-sizes') || qp.allowed_sizes || '',
       cmp: el.getAttribute('data-cmp') || qp.cmp || 'auto',
       locale: el.getAttribute('data-adsos-locale') || el.getAttribute('data-locale') || qp.locale || 'auto',
       container: el.getAttribute('data-container') || '',

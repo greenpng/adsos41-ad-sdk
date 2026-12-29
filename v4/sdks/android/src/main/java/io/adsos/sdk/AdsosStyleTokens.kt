@@ -146,6 +146,7 @@ data class AdsosStyleTokens(
 
         private val SAFE_TOKEN_REGEX = Regex("^[A-Za-z0-9#(),.% _:/'\"-]{1,128}$")
         private val HEX_COLOR_REGEX = Regex("^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
+        private val RGBA_COLOR_REGEX = Regex("^rgba?\\(\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})\\s*,\\s*(\\d{1,3})(?:\\s*,\\s*([0-9]*\\.?[0-9]+))?\\s*\\)$", RegexOption.IGNORE_CASE)
         private val NUMBER_PREFIX_REGEX = Regex("^([0-9]+(?:\\.[0-9]+)?)")
 
         fun sanitizeTokenValue(raw: String?): String? {
@@ -163,14 +164,29 @@ data class AdsosStyleTokens(
 
         fun normalizeHexColor(raw: String?, fallback: String): String {
             val safe = sanitizeTokenValue(raw) ?: return fallback
-            if (!HEX_COLOR_REGEX.matches(safe)) return fallback
-            if (safe.length == 4) {
-                val r = safe[1]
-                val g = safe[2]
-                val b = safe[3]
-                return "#$r$r$g$g$b$b".uppercase(Locale.US)
+            if (HEX_COLOR_REGEX.matches(safe)) {
+                if (safe.length == 4) {
+                    val r = safe[1]
+                    val g = safe[2]
+                    val b = safe[3]
+                    return "#$r$r$g$g$b$b".uppercase(Locale.US)
+                }
+                return safe.uppercase(Locale.US)
             }
-            return safe.uppercase(Locale.US)
+            val rgbaMatch = RGBA_COLOR_REGEX.matchEntire(safe)
+            if (rgbaMatch != null) {
+                val r = (rgbaMatch.groupValues[1].toIntOrNull() ?: return fallback).coerceIn(0, 255)
+                val g = (rgbaMatch.groupValues[2].toIntOrNull() ?: return fallback).coerceIn(0, 255)
+                val b = (rgbaMatch.groupValues[3].toIntOrNull() ?: return fallback).coerceIn(0, 255)
+                val aRaw = rgbaMatch.groupValues[4]
+                if (aRaw.isEmpty()) {
+                    return String.format(Locale.US, "#%02X%02X%02X", r, g, b)
+                }
+                val aF = (aRaw.toFloatOrNull() ?: 1f).coerceIn(0f, 1f)
+                val aI = (aF * 255f + 0.5f).toInt().coerceIn(0, 255)
+                return String.format(Locale.US, "#%02X%02X%02X%02X", aI, r, g, b)
+            }
+            return fallback
         }
 
         fun toCssColor(raw: String?, fallback: String): String {
@@ -249,15 +265,36 @@ data class AdsosStyleTokens(
                 return null
             }
 
-            val darkToken = pick("dark_mode", "theme", "color_scheme")?.lowercase(Locale.US)
+            fun srgbLin(ch: Int): Double {
+                val c = ch / 255.0
+                return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+            }
+            fun relLum(hexColor: String): Double? {
+                val cInt = runCatching { parseColorInt(hexColor, 0) }.getOrDefault(0)
+                if (cInt == 0) return null
+                return 0.2126 * srgbLin((cInt shr 16) and 0xFF) +
+                    0.7152 * srgbLin((cInt shr 8) and 0xFF) +
+                    0.0722 * srgbLin(cInt and 0xFF)
+            }
+            fun contrastText(hexBg: String, fallback: String): String {
+                val lum = relLum(hexBg) ?: return fallback
+                val cWhite = 1.05 / (lum + 0.05)
+                val cDark = (lum + 0.05) / (0.00881 + 0.05)
+                return if (cDark >= cWhite) "#0F172A" else "#FFFFFF"
+            }
+
+            val darkToken = pick("dark_mode", "theme", "color_scheme", "mode")?.lowercase(Locale.US)
+            val customBgRaw = pick("bg_color", "background_color", "surface_color", "card_bg")
+            val customBgLum = customBgRaw?.let { relLum(normalizeHexColor(it, "")) }
             val isDark = when (darkToken) {
                 "true", "1", "dark" -> true
                 "false", "0", "light" -> false
-                else -> systemDark
+                else -> if (customBgLum != null) customBgLum < 0.22 else systemDark
             }
             val base = defaults(isDark)
             val accent = normalizeHexColor(pick("accent_color", "cta_bg", "cta_bg_color"), base.accentColor)
             val ctaBg = normalizeHexColor(pick("cta_bg", "cta_bg_color", "accent_color"), accent)
+            val autoCtaText = contrastText(ctaBg, base.ctaTextColor)
 
             val layoutObj = obj.optJSONObject("layout")
             val layout = if (layoutObj != null) {
@@ -287,12 +324,12 @@ data class AdsosStyleTokens(
                 version = obj.optString("version", "1.0.0").ifBlank { "1.0.0" },
                 level = safeLevel,
                 darkMode = isDark,
-                bgColor = normalizeHexColor(pick("bg_color", "background_color", "surface_color"), base.bgColor),
+                bgColor = normalizeHexColor(pick("bg_color", "background_color", "surface_color", "card_bg"), base.bgColor),
                 textColor = normalizeHexColor(pick("text_color", "foreground_color"), base.textColor),
-                mutedTextColor = normalizeHexColor(pick("muted_text_color", "secondary_text_color"), base.mutedTextColor),
+                mutedTextColor = normalizeHexColor(pick("muted_text_color", "muted_color", "secondary_text_color"), base.mutedTextColor),
                 borderColor = normalizeHexColor(pick("border_color"), base.borderColor),
                 ctaBgColor = ctaBg,
-                ctaTextColor = normalizeHexColor(pick("cta_text", "cta_text_color"), base.ctaTextColor),
+                ctaTextColor = normalizeHexColor(pick("cta_text", "cta_text_color"), autoCtaText),
                 ctaLabel = ctaLabel,
                 accentColor = accent,
                 badgeBgColor = normalizeHexColor(pick("badge_bg", "badge_bg_color"), base.badgeBgColor),
@@ -300,6 +337,7 @@ data class AdsosStyleTokens(
                 cornerRadiusDp = parseDp(pick("border_radius", "corner_radius"), base.cornerRadiusDp, 0f, 32f),
                 paddingDp = parseDp(pick("padding", "card_padding"), base.paddingDp, 4f, 32f),
                 countdownSeconds = parseCountdown(pick("countdown_seconds", "countdown_sec"), base.countdownSeconds),
+                fontFamily = pick("font_family", "font") ?: "",
                 layout = layout,
                 rawTokens = cleanTokens,
             )

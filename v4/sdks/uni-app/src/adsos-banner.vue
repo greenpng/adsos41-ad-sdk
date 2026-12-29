@@ -14,7 +14,7 @@
     :style="rootStyle"
   >
     <!-- 1. BANNER: Exact unclipped width x height; short <=60px strips dock pill cleanly above creative (0px CTA overlap) -->
-    <view v-if="presentationMode === 'banner'" class="adsos-banner-shell" :style="{ width: effectiveBannerWidth + 'px' }">
+    <view v-if="presentationMode === 'banner'" class="adsos-banner-shell" :style="{ width: effectiveBannerWidth + 'px', maxWidth: '100%' }">
       <view v-if="isShortStripBanner" class="adsos-strip-topbar">
         <view class="adsos-corner-pill adsos-corner-pill-strip" @tap.stop="toggleFeedback">
           <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
@@ -29,18 +29,28 @@
       <view
         class="adsos-banner"
         :style="bannerContainerStyle"
-        @tap="handleClick"
       >
+        <video
+          v-if="decision.videoUrl"
+          :src="decision.videoUrl"
+          :poster="decision.imageUrl || ''"
+          controls
+          :muted="videoMuted"
+          class="adsos-banner-video"
+          @play="onImageLoad"
+          @error="onImageError"
+        />
         <image
-          v-if="decision.imageUrl"
+          v-else-if="decision.imageUrl"
           :src="decision.imageUrl"
           :mode="creativeImageMode"
           class="adsos-banner-img"
           :style="bannerImgStyle"
+          @tap="handleClick"
           @load="onImageLoad"
           @error="onImageError"
         />
-        <view v-else class="adsos-banner-fallback">
+        <view v-else class="adsos-banner-fallback" @tap="handleClick">
           <text class="adsos-banner-title">{{ decision.title || localizedLabels.adLabel }}</text>
         </view>
         <view v-if="!isShortStripBanner" class="adsos-corner-pill" @tap.stop="toggleFeedback">
@@ -55,24 +65,36 @@
       </view>
     </view>
 
-    <!-- 2. NATIVE: Editorial feed card supporting L1/L2 tokens and block ordering -->
+    <!-- 2. NATIVE: Editorial feed card supporting L1/L2 tokens and block ordering (2-column safe when direction==='row') -->
     <view
       v-else-if="presentationMode === 'native'"
       class="adsos-native-card"
+      :class="{ 'adsos-native-card-row': isRowNativeLayout }"
       :style="nativeCardStyle"
-      @tap="handleClick"
     >
-      <template v-for="(blk, idx) in layoutConfig.blocks" :key="blk + '_' + idx">
+      <template v-if="isRowNativeLayout">
         <view
-          v-if="(blk === 'media' || blk === 'image') && decision.imageUrl"
-          class="adsos-native-media-wrap"
+          v-if="decision.videoUrl || decision.imageUrl"
+          class="adsos-native-media-wrap adsos-native-media-row"
           :style="nativeMediaWrapStyle"
         >
+          <video
+            v-if="decision.videoUrl"
+            :src="decision.videoUrl"
+            :poster="decision.imageUrl || ''"
+            controls
+            :muted="videoMuted"
+            class="adsos-native-video"
+            @play="onImageLoad"
+            @error="onImageError"
+          />
           <image
+            v-else
             :src="decision.imageUrl"
             :mode="creativeImageMode"
             class="adsos-native-img"
             :style="nativeMediaImgStyle"
+            @tap="handleClick"
             @load="onImageLoad"
             @error="onImageError"
           />
@@ -80,7 +102,62 @@
             <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
           </view>
         </view>
-        <view v-else-if="blk === 'sponsor' || blk === 'badge'" class="adsos-native-head">
+        <view class="adsos-native-copy-col" @tap="handleClick">
+          <template v-for="(blk, idx) in nonMediaLayoutBlocks" :key="blk + '_row_' + idx">
+            <view v-if="blk === 'sponsor' || blk === 'badge'" class="adsos-native-head">
+              <image v-if="decision.iconUrl" :src="decision.iconUrl" mode="aspectFill" class="adsos-avatar-img" />
+              <view v-else class="adsos-avatar"><text>{{ brandInitials }}</text></view>
+              <view class="adsos-native-meta">
+                <text class="adsos-sponsor">{{ sponsorName }}</text>
+                <text v-if="decision.compliance && decision.compliance.ai_generated" class="adsos-ai-text">
+                  {{ decision.compliance.ai_disclosure_text || localizedLabels.aiLabel }}
+                </text>
+              </view>
+              <view v-if="!decision.imageUrl && !decision.videoUrl" class="adsos-corner-pill adsos-corner-pill-inline" @tap.stop="toggleFeedback">
+                <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+              </view>
+            </view>
+            <text v-else-if="blk === 'title'" class="adsos-native-title">{{ decision.title || sponsorName }}</text>
+            <text v-else-if="(blk === 'body' || blk === 'text') && decision.body" class="adsos-native-body">{{ decision.body }}</text>
+            <view v-else-if="blk === 'cta'" class="adsos-native-footer">
+              <view v-if="promoCode" class="adsos-promo-pill" @tap.stop="handleCopyPromo"><text>Code: {{ promoCode }}</text></view>
+              <text v-else class="adsos-native-ad-tag">{{ adBadgeText }}</text>
+              <view class="adsos-cta-pill"><text>{{ ctaText }}</text></view>
+            </view>
+          </template>
+        </view>
+      </template>
+      <template v-else v-for="(blk, idx) in layoutConfig.blocks" :key="blk + '_' + idx">
+        <view
+          v-if="(blk === 'media' || blk === 'image' || blk === 'video') && (decision.videoUrl || decision.imageUrl)"
+          class="adsos-native-media-wrap"
+          :style="nativeMediaWrapStyle"
+        >
+          <video
+            v-if="decision.videoUrl"
+            :src="decision.videoUrl"
+            :poster="decision.imageUrl || ''"
+            controls
+            :muted="videoMuted"
+            class="adsos-native-video"
+            @play="onImageLoad"
+            @error="onImageError"
+          />
+          <image
+            v-else
+            :src="decision.imageUrl"
+            :mode="creativeImageMode"
+            class="adsos-native-img"
+            :style="nativeMediaImgStyle"
+            @tap="handleClick"
+            @load="onImageLoad"
+            @error="onImageError"
+          />
+          <view class="adsos-corner-pill" @tap.stop="toggleFeedback">
+            <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
+          </view>
+        </view>
+        <view v-else-if="blk === 'sponsor' || blk === 'badge'" class="adsos-native-head" @tap="handleClick">
           <image v-if="decision.iconUrl" :src="decision.iconUrl" mode="aspectFill" class="adsos-avatar-img" />
           <view v-else class="adsos-avatar"><text>{{ brandInitials }}</text></view>
           <view class="adsos-native-meta">
@@ -89,13 +166,13 @@
               {{ decision.compliance.ai_disclosure_text || localizedLabels.aiLabel }}
             </text>
           </view>
-          <view v-if="!decision.imageUrl" class="adsos-corner-pill adsos-corner-pill-inline" @tap.stop="toggleFeedback">
+          <view v-if="!decision.imageUrl && !decision.videoUrl" class="adsos-corner-pill adsos-corner-pill-inline" @tap.stop="toggleFeedback">
             <text class="adsos-corner-label">{{ adBadgeText }} · ⓘ</text>
           </view>
         </view>
-        <text v-else-if="blk === 'title'" class="adsos-native-title">{{ decision.title || sponsorName }}</text>
-        <text v-else-if="(blk === 'body' || blk === 'text') && decision.body" class="adsos-native-body">{{ decision.body }}</text>
-        <view v-else-if="blk === 'cta'" class="adsos-native-footer">
+        <text v-else-if="blk === 'title'" class="adsos-native-title" @tap="handleClick">{{ decision.title || sponsorName }}</text>
+        <text v-else-if="(blk === 'body' || blk === 'text') && decision.body" class="adsos-native-body" @tap="handleClick">{{ decision.body }}</text>
+        <view v-else-if="blk === 'cta'" class="adsos-native-footer" @tap="handleClick">
           <view v-if="promoCode" class="adsos-promo-pill" @tap.stop="handleCopyPromo"><text>Code: {{ promoCode }}</text></view>
           <text v-else class="adsos-native-ad-tag">{{ adBadgeText }}</text>
           <view class="adsos-cta-pill"><text>{{ ctaText }}</text></view>
@@ -153,13 +230,25 @@
     <!-- 4. INTERSTITIAL: Frosted dark modal card with countdown -> 44x44 circular close -->
     <view v-else-if="presentationMode === 'interstitial'" class="adsos-modal-backdrop">
       <view class="adsos-modal-card">
-        <view class="adsos-modal-hero" :style="nativeMediaWrapStyle" @tap="handleClick">
+        <view class="adsos-modal-hero" :style="nativeMediaWrapStyle">
+          <video
+            v-if="decision.videoUrl"
+            :src="decision.videoUrl"
+            :poster="decision.imageUrl || ''"
+            :controls="false"
+            autoplay
+            :muted="videoMuted"
+            class="adsos-modal-video"
+            @play="onImageLoad"
+            @error="onImageError"
+          />
           <image
-            v-if="decision.imageUrl"
+            v-else-if="decision.imageUrl"
             :src="decision.imageUrl"
             :mode="creativeImageMode"
             class="adsos-modal-img"
             :style="nativeMediaImgStyle"
+            @tap="handleClick"
             @load="onImageLoad"
             @error="onImageError"
           />
@@ -206,37 +295,49 @@
           <view v-if="promoCode" class="adsos-promo-pill" @tap.stop="handleCopyPromo"><text>Code: {{ promoCode }}</text></view>
           <view class="adsos-cta-pill adsos-cta-pill-full"><text>{{ ctaText }}</text></view>
         </view>
-        <view v-else class="adsos-modal-hero" @tap="handleClick">
-          <video
-            v-if="decision.videoUrl"
-            :src="decision.videoUrl"
-            controls
-            autoplay
-            :muted="videoMuted"
-            class="adsos-modal-video"
-            @play="onImageLoad"
-            @ended="onVideoEnded"
-            @error="onImageError"
-          />
-          <image
-            v-else-if="decision.imageUrl"
-            :src="decision.imageUrl"
-            :mode="creativeImageMode"
-            class="adsos-modal-img"
-            :style="nativeMediaImgStyle"
-            @load="onImageLoad"
-            @error="onImageError"
-          />
-          <view class="adsos-modal-body">
+        <template v-else>
+          <view class="adsos-modal-hero">
+            <video
+              v-if="decision.videoUrl"
+              :src="decision.videoUrl"
+              :poster="decision.imageUrl || ''"
+              :controls="false"
+              autoplay
+              :muted="videoMuted"
+              class="adsos-modal-video"
+              @play="onImageLoad"
+              @ended="onVideoEnded"
+              @error="onImageError"
+            />
+            <image
+              v-else-if="decision.imageUrl"
+              :src="decision.imageUrl"
+              :mode="creativeImageMode"
+              class="adsos-modal-img"
+              :style="nativeMediaImgStyle"
+              @tap="handleClick"
+              @load="onImageLoad"
+              @error="onImageError"
+            />
+            <view v-if="decision.videoUrl" class="adsos-modal-mute" @tap.stop="toggleVideoMute">
+              <text>{{ videoMuted ? '🔇' : '🔊' }}</text>
+            </view>
+          </view>
+          <view class="adsos-modal-body" @tap="handleClick">
             <text class="adsos-modal-title">{{ decision.title || sponsorName }}</text>
             <view class="adsos-cta-pill adsos-cta-pill-full"><text>{{ ctaText }}</text></view>
           </view>
-        </view>
+        </template>
       </view>
     </view>
 
-    <!-- In-slot translucent feedback overlay (0px height inflation) -->
-    <view v-if="showFeedback" class="adsos-feedback-overlay" @tap.stop="showFeedback = false">
+    <!-- Translucent feedback overlay (uses fixed modal sheet on short banners so 50px overflow:hidden never clips controls) -->
+    <view
+      v-if="showFeedback"
+      class="adsos-feedback-overlay"
+      :class="{ 'adsos-feedback-overlay-modal': presentationMode === 'banner' && effectiveBannerHeight <= 90 }"
+      @tap.stop="showFeedback = false"
+    >
       <view class="adsos-feedback-card" @tap.stop>
         <text class="adsos-feedback-title">{{ adBadgeText }} · {{ localizedLabels.reportOrMute }}</text>
         <view class="adsos-feedback-actions">
@@ -250,8 +351,8 @@
             class="adsos-fb-chip"
             @tap.stop="handleDoNotSell"
           >{{ localizedLabels.doNotSell }}</text>
-          <text class="adsos-fb-chip" @tap.stop="handleReportMute('misleading', 'report')">{{ localizedLabels.reportOrMute }}</text>
-          <text class="adsos-fb-chip" @tap.stop="handleReportMute('repetitive', 'mute')">{{ localizedLabels.closeAd }}</text>
+          <text class="adsos-fb-chip" @tap.stop="handleReportMute('misleading', 'report')">{{ localizedLabels.reportAd || localizedLabels.reportOrMute }}</text>
+          <text class="adsos-fb-chip" @tap.stop="handleReportMute('repetitive', 'mute')">{{ localizedLabels.muteAd || 'Mute ad' }}</text>
           <text class="adsos-fb-cancel" @tap.stop="showFeedback = false">{{ localizedLabels.closeAd }}</text>
         </view>
       </view>
@@ -304,6 +405,7 @@ export default {
       rewardState: 'watching',
       rewardUnlocked: false,
       showEndCard: false,
+      videoMutedOverride: null,
       intersectionObserver: null,
     };
   },
@@ -331,6 +433,7 @@ export default {
       return adsos.buildStyleCssVars(this.decision && this.decision.style, { zoneControls: this.zoneControls });
     },
     videoMuted() {
+      if (this.videoMutedOverride !== null) return Boolean(this.videoMutedOverride);
       return this.zoneControls.videoStartMuted != null ? Boolean(this.zoneControls.videoStartMuted) : true;
     },
     promoCode() {
@@ -343,7 +446,7 @@ export default {
       return /^(?:320x50|728x90|468x60|970x90)$/i.test(String((this.decision && this.decision.format) || ''));
     },
     creativeImageMode() {
-      return (this.presentationMode === 'banner' || this.isWideBannerCreative) ? 'aspectFit' : 'aspectFill';
+      return (this.presentationMode === 'banner' || this.presentationMode === 'rewarded' || this.presentationMode === 'interstitial' || this.isWideBannerCreative) ? 'aspectFit' : 'aspectFill';
     },
     effectiveBannerWidth() {
       const dw = Number(this.decision && this.decision.width);
@@ -362,16 +465,25 @@ export default {
         this.rootStyle,
         {
           width: this.effectiveBannerWidth + 'px',
+          maxWidth: '100%',
           height: this.effectiveBannerHeight + 'px',
           borderRadius: this.styleTokens.borderRadius,
+          boxSizing: 'border-box',
         },
       );
     },
     bannerImgStyle() {
       return {
-        width: this.effectiveBannerWidth + 'px',
-        height: this.effectiveBannerHeight + 'px',
+        width: '100%',
+        height: '100%',
       };
+    },
+    isRowNativeLayout() {
+      return this.layoutConfig && this.layoutConfig.direction === 'row';
+    },
+    nonMediaLayoutBlocks() {
+      const blocks = (this.layoutConfig && this.layoutConfig.blocks) || ['sponsor', 'title', 'body', 'cta'];
+      return blocks.filter((b) => b !== 'media' && b !== 'image' && b !== 'video');
     },
     nativeMediaWrapStyle() {
       if (!this.isWideBannerCreative) return {};
@@ -419,36 +531,47 @@ export default {
     },
     dpaProducts() {
       const raw = (this.decision && (this.decision.products || this.decision.items)) || [];
-      return raw.map((p, idx) => {
-        const title = String(p.title || p.name || ('Product ' + (idx + 1)));
-        const priceNum = Number(p.price);
-        const msrpRaw = p.msrp != null ? p.msrp : (p.originalPrice != null ? p.originalPrice : p.original_price);
-        const msrpNum = Number(msrpRaw);
-        const cur = p.currencySymbol || (String(p.currency || 'USD').toUpperCase() === 'CNY' ? '¥' : '$');
-        const price = typeof p.price === 'string' && /[^\d.]/.test(p.price)
-          ? p.price
-          : (Number.isFinite(priceNum) ? (cur + priceNum.toFixed(2)) : '');
-        const msrp = typeof msrpRaw === 'string' && /[^\d.]/.test(msrpRaw)
-          ? msrpRaw
-          : (Number.isFinite(msrpNum) && msrpNum > priceNum ? (cur + msrpNum.toFixed(2)) : '');
-        let discountLabel = p.discountLabel || p.discountText || p.discount_text || p.badge || '';
-        if (!discountLabel && Number.isFinite(msrpNum) && Number.isFinite(priceNum) && msrpNum > priceNum && priceNum > 0) {
-          discountLabel = '-' + Math.round(((msrpNum - priceNum) / msrpNum) * 100) + '%';
-        }
-        return {
-          id: p.id || p.skuId || p.sku_id || p.sku || ('sku_' + idx),
-          sku: p.sku || p.skuId || p.sku_id || p.id || ('sku_' + idx),
-          title,
-          initials: title.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'PR',
-          imageUrl: p.imageUrl || p.image_url || '',
-          price,
-          msrp,
-          discountLabel,
-          cta: p.cta || '',
-          landingUrl: p.landingUrl || p.landing_url || p.url || '',
-          deepLinkUrl: p.deepLinkUrl || p.deep_link_url || '',
-        };
-      });
+      return raw
+        .filter((p) => {
+          if (!p || typeof p !== 'object') return false;
+          if (p.inStock === false || p.in_stock === false || p.outOfStock === true || p.out_of_stock === true) return false;
+          if (typeof p.stock === 'number' && p.stock <= 0) return false;
+          const avail = String(p.availability || '').toLowerCase().trim();
+          if (avail === 'out_of_stock' || avail === 'out of stock' || avail === 'unavailable') return false;
+          return true;
+        })
+        .map((p, idx) => {
+          const title = String(p.title || p.name || ('Product ' + (idx + 1)));
+          const priceMicros = p.priceMicros != null ? Number(p.priceMicros) : (p.price_micros != null ? Number(p.price_micros) : NaN);
+          const priceNum = Number.isFinite(priceMicros) && priceMicros > 0 ? (priceMicros / 1000000) : Number(p.price);
+          const msrpMicros = p.msrpMicros != null ? Number(p.msrpMicros) : (p.originalPriceMicros != null ? Number(p.originalPriceMicros) : (p.original_price_micros != null ? Number(p.original_price_micros) : NaN));
+          const msrpRaw = p.msrp != null ? p.msrp : (p.originalPrice != null ? p.originalPrice : p.original_price);
+          const msrpNum = Number.isFinite(msrpMicros) && msrpMicros > 0 ? (msrpMicros / 1000000) : Number(msrpRaw);
+          const cur = p.currencySymbol || (String(p.currency || 'USD').toUpperCase() === 'CNY' ? '¥' : '$');
+          const price = typeof p.price === 'string' && /[^\d.]/.test(p.price)
+            ? p.price
+            : (Number.isFinite(priceNum) && priceNum > 0 ? (cur + priceNum.toFixed(2)) : '');
+          const msrp = typeof msrpRaw === 'string' && /[^\d.]/.test(msrpRaw)
+            ? msrpRaw
+            : (Number.isFinite(msrpNum) && msrpNum > priceNum ? (cur + msrpNum.toFixed(2)) : '');
+          let discountLabel = p.discountLabel || p.discountText || p.discount_text || p.badge || '';
+          if (!discountLabel && Number.isFinite(msrpNum) && Number.isFinite(priceNum) && msrpNum > priceNum && priceNum > 0) {
+            discountLabel = '-' + Math.round(((msrpNum - priceNum) / msrpNum) * 100) + '%';
+          }
+          return {
+            id: p.id || p.skuId || p.sku_id || p.sku || ('sku_' + idx),
+            sku: p.sku || p.skuId || p.sku_id || p.id || ('sku_' + idx),
+            title,
+            initials: title.replace(/[^A-Za-z0-9\u4e00-\u9fff]/g, '').slice(0, 2).toUpperCase() || 'PR',
+            imageUrl: p.imageUrl || p.image_url || '',
+            price,
+            msrp,
+            discountLabel,
+            cta: p.cta || '',
+            landingUrl: p.landingUrl || p.landing_url || p.url || '',
+            deepLinkUrl: p.deepLinkUrl || p.deep_link_url || '',
+          };
+        });
     },
   },
   mounted() {
@@ -508,16 +631,17 @@ export default {
       }
       const mode = this.presentationMode;
       const zcCloseDelay = this.zoneControls.closeDelaySec;
-      if (mode !== 'interstitial' && mode !== 'rewarded' && !(zcCloseDelay != null && zcCloseDelay > 0)) {
+      const oneClickClose = Boolean(this.decision && this.decision.compliance && this.decision.compliance.one_click_close_required === true);
+      if (mode !== 'interstitial' && mode !== 'rewarded' && !(zcCloseDelay != null && zcCloseDelay > 0 && !oneClickClose)) {
         this.canCloseModal = true;
         this.countdownRemaining = 0;
         return;
       }
       const sec = mode === 'rewarded'
         ? Math.max(1, Number(this.countdownSec || (this.decision && this.decision.durationSec) || 15))
-        : Math.max(0, Number(zcCloseDelay != null ? zcCloseDelay : (this.countdownSec || (this.decision && this.decision.countdownSec) || 5)));
+        : (oneClickClose ? 0 : Math.max(0, Number(zcCloseDelay != null ? zcCloseDelay : (this.countdownSec || (this.decision && this.decision.countdownSec) || 5))));
       this.countdownRemaining = sec;
-      this.canCloseModal = sec <= 0;
+      this.canCloseModal = oneClickClose || sec <= 0;
       this.rewardState = 'watching';
       this.rewardUnlocked = false;
       this.showEndCard = false;
@@ -595,6 +719,9 @@ export default {
         rewardLabel: rp.rewardLabel,
       });
     },
+    toggleVideoMute() {
+      this.videoMutedOverride = !this.videoMuted;
+    },
     async loadAd() {
       const cfg = this.buildConfig();
       if (this.viewTimer) {
@@ -612,6 +739,7 @@ export default {
       this.closed = false;
       this._verifying = false;
       this.showFeedback = false;
+      this.videoMutedOverride = null;
       this.passbackHtml = '';
       this.assetLoaded = false;
       this.rendered = false;
@@ -648,8 +776,14 @@ export default {
         }
         this.decision = res.decision;
         this.$emit('filled', res.decision);
+        if (this.presentationMode === 'dpa' && this.dpaProducts.length === 0) {
+          this.closed = true;
+          void adsos.releaseOnNoRender(cfg, res.decision, 'dpa_empty_products');
+          this.$emit('no-fill');
+          return;
+        }
         this.startModalCountdown();
-        if (!res.decision.imageUrl && !res.decision.videoUrl && this.dpaProducts.length === 0) {
+        if (!res.decision.imageUrl && !res.decision.videoUrl && this.presentationMode !== 'dpa') {
           this.$nextTick(() => {
             this.onImageLoad();
           });
@@ -727,7 +861,8 @@ export default {
       this.startIntersectionObserver(cfg, this.decision);
     },
     onImageError() {
-      if (!this.decision || this.renderFailed || this.rendered || this.passbackHtml) return;
+      if (!this.decision || this.renderFailed || this.passbackHtml) return;
+      if (this.rendered && this.presentationMode !== 'rewarded') return;
       this.renderFailed = true;
       if (this.presentationMode === 'rewarded') {
         this.rewardState = 'rejected';
@@ -738,7 +873,9 @@ export default {
         }
         this.$emit('reward-rejected', this.decision, 'asset_load_error');
       }
-      void adsos.releaseOnNoRender(this.buildConfig(), this.decision, 'asset_load_error');
+      if (!this.rendered) {
+        void adsos.releaseOnNoRender(this.buildConfig(), this.decision, 'asset_load_error');
+      }
       this.$emit('error', new Error('asset_load_error'));
     },
     startIntersectionObserver(cfg, decision) {
@@ -886,10 +1023,36 @@ export default {
   display: block;
   background: var(--adsos-bg, #ffffff);
 }
-.adsos-banner-img {
+.adsos-banner-img,
+.adsos-banner-video {
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: contain;
+}
+.adsos-native-card-row {
+  flex-direction: row;
+  align-items: center;
+}
+.adsos-native-media-row {
+  flex: 0 0 42%;
+  max-width: 240px;
+  height: 108px;
+  background: var(--adsos-bg, #f1f5f9);
+}
+.adsos-native-copy-col {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.adsos-native-video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: #0f172a;
 }
 .adsos-banner-fallback {
   width: 100%;
@@ -1082,6 +1245,10 @@ export default {
 }
 .adsos-dpa-scroll {
   width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  box-sizing: border-box;
   white-space: nowrap;
 }
 .adsos-dpa-track {
@@ -1102,7 +1269,7 @@ export default {
   width: 148px;
   height: 112px;
   overflow: hidden;
-  background: #f1f5f9;
+  background: var(--adsos-bg, #f1f5f9);
 }
 .adsos-dpa-img {
   width: 100%;
@@ -1246,6 +1413,8 @@ export default {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  background: var(--adsos-surface, #ffffff);
+  color: var(--adsos-text, #0f172a);
 }
 .adsos-modal-title {
   font-size: 16px;
@@ -1274,6 +1443,10 @@ export default {
   color: var(--adsos-reward-text, #0f172a);
   font-size: 12px;
   font-weight: 800;
+}
+.adsos-reward-unlocked {
+  background: #10b981;
+  color: #052e16;
 }
 .adsos-endcard {
   padding: 24px 18px 20px;
@@ -1322,34 +1495,63 @@ export default {
   padding: 6px;
   box-sizing: border-box;
 }
+.adsos-feedback-overlay-modal {
+  position: fixed;
+  z-index: 1000;
+  padding: 16px;
+}
 .adsos-feedback-card {
   width: 100%;
   max-width: 280px;
   border-radius: 10px;
-  background: #ffffff;
-  color: #0f172a;
-  padding: 8px 10px;
+  background: var(--adsos-surface, #ffffff);
+  color: var(--adsos-text, #0f172a);
+  border: 1px solid var(--adsos-border, #e2e8f0);
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .adsos-feedback-title {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--adsos-text, #0f172a);
 }
 .adsos-feedback-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
+.adsos-modal-mute {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 12;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+}
 .adsos-fb-chip {
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: #f1f5f9;
-  color: #0f172a;
-  border: 1px solid #cbd5e1;
-  font-size: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: var(--adsos-bg, #f1f5f9);
+  color: var(--adsos-text, #0f172a);
+  border: 1px solid var(--adsos-border, #cbd5e1);
+  font-size: 12px;
   font-weight: 600;
 }
 .adsos-promo-pill {
@@ -1365,11 +1567,16 @@ export default {
   font-weight: 800;
 }
 .adsos-fb-cancel {
-  padding: 3px 8px;
-  border-radius: 6px;
+  min-height: 44px;
+  padding: 8px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-radius: 8px;
   background: #1d4ed8;
   color: #ffffff;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
 }
 </style>

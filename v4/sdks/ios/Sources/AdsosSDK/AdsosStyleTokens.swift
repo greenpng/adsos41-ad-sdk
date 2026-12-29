@@ -179,20 +179,42 @@ public struct AdsosStyleTokens: Equatable {
     }
 
     public static func normalizeHexColor(_ raw: String?, fallback: String) -> String {
-        guard let safe = sanitizeTokenValue(raw), safe.hasPrefix("#") else {
+        guard let safe = sanitizeTokenValue(raw) else {
             return fallback
         }
-        let hex = String(safe.dropFirst())
-        let hexChars = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
-        guard (hex.count == 3 || hex.count == 6 || hex.count == 8),
-              hex.unicodeScalars.allSatisfy({ hexChars.contains($0) }) else {
-            return fallback
+        if safe.hasPrefix("#") {
+            let hex = String(safe.dropFirst())
+            let hexChars = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+            guard (hex.count == 3 || hex.count == 6 || hex.count == 8),
+                  hex.unicodeScalars.allSatisfy({ hexChars.contains($0) }) else {
+                return fallback
+            }
+            if hex.count == 3 {
+                let chars = Array(hex)
+                return "#\(chars[0])\(chars[0])\(chars[1])\(chars[1])\(chars[2])\(chars[2])".uppercased()
+            }
+            return "#\(hex.uppercased())"
         }
-        if hex.count == 3 {
-            let chars = Array(hex)
-            return "#\(chars[0])\(chars[0])\(chars[1])\(chars[1])\(chars[2])\(chars[2])".uppercased()
+        let low = safe.lowercased()
+        if (low.hasPrefix("rgba(") || low.hasPrefix("rgb(")), low.hasSuffix(")"),
+           let openIdx = safe.firstIndex(of: "("), let closeIdx = safe.lastIndex(of: ")") {
+            let inner = safe[safe.index(after: openIdx)..<closeIdx]
+            let parts = inner.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 3 || parts.count == 4,
+               let r = Int(parts[0]), let g = Int(parts[1]), let b = Int(parts[2]) {
+                let rc = max(0, min(255, r))
+                let gc = max(0, min(255, g))
+                let bc = max(0, min(255, b))
+                if parts.count == 3 {
+                    return String(format: "#%02X%02X%02X", rc, gc, bc)
+                }
+                if let af = Double(parts[3]) {
+                    let ai = max(0, min(255, Int((max(0.0, min(1.0, af)) * 255.0).rounded())))
+                    return String(format: "#%02X%02X%02X%02X", ai, rc, gc, bc)
+                }
+            }
         }
-        return "#\(hex.uppercased())"
+        return fallback
     }
 
     public static func parseRGBA(_ raw: String?, fallback: AdsosRGBA) -> AdsosRGBA {
@@ -265,7 +287,7 @@ public struct AdsosStyleTokens: Equatable {
             return nil
         }
 
-        let darkRaw = pick("dark_mode", "theme", "color_scheme")?.lowercased()
+        let darkRaw = pick("dark_mode", "theme", "color_scheme", "mode")?.lowercased()
         let isDark: Bool
         switch darkRaw {
         case "true", "1", "dark": isDark = true
@@ -307,9 +329,9 @@ public struct AdsosStyleTokens: Equatable {
             version: version,
             level: safeLevel,
             darkMode: isDark,
-            bgColor: normalizeHexColor(pick("bg_color", "background_color", "surface_color"), fallback: base.bgColor),
+            bgColor: normalizeHexColor(pick("bg_color", "background_color", "surface_color", "card_bg"), fallback: base.bgColor),
             textColor: normalizeHexColor(pick("text_color", "foreground_color"), fallback: base.textColor),
-            mutedTextColor: normalizeHexColor(pick("muted_text_color", "secondary_text_color"), fallback: base.mutedTextColor),
+            mutedTextColor: normalizeHexColor(pick("muted_text_color", "muted_color", "secondary_text_color"), fallback: base.mutedTextColor),
             borderColor: normalizeHexColor(pick("border_color"), fallback: base.borderColor),
             ctaBgColor: ctaBg,
             ctaTextColor: normalizeHexColor(pick("cta_text", "cta_text_color"), fallback: base.ctaTextColor),
@@ -320,6 +342,7 @@ public struct AdsosStyleTokens: Equatable {
             cornerRadiusPt: parseDimension(pick("border_radius", "corner_radius"), fallback: base.cornerRadiusPt, minVal: 0.0, maxVal: 32.0),
             paddingPt: parseDimension(pick("padding", "card_padding"), fallback: base.paddingPt, minVal: 4.0, maxVal: 32.0),
             countdownSeconds: parseCountdown(pick("countdown_seconds", "countdown_sec"), fallback: base.countdownSeconds),
+            fontFamily: pick("font_family", "font") ?? "",
             layout: layout,
             rawTokens: cleanTokens
         )
@@ -353,6 +376,32 @@ public struct AdsosStyleTokens: Equatable {
         let nextRadius = zc.borderRadiusPx.map { Double(max(0, min(32, $0))) } ?? cornerRadiusPt
         let nextFont = Self.sanitizeTokenValue(zc.fontFamily) ?? fontFamily
         let nextCountdown = zc.closeDelaySec.map { max(0, min(5, $0)) } ?? countdownSeconds
+        func srgbLin(_ v: Int) -> Double {
+            let c = Double(v) / 255.0
+            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        func relLum(_ hex: String) -> Double? {
+            var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("#") { s.removeFirst() }
+            guard s.count == 6, let val = Int(s, radix: 16) else { return nil }
+            let r = (val >> 16) & 0xFF
+            let g = (val >> 8) & 0xFF
+            let b = val & 0xFF
+            return 0.2126 * srgbLin(r) + 0.7152 * srgbLin(g) + 0.0722 * srgbLin(b)
+        }
+        if !customBg.isEmpty && mode != "light" && mode != "dark", let bgLum = relLum(customBg) {
+            nextDark = bgLum < 0.22
+            if customText.isEmpty { nextText = nextDark ? Self.defaultDarkText : Self.defaultLightText }
+            nextMuted = nextDark ? Self.defaultDarkMuted : Self.defaultLightMuted
+            nextBorder = nextDark ? Self.defaultDarkBorder : Self.defaultLightBorder
+        }
+        let nextCtaBg = customAccent.isEmpty ? ctaBgColor : customAccent
+        let nextCtaText: String = {
+            guard !customAccent.isEmpty, let lum = relLum(nextCtaBg) else { return ctaTextColor }
+            let cWhite = 1.05 / (lum + 0.05)
+            let cDark = (lum + 0.05) / (0.00881 + 0.05)
+            return cDark >= cWhite ? "#0F172A" : "#FFFFFF"
+        }()
 
         return AdsosStyleTokens(
             schemaVersion: schemaVersion,
@@ -364,8 +413,8 @@ public struct AdsosStyleTokens: Equatable {
             textColor: customText.isEmpty ? nextText : customText,
             mutedTextColor: nextMuted,
             borderColor: nextBorder,
-            ctaBgColor: customAccent.isEmpty ? ctaBgColor : customAccent,
-            ctaTextColor: ctaTextColor,
+            ctaBgColor: nextCtaBg,
+            ctaTextColor: nextCtaText,
             ctaLabel: ctaLabel,
             accentColor: customAccent.isEmpty ? accentColor : customAccent,
             badgeBgColor: badgeBgColor,

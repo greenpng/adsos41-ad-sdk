@@ -7,7 +7,7 @@
   data-adsos-format="{$xf.options.adsos4_format|default('native_widget')}"
   data-adsos-presentation="{$xf.options.adsos4_format|default('native_widget')}"
   data-adsos-style-preset="official-forum-floor-native"
-  style="position:relative;width:100%;max-width:100%;margin:12px 0;background:transparent;color:inherit;box-sizing:border-box;"
+  style="position:relative;width:100%;max-width:100%;min-height:{{ $xf.options.adsos4_format == 'sticky_bar' ? '0px' : '120px' }};margin:12px 0;background:transparent;color:inherit;box-sizing:border-box;"
   <xf:if is="$xf.options.adsos4_brand_id">data-adsos-brand="{$xf.options.adsos4_brand_id}"</xf:if>></div>
 <script async
   src="{{ $xf.options.adsos4_anti_adblock_proxy ? link('adsos4/proxy', null, {'path': '/sdk/adsos4-universal.js'}) : ($xf.options.adsos4_universal_sdk_url ?: ($xf.options.adsos4_sdk_url ?: (($xf.options.adsos4_sdk_origin ?: $xf.options.adsos4_display_origin) . '/sdk/adsos4-universal.js'))) }}"

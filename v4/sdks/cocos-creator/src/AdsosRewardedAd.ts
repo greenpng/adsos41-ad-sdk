@@ -39,6 +39,8 @@ export class AdsosRewardedAd {
   private mediaFailed = false;
   private posterOnly = false;
   private closed = false;
+  private muted = true;
+  private showFeedback = false;
   private verifyInFlight: Promise<number> | null = null;
   private elapsedMs = 0;
   private durationMs = 15000;
@@ -83,6 +85,9 @@ export class AdsosRewardedAd {
     }
     this.decision = res.decision;
     if (this.decision) {
+      const zc = resolveZoneControls(this.decision);
+      this.muted = zc.videoStartMuted !== false;
+      this.showFeedback = false;
       const sec = this.decision.durationSec || this.callbacks.durationSec || 15;
       this.durationMs = Math.max(1000, sec * 1000);
     }
@@ -294,14 +299,19 @@ export class AdsosRewardedAd {
     const remSec = this.getRemainingSec();
     const totalSec = Math.max(1, Math.round(this.durationMs / 1000));
     const unlocked = this.rewardGranted || this.rewardState === 'granted';
+    const isRejected = this.rewardState === 'rejected';
+    const canClose = unlocked || isRejected || Boolean(d.compliance?.one_click_close_required);
     const rp = resolveRewardDisplay(d, loc);
     const capsuleText = this.rewardState === 'verifying'
       ? (isZh ? '奖励验证中…' : 'Verifying reward…')
-      : (this.rewardState === 'rejected'
+      : (isRejected
           ? (isZh ? '奖励未发放' : 'Reward unavailable')
           : (unlocked ? rp.formatUnlocked() : rp.formatWatching(remSec)));
-    const videoMutedAttr = zc.videoStartMuted === false ? '' : ' muted';
-    const ringSvg = buildCircularProgressRingSvg(unlocked ? 0 : remSec, totalSec, { ringColor: tokens.rewardBg, size: 44 });
+    const capsuleBg = isRejected ? '#dc2626' : (unlocked ? tokens.rewardBg : 'rgba(30,41,59,0.92)');
+    const capsuleFg = isRejected ? '#ffffff' : (unlocked ? tokens.rewardText : '#ffffff');
+    const videoMutedAttr = this.muted ? ' muted' : '';
+    const progressPct = Math.max(0, Math.min(100, Math.round((this.elapsedMs / Math.max(1, this.durationMs)) * 100)));
+    const ringSvg = buildCircularProgressRingSvg(canClose ? 0 : remSec, totalSec, { ringColor: unlocked ? '#10b981' : '#fbbf24', size: 44 });
 
     const endCardIconHtml = d.iconUrl || d.imageUrl
       ? `<img src="${escapeHtml(d.iconUrl || d.imageUrl)}" alt="${title}" style="width:76px;height:76px;border-radius:18px;object-fit:cover;box-shadow:0 10px 24px rgba(2,6,23,0.4)" />`
@@ -320,11 +330,15 @@ export class AdsosRewardedAd {
       )
       : (
         '<div data-adsos-rewarded-stage="1">' +
-          (d.videoUrl
-            ? `<video src="${escapeHtml(d.videoUrl)}" autoplay playsinline controls${videoMutedAttr} style="display:block;width:100%;height:260px;object-fit:cover;background:#020617"></video>`
-            : (d.imageUrl
-                ? `<img src="${escapeHtml(d.imageUrl)}" alt="${title}" style="display:block;width:100%;height:260px;object-fit:cover;border:0" />`
-                : `<div style="width:100%;height:260px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;color:#f8fafc;font-size:19px;font-weight:800;text-align:center">${title}</div>`)) +
+          '<div style="position:relative;background:#020617">' +
+            (d.videoUrl
+              ? `<video src="${escapeHtml(d.videoUrl)}" autoplay playsinline${videoMutedAttr} style="display:block;width:100%;height:260px;object-fit:contain;background:#020617"></video>`
+              : (d.imageUrl
+                  ? `<img src="${escapeHtml(d.imageUrl)}" alt="${title}" style="display:block;width:100%;height:260px;object-fit:contain;background:#020617;border:0" />`
+                  : `<div style="width:100%;height:260px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;color:#f8fafc;font-size:19px;font-weight:800;text-align:center">${title}</div>`)) +
+            `<button type="button" data-adsos-rewarded-mute="1" aria-label="Toggle mute" style="position:absolute;bottom:10px;right:10px;width:44px;height:44px;border:1px solid rgba(255,255,255,0.22);border-radius:999px;background:rgba(15,23,42,0.82);color:#ffffff;font-size:15px;cursor:pointer;display:flex;align-items:center;justify-content:center">${this.muted ? '🔇' : '🔊'}</button>` +
+            `<div style="position:absolute;left:0;right:0;bottom:0;height:4px;background:rgba(255,255,255,0.18)"><div data-adsos-reward-progress="1" style="width:${progressPct}%;height:100%;background:#10b981"></div></div>` +
+          '</div>' +
           '<div style="padding:16px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px">' +
             `<div style="min-width:0;flex:1"><div style="font-size:16px;font-weight:800;color:${escapeHtml(tokens.textColor)}">${title}</div><div style="font-size:12px;color:${escapeHtml(tokens.mutedColor)};margin-top:2px">${sponsor}</div></div>` +
             `<button type="button" data-adsos-rewarded-cta="1" style="border:0;border-radius:999px;padding:10px 18px;background:${escapeHtml(tokens.ctaBg)};color:${escapeHtml(tokens.ctaText)};font-size:13px;font-weight:800;cursor:pointer;white-space:nowrap">${cta}</button>` +
@@ -332,17 +346,26 @@ export class AdsosRewardedAd {
         '</div>'
       );
 
+    const feedbackSheetHtml =
+      `<div data-adsos-rewarded-feedback="1" style="position:absolute;inset:0;z-index:30;background:rgba(15,23,42,0.94);display:${this.showFeedback ? 'flex' : 'none'};flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:20px;box-sizing:border-box">` +
+        `<div style="color:#f8fafc;font-size:14px;font-weight:800">${adLabel} · AdChoices</div>` +
+        `<button type="button" data-adsos-fb-mute="1" style="width:100%;max-width:220px;min-height:44px;border:0;border-radius:999px;padding:10px 16px;background:rgba(255,255,255,0.14);color:#f8fafc;font-size:13px;font-weight:700;cursor:pointer">${escapeHtml(labels.closeAd)}</button>` +
+        `<button type="button" data-adsos-fb-report="1" style="width:100%;max-width:220px;min-height:44px;border:0;border-radius:999px;padding:10px 16px;background:rgba(255,255,255,0.14);color:#f8fafc;font-size:13px;font-weight:700;cursor:pointer">${escapeHtml(labels.reportOrMute)}</button>` +
+        '<button type="button" data-adsos-fb-cancel="1" style="border:0;min-height:44px;background:transparent;color:#cbd5e1;font-size:12px;font-weight:600;padding:6px 16px;cursor:pointer">Cancel</button>' +
+      '</div>';
+
     return (
-      '<div data-adsos-cocos-rewarded="1" style="position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.88);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif">' +
-        `<div data-adsos-rewarded-card="1" style="position:relative;width:100%;max-width:440px;border-radius:${escapeHtml(tokens.borderRadius)};background:${escapeHtml(tokens.surfaceColor)};color:${escapeHtml(tokens.textColor)};border:1px solid ${escapeHtml(tokens.borderColor)};overflow:hidden;box-shadow:0 24px 56px rgba(2,6,23,0.58)">` +
+      `<div data-adsos-cocos-rewarded="1" style="position:fixed;inset:0;z-index:9999;background:rgba(2,6,23,0.88);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom));box-sizing:border-box;font-family:${escapeHtml(tokens.fontFamily)}">` +
+        `<div data-adsos-rewarded-card="1" style="position:relative;width:100%;max-width:440px;max-height:92vh;overflow-y:auto;border-radius:${escapeHtml(tokens.borderRadius)};background:${escapeHtml(tokens.surfaceColor)};color:${escapeHtml(tokens.textColor)};border:1px solid ${escapeHtml(tokens.borderColor)};box-shadow:0 24px 56px rgba(2,6,23,0.58)">` +
           '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;background:#0f172a;border-bottom:1px solid rgba(148,163,184,0.2)">' +
-            `<div data-adsos-reward-capsule="1" style="display:inline-flex;align-items:center;padding:6px 13px;border-radius:999px;background:${escapeHtml(tokens.rewardBg)};color:${escapeHtml(tokens.rewardText)};font-size:12px;font-weight:800">${escapeHtml(capsuleText)}</div>` +
-            '<div style="display:flex;align-items:center;gap:8px">' +
+            `<div data-adsos-reward-capsule="1" style="display:inline-flex;align-items:center;padding:6px 13px;border-radius:999px;background:${escapeHtml(capsuleBg)};color:${escapeHtml(capsuleFg)};font-size:12px;font-weight:800;max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(capsuleText)}</div>` +
+            '<div style="display:flex;align-items:center;gap:8px;flex:0 0 auto">' +
               `<button type="button" data-adsos-rewarded-adchoices="1" style="border:0;border-radius:999px;padding:4px 9px;background:${escapeHtml(tokens.badgeBg)};color:${escapeHtml(tokens.badgeText)};font-size:10px;font-weight:600;cursor:pointer">${adLabel} · ⓘ</button>` +
-              `<button type="button" data-adsos-rewarded-close="1" ${unlocked ? '' : 'disabled '}aria-label="${unlocked ? 'Close rewarded ad' : `${remSec}s remaining`}" style="width:44px;height:44px;min-width:44px;min-height:44px;padding:0;border:0;border-radius:999px;background:transparent;cursor:${unlocked ? 'pointer' : 'default'};display:flex;align-items:center;justify-content:center">${ringSvg}</button>` +
+              `<button type="button" data-adsos-rewarded-close="1" ${canClose ? '' : 'disabled '}aria-label="${canClose ? 'Close rewarded ad' : `${remSec}s remaining`}" style="width:44px;height:44px;min-width:44px;min-height:44px;padding:0;border:0;border-radius:999px;background:transparent;cursor:${canClose ? 'pointer' : 'default'};display:flex;align-items:center;justify-content:center">${ringSvg}</button>` +
             '</div>' +
           '</div>' +
           stageHtml +
+          feedbackSheetHtml +
         '</div>' +
       '</div>'
     );
@@ -384,20 +407,46 @@ export class AdsosRewardedAd {
       const wrap = doc.createElement('div');
       wrap.innerHTML = this.renderHtml();
       wrap.addEventListener?.('click', (ev?: any) => {
-        const tgt = ev?.target?.closest?.('[data-adsos-rewarded-close],[data-adsos-rewarded-cta],[data-adsos-rewarded-adchoices]');
+        const tgt = ev?.target?.closest?.('[data-adsos-rewarded-close],[data-adsos-rewarded-cta],[data-adsos-rewarded-adchoices],[data-adsos-rewarded-mute],[data-adsos-fb-mute],[data-adsos-fb-report],[data-adsos-fb-cancel]');
         if (!tgt) return;
         if (tgt.hasAttribute?.('data-adsos-rewarded-close')) {
-          if (this.completed || this.rewardGranted) void this.close();
+          if (this.completed || this.rewardGranted || this.rewardState === 'rejected' || this.decision?.compliance?.one_click_close_required) {
+            void this.close();
+          }
         } else if (tgt.hasAttribute?.('data-adsos-rewarded-cta')) {
           void this.handleClick();
+        } else if (tgt.hasAttribute?.('data-adsos-rewarded-mute')) {
+          // P0-05: Mutate audio/button state in-place — NEVER wipe domOverlay.innerHTML while <video> plays!
+          this.muted = !this.muted;
+          const v = wrap.querySelector?.('video');
+          if (v) v.muted = this.muted;
+          tgt.textContent = this.muted ? '🔇' : '🔊';
         } else if (tgt.hasAttribute?.('data-adsos-rewarded-adchoices')) {
+          this.showFeedback = !this.showFeedback;
+          const fb = wrap.querySelector?.('[data-adsos-rewarded-feedback]');
+          if (fb && fb.style) fb.style.display = this.showFeedback ? 'flex' : 'none';
+          else this.refreshDomOverlay();
+        } else if (tgt.hasAttribute?.('data-adsos-fb-mute')) {
+          void this.reportAd('repetitive', 'mute');
+        } else if (tgt.hasAttribute?.('data-adsos-fb-report')) {
           void this.reportAd('misleading', 'report');
+        } else if (tgt.hasAttribute?.('data-adsos-fb-cancel')) {
+          this.showFeedback = false;
+          const fb = wrap.querySelector?.('[data-adsos-rewarded-feedback]');
+          if (fb && fb.style) fb.style.display = 'none';
+          else this.refreshDomOverlay();
         }
       });
       if (decision.videoUrl) {
         const vid = wrap.querySelector?.('video');
         vid?.addEventListener?.('ended', () => { void this.onVideoEnded(); });
         vid?.addEventListener?.('error', () => { this.onMediaError(false); });
+        vid?.addEventListener?.('timeupdate', () => {
+          if (this.closed || this.completed || this.mediaFailed || this.posterOnly) return;
+          const curMs = Math.max(0, Math.round(Number(vid.currentTime || 0) * 1000));
+          this.elapsedMs = Math.min(this.durationMs, curMs);
+          this.syncLiveProgressDom();
+        });
       } else {
         this.timer = setInterval(() => { void this.tickCountdown(1000); }, 1000);
       }
@@ -406,8 +455,26 @@ export class AdsosRewardedAd {
     }
   }
 
+  private syncLiveProgressDom(): void {
+    if (!this.domOverlay || !this.decision) return;
+    const prog = this.domOverlay.querySelector?.('[data-adsos-reward-progress]');
+    if (prog && prog.style) {
+      prog.style.width = `${Math.max(0, Math.min(100, Math.round((this.elapsedMs / Math.max(1, this.durationMs)) * 100)))}%`;
+    }
+    const cap = this.domOverlay.querySelector?.('[data-adsos-reward-capsule]');
+    if (cap && this.rewardState === 'watching') {
+      const rp = resolveRewardDisplay(this.decision, this.callbacks.locale || 'en');
+      cap.textContent = rp.formatWatching(this.getRemainingSec());
+    }
+  }
+
   private refreshDomOverlay(): void {
     if (this.domOverlay && 'innerHTML' in this.domOverlay) {
+      const hasLiveVideo = Boolean(this.decision?.videoUrl && this.rewardState === 'watching' && this.domOverlay.querySelector?.('video'));
+      if (hasLiveVideo) {
+        this.syncLiveProgressDom();
+        return;
+      }
       this.domOverlay.innerHTML = this.renderHtml();
     }
   }
