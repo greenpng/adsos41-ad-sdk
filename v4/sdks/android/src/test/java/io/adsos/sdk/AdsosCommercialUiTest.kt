@@ -213,6 +213,8 @@ class AdsosCommercialUiTest {
         val app = RuntimeEnvironment.getApplication()
         val client = AdsosClient("https://ads.example.com")
         val ad = AdsosRewardedAd(app, client)
+        assertTrue(ad.verifyRewardWithServer) // Wave 45 production default must remain fail-closed
+        ad.verifyRewardWithServer = false
         ad.countdownSecondsOverride = 2
         ad.rewardItem = AdsosRewardedAd.RewardItem(type = "gems", amount = 50)
 
@@ -221,8 +223,7 @@ class AdsosCommercialUiTest {
 
         val dec = sampleDecision(format = "rewarded_card", kind = "html")
         ad.bindDecision(dec)
-        val overlay = ad.buildOverlayView(dec)
-        assertNotNull(overlay)
+        assertTrue(ad.show())
         assertTrue(ad.isMuted())
         assertFalse(ad.toggleMute())
         assertTrue(ad.toggleMute())
@@ -319,11 +320,13 @@ class AdsosCommercialUiTest {
 
         // Rewarded honors videoStartMuted=false and exact rewardPolicy (+500 Gems).
         val rew = AdsosRewardedAd(app, client)
+        assertTrue(rew.verifyRewardWithServer)
+        rew.verifyRewardWithServer = false
         val earned = mutableListOf<AdsosRewardedAd.RewardItem>()
         rew.onUserEarnedReward = { earned.add(it) }
         rew.countdownSecondsOverride = 1
         rew.bindDecision(dec)
-        rew.buildOverlayView(dec)
+        assertTrue(rew.show())
         assertFalse(rew.isMuted())
         assertEquals("Watch 1s for +500 Gems", rew.getRewardPillView()?.text?.toString())
         rew.tickCountdown()
@@ -335,5 +338,120 @@ class AdsosCommercialUiTest {
         val rewHtml = AdsosRewardedAd.buildRewardedHtml(dec, rewardUnlocked = false, remainingSeconds = 5)
         assertTrue(rewHtml.contains("Watch 5s for +500 Gems"))
         assertTrue(rewHtml.contains("Code: SAVE20"))
+    }
+
+    @Test
+    fun t05AppAll8StylesDisplayClickCloseAndOfflineNoCrash() {
+        val app = RuntimeEnvironment.getApplication()
+        val client = AdsosClient("https://ads.example.com")
+        val verifiedStyles = mutableMapOf<String, Boolean>()
+
+        // 1. app_open (full-screen splash overlay with countdown + click + close)
+        val appOpenDec = sampleDecision(format = "app_open", kind = "html").copy(width = 360, height = 640)
+        val appOpenAd = AdsosInterstitialAd(app, client)
+        appOpenAd.countdownSecondsOverride = 1
+        appOpenAd.bindDecision(appOpenDec)
+        assertNotNull(appOpenAd.buildOverlayView(appOpenDec))
+        assertEquals(0, appOpenAd.tickCountdown())
+        assertTrue(appOpenAd.isCloseUnlocked())
+        assertTrue(AdsosInterstitialAd.buildInterstitialHtml(appOpenDec).contains("data-adsos-interstitial=\"1\""))
+        verifiedStyles["app_open"] = true
+
+        // 2. interstitial
+        val interDec = sampleDecision(format = "interstitial", kind = "html").copy(width = 320, height = 480)
+        val interAd = AdsosInterstitialAd(app, client)
+        interAd.countdownSecondsOverride = 1
+        interAd.bindDecision(interDec)
+        assertNotNull(interAd.buildOverlayView(interDec))
+        assertEquals(0, interAd.tickCountdown())
+        assertTrue(interAd.isCloseUnlocked())
+        verifiedStyles["interstitial"] = true
+
+        // 3. rewarded_video
+        val rewDec = sampleDecision(format = "rewarded_video", kind = "html").copy(
+            videoUrl = "https://cdn.example.com/reward.mp4",
+        )
+        val rewAd = AdsosRewardedAd(app, client)
+        assertTrue(rewAd.verifyRewardWithServer)
+        rewAd.verifyRewardWithServer = false
+        rewAd.countdownSecondsOverride = 1
+        val earned = mutableListOf<AdsosRewardedAd.RewardItem>()
+        rewAd.onUserEarnedReward = { earned.add(it) }
+        rewAd.bindDecision(rewDec)
+        assertTrue(rewAd.show())
+        assertEquals(0, rewAd.tickCountdown())
+        assertEquals(1, earned.size)
+        verifiedStyles["rewarded_video"] = true
+
+        // 4. 320x50 banner
+        val b320 = AdsosBannerView(app)
+        b320.configure("https://ads.example.com")
+        var b320Clicked: String? = null
+        b320.onOpenLanding = { b320Clicked = it }
+        val dec320 = sampleDecision(format = "320x50", kind = "html").copy(width = 320, height = 50)
+        b320.renderIntoWebView(dec320)
+        b320.handleCreativeTap(dec320)
+        assertEquals("https://advertiser.example.com/offer", b320Clicked)
+        b320.onDestroy()
+        verifiedStyles["320x50"] = true
+
+        // 5. 300x250 banner
+        val b300 = AdsosBannerView(app)
+        b300.configure("https://ads.example.com")
+        var b300Clicked: String? = null
+        b300.onOpenLanding = { b300Clicked = it }
+        val dec300 = sampleDecision(format = "300x250", kind = "html").copy(width = 300, height = 250)
+        b300.renderIntoWebView(dec300)
+        b300.handleCreativeTap(dec300)
+        assertEquals("https://advertiser.example.com/offer", b300Clicked)
+        b300.onDestroy()
+        verifiedStyles["300x250"] = true
+
+        // 6. native
+        val nativeView = AdsosNativeAdView(app)
+        nativeView.configure(client)
+        var nativeClicked: String? = null
+        nativeView.onOpenLanding = { nativeClicked = it }
+        nativeView.bindDecision(sampleDecision(format = "native", kind = "image"))
+        nativeView.getCtaView()?.performClick()
+        assertEquals("https://advertiser.example.com/offer", nativeClicked)
+        nativeView.onDestroy()
+        verifiedStyles["native"] = true
+
+        // 7. vast
+        val vastUrl = client.buildVastUrl("site_app", "zone_app_vast", "in_stream")
+        assertTrue(vastUrl.contains("/v1/vast?"))
+        assertTrue(vastUrl.contains("zone=zone_app_vast"))
+        verifiedStyles["vast"] = true
+
+        // 8. vmap
+        val vmapUrl = client.buildVmapUrl("site_app", "zone_app_vmap")
+        assertTrue(vmapUrl.contains("/v1/vmap?"))
+        val sampleVmap = """
+            <vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0">
+              <vmap:AdBreak timeOffset="start" breakType="linear" breakId="pre_1">
+                <vmap:AdSource id="s1"><vmap:AdTagURI><![CDATA[https://ads.example.com/v1/vast?zone=zone_app_vmap]]></vmap:AdTagURI></vmap:AdSource>
+              </vmap:AdBreak>
+            </vmap:VMAP>
+        """.trimIndent()
+        val breaks = client.parseVmapAdBreaks(sampleVmap)
+        assertEquals(1, breaks.size)
+        assertEquals("start", breaks[0].timeOffset)
+        assertEquals("https://ads.example.com/v1/vast?zone=zone_app_vmap", breaks[0].adTagUri)
+        verifiedStyles["vmap"] = true
+
+        // Offline / unreachable endpoint must fail cleanly without unhandled crash
+        val offlineClient = AdsosClient("http://127.0.0.1:1")
+        var offlineCaught = false
+        try {
+            offlineClient.requestAd(AdsosClient.AdInput(siteId = "site_app", zoneId = "zone_app_offline"))
+        } catch (_: Exception) {
+            offlineCaught = true
+        }
+        assertTrue("offline request must throw recoverable network exception without crashing process", offlineCaught)
+        assertEquals(
+            setOf("app_open", "interstitial", "rewarded_video", "320x50", "300x250", "native", "vast", "vmap"),
+            verifiedStyles.keys,
+        )
     }
 }

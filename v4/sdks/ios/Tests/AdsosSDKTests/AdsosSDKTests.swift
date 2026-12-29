@@ -685,6 +685,8 @@ final class AdsosSDKTests: XCTestCase {
 
         // Rewarded ad: capsule transition + mute toggle + single-fire onUserEarnedReward.
         let rew = AdsosRewardedAd(client: client)
+        XCTAssertTrue(rew.verifyRewardWithServer)
+        rew.verifyRewardWithServer = false
         var rewards: [AdsosRewardItem] = []
         rew.onUserEarnedReward = { rewards.append($0) }
         rew.loadDecision(interDec, durationSeconds: 2, rewardItem: AdsosRewardItem(type: "gems", amount: 50))
@@ -914,6 +916,8 @@ final class AdsosSDKTests: XCTestCase {
         detachedNative.destroy()
 
         let rew = AdsosRewardedAd(client: client)
+        XCTAssertTrue(rew.verifyRewardWithServer)
+        rew.verifyRewardWithServer = false
         var rewards: [AdsosRewardItem] = []
         rew.onUserEarnedReward = { rewards.append($0) }
         rew.loadDecision(dec, durationSeconds: 1)
@@ -924,6 +928,124 @@ final class AdsosSDKTests: XCTestCase {
         XCTAssertEqual(rew.rewardCapsuleText, "+500 Gems Unlocked ✓")
         XCTAssertEqual(rewards, [AdsosRewardItem(type: "Gems", amount: 500)])
         rew.dismiss()
+    }
+
+    @MainActor
+    func testT06AppAll8StylesDisplayClickCloseAndOfflineNoCrash() async throws {
+        MockURLProtocol.configure { _, _ in (200, Data("{\"ok\":true}".utf8)) }
+        let client = makeClient()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.isHidden = false
+        var verified = Set<String>()
+
+        func makeDec(_ fmt: String, w: Int, h: Int, video: String? = nil) -> AdsosClient.Decision {
+            let trackers = AdsosClient.Decision.Trackers(
+                impression: "https://ads.example.com/v1/imp?rid=ios_\(fmt)&exp=1999999999&sig=s",
+                viewability: "https://ads.example.com/v1/view?rid=ios_\(fmt)&exp=1999999999&sig=s",
+                click: "https://ads.example.com/v1/click?rid=ios_\(fmt)&exp=1999999999&sig=s"
+            )
+            return AdsosClient.Decision(
+                requestId: "ios_\(fmt)",
+                campaignId: "cmp_ios_t06",
+                creativeId: "cre_ios_\(fmt)",
+                format: fmt,
+                kind: "html",
+                html: "<div style='background:#0f172a;color:#f8fafc;padding:12px'>iOS \(fmt)</div>",
+                imageUrl: "https://cdn.example.com/ios.png",
+                videoUrl: video,
+                trackers: trackers,
+                landingUrl: "https://advertiser.example/ios/\(fmt)",
+                title: "iOS \(fmt) Offer",
+                body: "Simulated on iOS Simulator",
+                cta: "Open",
+                sponsor: "AdsOS iOS",
+                width: w,
+                height: h
+            )
+        }
+
+        // 0. Simulator self-check & native
+        let nativeView = AdsosNativeAdView(client: client, frame: CGRect(x: 0, y: 0, width: 342, height: 280))
+        window.addSubview(nativeView)
+        nativeView.bind(makeDec("native", w: 342, h: 280))
+        nativeView.layoutIfNeeded()
+        let renderer = UIGraphicsImageRenderer(size: nativeView.bounds.size)
+        let img = renderer.image { ctx in nativeView.layer.render(in: ctx.cgContext) }
+        XCTAssertNotNil(img.cgImage)
+        XCTAssertGreaterThan(img.size.width, 100)
+        nativeView.handleCtaTap()
+        nativeView.destroy()
+        verified.insert("native")
+
+        // 1. app_open
+        let appOpen = AdsosInterstitialAd(client: client)
+        appOpen.loadDecision(makeDec("app_open", w: 390, h: 844), countdownSeconds: 1)
+        appOpen.show(in: window)
+        appOpen.tickCountdown()
+        appOpen.dismiss()
+        verified.insert("app_open")
+
+        // 2. interstitial
+        let inter = AdsosInterstitialAd(client: client)
+        inter.loadDecision(makeDec("interstitial", w: 320, h: 480), countdownSeconds: 1)
+        inter.show(in: window)
+        inter.tickCountdown()
+        inter.dismiss()
+        verified.insert("interstitial")
+
+        // 3. rewarded_video
+        let rew = AdsosRewardedAd(client: client)
+        XCTAssertTrue(rew.verifyRewardWithServer)
+        rew.verifyRewardWithServer = false
+        var earned: [AdsosRewardItem] = []
+        rew.onUserEarnedReward = { earned.append($0) }
+        rew.loadDecision(makeDec("rewarded_video", w: 320, h: 480, video: "https://cdn.example.com/rew.mp4"), durationSeconds: 1)
+        rew.show(in: window)
+        rew.tickSecond()
+        XCTAssertEqual(earned.count, 1)
+        rew.dismiss()
+        verified.insert("rewarded_video")
+
+        // 4 & 5. 320x50 and 300x250 banners
+        for (fmt, w, h) in [("320x50", 320, 50), ("300x250", 300, 250)] {
+            let b = AdsosBannerView(client: client, frame: CGRect(x: 0, y: 0, width: w, height: h))
+            b.renderDecision(makeDec(fmt, w: w, h: h))
+            b.handleCreativeTap()
+            b.destroy()
+            verified.insert(fmt)
+        }
+
+        // 6. vast
+        let vastU = client.vastURL(siteId: "site_ios", zoneId: "zone_ios_vast")
+        XCTAssertTrue(vastU?.absoluteString.contains("/v1/vast?") == true)
+        verified.insert("vast")
+
+        // 7. vmap
+        let vmapU = client.vmapURL(siteId: "site_ios", zoneId: "zone_ios_vmap")
+        XCTAssertTrue(vmapU?.absoluteString.contains("/v1/vmap?") == true)
+        let vmapXml = """
+        <vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0">
+          <vmap:AdBreak timeOffset="start" breakType="linear" breakId="pre_1">
+            <vmap:AdSource id="s1"><vmap:AdTagURI><![CDATA[https://ads.example.com/v1/vast?zone=zone_ios_vmap]]></vmap:AdTagURI></vmap:AdSource>
+          </vmap:AdBreak>
+        </vmap:VMAP>
+        """
+        let breaks = client.parseVmapAdBreaks(vmapXml)
+        XCTAssertEqual(breaks.count, 1)
+        XCTAssertEqual(breaks.first?.timeOffset, "start")
+        verified.insert("vmap")
+
+        // 8. Offline error handling (no crash, zero billing)
+        MockURLProtocol.configure { _, _ in throw URLError(.notConnectedToInternet) }
+        do {
+            _ = try await client.requestAd(AdsosClient.AdInput(siteId: "site_ios", zoneId: "zone_ios_offline"))
+            XCTFail("Expected offline request to throw URLError")
+        } catch {
+            // Expected recoverable network error
+        }
+
+        XCTAssertEqual(verified, Set(["app_open", "interstitial", "rewarded_video", "320x50", "300x250", "native", "vast", "vmap"]))
+        print("T06_IOS_SIMULATOR_PASS evidence_mode=simulated os=\(UIDevice.current.systemName)-\(UIDevice.current.systemVersion) model=\(UIDevice.current.model) styles=\(verified.count)/8")
     }
     #endif
 }

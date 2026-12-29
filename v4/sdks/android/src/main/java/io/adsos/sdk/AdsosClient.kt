@@ -657,6 +657,55 @@ class AdsosClient(
         )
     }
 
+    data class VmapAdBreak(
+        val breakId: String,
+        val timeOffset: String,
+        val breakType: String,
+        val adTagUri: String,
+    )
+
+    fun buildVmapUrl(
+        siteId: String,
+        zoneId: String,
+        consent: Consent = Consent(),
+        overrideBrandId: String? = null,
+    ): String {
+        val sb = StringBuilder("$base/v1/vmap?site=$siteId&zone=$zoneId&consent_region=${consent.region}")
+        val effectiveBrand = resolveEffectiveBrand(overrideBrandId)
+        if (effectiveBrand.isNotEmpty()) sb.append("&brand_id=").append(Uri.encode(effectiveBrand))
+        consent.tcf?.let { sb.append("&tcf=").append(Uri.encode(it)) }
+        consent.gpp?.let { sb.append("&gpp=").append(Uri.encode(it)) }
+        if (consent.withdrawn) sb.append("&consent_withdrawn=1")
+        if (consent.denied) sb.append("&consent_denied=1")
+        return sb.toString()
+    }
+
+    fun parseVmapAdBreaks(vmapXml: String): List<VmapAdBreak> {
+        val out = ArrayList<VmapAdBreak>()
+        val breakRe = Regex("<(?:vmap:)?AdBreak\\b([^>]*)>([\\s\\S]*?)</(?:vmap:)?AdBreak>", RegexOption.IGNORE_CASE)
+        val attrRe = { attrs: String, name: String ->
+            Regex("""$name\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.get(1) ?: ""
+        }
+        val tagRe = Regex("<(?:vmap:)?AdTagURI\\b[^>]*>(?:\\s*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>\\s*|([\\s\\S]*?))</(?:vmap:)?AdTagURI>", RegexOption.IGNORE_CASE)
+        for (m in breakRe.findAll(vmapXml)) {
+            val attrs = m.groupValues[1]
+            val body = m.groupValues[2]
+            val uriMatch = tagRe.find(body) ?: continue
+            val uri = (uriMatch.groupValues[1].ifEmpty { uriMatch.groupValues[2] }).trim()
+            if (uri.isNotEmpty()) {
+                out.add(
+                    VmapAdBreak(
+                        breakId = attrRe(attrs, "breakId").ifEmpty { "break_${out.size + 1}" },
+                        timeOffset = attrRe(attrs, "timeOffset").ifEmpty { "start" },
+                        breakType = attrRe(attrs, "breakType").ifEmpty { "linear" },
+                        adTagUri = uri,
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
     fun buildVastUrl(
         siteId: String,
         zoneId: String,

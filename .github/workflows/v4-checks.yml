@@ -142,12 +142,24 @@ jobs:
         include:
           - os: ubuntu-24.04
             browsers: "chromium"
+            channel: ""
+            tag: "ubuntu-chromium"
           - os: ubuntu-24.04
             browsers: "firefox"
+            channel: ""
+            tag: "ubuntu-firefox"
           - os: macos-15-intel
             browsers: "chromium webkit"
+            channel: ""
+            tag: "macos-chromium-webkit"
           - os: windows-latest
             browsers: "chromium"
+            channel: ""
+            tag: "windows-chromium"
+          - os: windows-latest
+            browsers: "chromium"
+            channel: "msedge"
+            tag: "windows-msedge"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,15 +173,30 @@ jobs:
           PW_DIR="$RUNNER_TEMP/pw-runner"
           mkdir -p "$PW_DIR"
           npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright@1.52.0
-          for B in ${{ matrix.browsers }}; do
-            "$PW_DIR/node_modules/.bin/playwright" install "$B"
-          done
-      - name: Run real-browser Web SDK E2E suite (${{ matrix.os }} / ${{ matrix.browsers }})
+          if [ -z "${{ matrix.channel }}" ]; then
+            for B in ${{ matrix.browsers }}; do
+              "$PW_DIR/node_modules/.bin/playwright" install "$B"
+            done
+          fi
+      - name: Run real-browser Web SDK E2E suite (${{ matrix.tag }})
         shell: bash
         run: |
+          CHAN_ARGS=()
+          if [ -n "${{ matrix.channel }}" ]; then
+            CHAN_ARGS=(--channel "${{ matrix.channel }}")
+          fi
           for B in ${{ matrix.browsers }}; do
-            node tools/websdk_browser_e2e.mjs --browser "$B"
+            SUBTAG="${{ matrix.channel }}"
+            [ -n "$SUBTAG" ] || SUBTAG="$B"
+            node tools/websdk_browser_e2e.mjs --browser "$B" "${CHAN_ARGS[@]}" --web24-report-out "$RUNNER_TEMP/web24-${{ matrix.tag }}-${SUBTAG}.json"
           done
+      - name: Upload T04 24-Web-style evidence JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web24-evidence-${{ matrix.tag }}
+          path: ${{ runner.temp }}/web24-*.json
+          if-no-files-found: ignore
       - name: Run real multi-SDK offline fixture through wire-contract proxy (Chromium)
         if: ${{ matrix.os == 'ubuntu-24.04' && matrix.browsers == 'chromium' }}
         shell: bash
@@ -178,6 +205,27 @@ jobs:
             --offline-fixture \
             --browser chromium \
             --report-out "$RUNNER_TEMP/offline-multi-sdk-browser-report.json"
+
+  safari-real:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Run T04 24-Web-style suite on real Safari WebDriver (safaridriver)
+        run: |
+          node tools/safari_real_webdriver_e2e.mjs --web24-report-out "$RUNNER_TEMP/web24-macos-15-safari-real.json"
+      - name: Upload T04 Real Safari 24-Web-style evidence JSON
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web24-evidence-macos-15-safari-real
+          path: ${{ runner.temp }}/web24-macos-15-safari-real.json
+          if-no-files-found: ignore
 
   android:
     runs-on: ubuntu-latest
@@ -208,6 +256,31 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-34' 'build-tools;34.0.0' >/dev/null
       - name: Build and run JVM unit tests (including MRAID 3.0 bridge)
         run: gradle :assembleDebug :testDebugUnitTest --info
+
+  android-emulator:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 8.10.2
+      - name: Run T05 all-8-App-styles instrumented suite on real Android API 34 Emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: arm64-v8a
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: cd v4/sdks/android && gradle :connectedDebugAndroidTest --info
 
   ios:
     runs-on: macos-15-intel

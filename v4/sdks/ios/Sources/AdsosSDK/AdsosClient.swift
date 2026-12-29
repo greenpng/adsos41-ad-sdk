@@ -781,6 +781,82 @@ public final class AdsosClient {
         return try await postEventsBatchWithResult(events).status
     }
 
+    public struct VmapAdBreak: Equatable {
+        public let breakId: String
+        public let timeOffset: String
+        public let breakType: String
+        public let adTagUri: String
+
+        public init(breakId: String, timeOffset: String, breakType: String, adTagUri: String) {
+            self.breakId = breakId
+            self.timeOffset = timeOffset
+            self.breakType = breakType
+            self.adTagUri = adTagUri
+        }
+    }
+
+    public func vmapURL(siteId: String, zoneId: String) -> URL? {
+        var comp = URLComponents(url: endpoint.appendingPathComponent("/v1/vmap"), resolvingAgainstBaseURL: false)
+        var items = [
+            URLQueryItem(name: "site", value: siteId),
+            URLQueryItem(name: "zone", value: zoneId),
+        ]
+        let effectiveBrand = resolveEffectiveBrand()
+        if !effectiveBrand.isEmpty {
+            items.append(URLQueryItem(name: "brand_id", value: effectiveBrand))
+        }
+        comp?.queryItems = items
+        return comp?.url
+    }
+
+    public func parseVmapAdBreaks(_ xml: String) -> [VmapAdBreak] {
+        var results: [VmapAdBreak] = []
+        guard let breakRe = try? NSRegularExpression(
+            pattern: "<(?:vmap:)?AdBreak\\b([^>]*)>([\\s\\S]*?)</(?:vmap:)?AdBreak>",
+            options: [.caseInsensitive]
+        ), let tagRe = try? NSRegularExpression(
+            pattern: "<(?:vmap:)?AdTagURI\\b[^>]*>(?:\\s*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>\\s*|([\\s\\S]*?))</(?:vmap:)?AdTagURI>",
+            options: [.caseInsensitive]
+        ) else {
+            return results
+        }
+        let ns = xml as NSString
+        func extractAttr(_ attrs: String, _ name: String) -> String {
+            guard let re = try? NSRegularExpression(pattern: "\(name)\\s*=\\s*\"([^\"]*)\"", options: [.caseInsensitive]) else {
+                return ""
+            }
+            let aNs = attrs as NSString
+            guard let m = re.firstMatch(in: attrs, range: NSRange(location: 0, length: aNs.length)), m.numberOfRanges > 1 else {
+                return ""
+            }
+            return aNs.substring(with: m.range(at: 1))
+        }
+        for m in breakRe.matches(in: xml, range: NSRange(location: 0, length: ns.length)) {
+            let attrs = ns.substring(with: m.range(at: 1))
+            let body = ns.substring(with: m.range(at: 2))
+            let bNs = body as NSString
+            guard let tm = tagRe.firstMatch(in: body, range: NSRange(location: 0, length: bNs.length)) else { continue }
+            var uri = ""
+            if tm.range(at: 1).location != NSNotFound {
+                uri = bNs.substring(with: tm.range(at: 1))
+            } else if tm.range(at: 2).location != NSNotFound {
+                uri = bNs.substring(with: tm.range(at: 2))
+            }
+            uri = uri.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !uri.isEmpty else { continue }
+            let bid = extractAttr(attrs, "breakId")
+            let off = extractAttr(attrs, "timeOffset")
+            let btype = extractAttr(attrs, "breakType")
+            results.append(VmapAdBreak(
+                breakId: bid.isEmpty ? "break_\(results.count + 1)" : bid,
+                timeOffset: off.isEmpty ? "start" : off,
+                breakType: btype.isEmpty ? "linear" : btype,
+                adTagUri: uri
+            ))
+        }
+        return results
+    }
+
     public func vastURL(siteId: String, zoneId: String, placement: String = "in_stream") -> URL? {
         var comp = URLComponents(url: endpoint.appendingPathComponent("/v1/vast"), resolvingAgainstBaseURL: false)
         var items = [

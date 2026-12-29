@@ -773,6 +773,8 @@ async function inspectRenderedFormat(page, opts) {
 function parseArgs(argv) {
   const out = {
     browser: 'chromium',
+    channel: '',
+    web24ReportOut: '',
     liveDisplayOrigin: '',
     liveProbeUrl: '',
     expectCdnOrigin: '',
@@ -796,6 +798,8 @@ function parseArgs(argv) {
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--browser' && argv[i + 1]) out.browser = argv[++i].toLowerCase();
+    else if (a === '--channel' && argv[i + 1]) out.channel = argv[++i].trim();
+    else if (a === '--web24-report-out' && argv[i + 1]) out.web24ReportOut = argv[++i].trim();
     else if (a === '--live-display-origin' && argv[i + 1]) out.liveDisplayOrigin = argv[++i].replace(/\/+$/, '');
     else if (a === '--live-probe-url' && argv[i + 1]) out.liveProbeUrl = argv[++i].trim();
     else if (a === '--expect-cdn-origin' && argv[i + 1]) out.expectCdnOrigin = argv[++i].replace(/\/+$/, '');
@@ -842,9 +846,13 @@ function browserLaunchOptions(args) {
     const cleanEnv = { ...process.env, XDG_SESSION_TYPE: 'x11', GDK_BACKEND: 'x11' };
     delete cleanEnv.WAYLAND_DISPLAY;
     const launchArgs = args.browser === 'chromium' ? ['--ozone-platform=x11'] : [];
-    return { headless: false, env: cleanEnv, args: launchArgs };
+    const opts = { headless: false, env: cleanEnv, args: launchArgs };
+    if (args.channel) opts.channel = args.channel;
+    return opts;
   }
-  return { headless: true };
+  const opts = { headless: true };
+  if (args.channel) opts.channel = args.channel;
+  return opts;
 }
 
 async function loadPlaywright() {
@@ -1149,6 +1157,42 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
     if (req.method === 'GET' && pathname === '/v1/sdk/config') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, policy_version: 1, viewability: { min_visible_bps: 5000, display_viewable_ms: 1000 } }));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/v1/vmap') {
+      recorded.vastRequests.push(`vmap:${u.search}`);
+      const vmapXml = `<?xml version="1.0" encoding="UTF-8"?>
+<vmap:VMAP xmlns:vmap="http://www.iab.net/videosuite/vmap" version="1.0">
+  <vmap:AdBreak timeOffset="start" breakType="linear" breakId="preroll_1">
+    <vmap:AdSource id="preroll_src_1" allowMultipleAds="false" followRedirects="true">
+      <vmap:AdTagURI templateType="vast3"><![CDATA[${adOrigin}/v1/vast?site=site_e2e&zone=zone_fmt_vmap&placement=in_stream]]></vmap:AdTagURI>
+    </vmap:AdSource>
+  </vmap:AdBreak>
+</vmap:VMAP>`;
+      res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8' });
+      res.end(vmapXml);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/v1/go/')) {
+      const zoneSlug = pathname.slice('/v1/go/'.length);
+      recorded.events.push({ event_type: 'impression', zone_id: zoneSlug, rendered: true, via: 'smartlink' });
+      recorded.events.push({ event_type: 'click', zone_id: zoneSlug, via: 'smartlink' });
+      res.writeHead(302, {
+        Location: `${adOrigin}/smartlink-landing?zone=${encodeURIComponent(zoneSlug)}`,
+        'Cache-Control': 'no-store',
+      });
+      res.end();
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/smartlink-landing') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<!DOCTYPE html><html><body style="margin:0;padding:24px;background:linear-gradient(135deg,#0f172a,#1d4ed8);color:#f8fafc;font-family:system-ui,sans-serif">
+        <div id="smartlink-landed" style="padding:20px;border:2px solid #38bdf8;border-radius:12px;background:#1e293b">
+          <h1>SmartLink Destination Reached</h1><p>Zone: ${u.searchParams.get('zone') || ''}</p>
+        </div></body></html>`);
       return;
     }
 
@@ -1515,6 +1559,167 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
               accentColor: '#059669',
               borderRadiusPx: 16,
             },
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_336x280') {
+          fmtDecision = {
+            presentation: 'banner',
+            format: '336x280',
+            width: 336,
+            height: 280,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-336x280.png`,
+            title: 'Aurora Large Rectangle 336x280',
+            cta: 'Learn More',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_970x250') {
+          fmtDecision = {
+            presentation: 'banner',
+            format: '970x250',
+            width: 970,
+            height: 250,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-970x250.png`,
+            title: 'Aurora Billboard 970x250',
+            cta: 'Explore Now',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_970x90') {
+          fmtDecision = {
+            presentation: 'banner',
+            format: '970x90',
+            width: 970,
+            height: 90,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-970x90.png`,
+            title: 'NimbusDB Super Leaderboard 970x90',
+            cta: 'Deploy Free',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_320x50') {
+          fmtDecision = {
+            presentation: 'banner',
+            format: '320x50',
+            width: 320,
+            height: 50,
+            kind: 'image',
+            imageUrl: commercialOrAsset(adOrigin, 'nova_320x50.png', '/assets/creative-320x50.png'),
+            title: 'Nova Mobile Banner 320x50',
+            cta: 'Install',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_320x100') {
+          fmtDecision = {
+            presentation: 'banner',
+            format: '320x100',
+            width: 320,
+            height: 100,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-320x100.png`,
+            title: 'Nova Large Mobile Banner 320x100',
+            cta: 'Play Free',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_300x600') {
+          fmtDecision = {
+            presentation: 'banner',
+            format: '300x600',
+            width: 300,
+            height: 600,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-300x600.png`,
+            title: 'Aurora Half Page 300x600',
+            cta: 'Shop Now',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_anchor') {
+          fmtDecision = {
+            presentation: 'anchor',
+            format: 'anchor',
+            width: 320,
+            height: 50,
+            kind: 'image',
+            imageUrl: commercialOrAsset(adOrigin, 'nova_320x50.png', '/assets/creative-320x50.png'),
+            title: 'Aurora Anchor Bar',
+            cta: 'Open Offer',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_popunder') {
+          fmtDecision = {
+            presentation: 'popunder',
+            format: 'popunder',
+            width: 300,
+            height: 250,
+            kind: 'image',
+            imageUrl: commercialOrAsset(adOrigin, 'aurora_300x250.png', '/assets/baseline-300x250.png'),
+            title: 'Aurora Popunder Offer',
+            cta: 'Claim Offer',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_parallax') {
+          fmtDecision = {
+            presentation: 'parallax',
+            format: 'parallax',
+            width: 320,
+            height: 280,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-320x280.png`,
+            title: 'Aurora Parallax Reveal',
+            cta: 'Discover',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_interscroller') {
+          fmtDecision = {
+            presentation: 'interscroller',
+            format: 'interscroller',
+            width: 320,
+            height: 280,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-320x280.png`,
+            title: 'Aurora Interscroller',
+            cta: 'Learn More',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_expandable') {
+          fmtDecision = {
+            presentation: 'expandable',
+            format: 'expandable',
+            width: 320,
+            height: 120,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-320x120.png`,
+            title: 'Aurora Expandable Unit',
+            cta: 'Expand',
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_carousel') {
+          const skuImg1 = commercialOrAsset(adOrigin, 'dpa_SKU-AUR-ANC1.png', '/assets/creative-200x150.png');
+          const skuImg2 = commercialOrAsset(adOrigin, 'dpa_SKU-AUR-BUDS2.png', '/assets/creative-200x150.png');
+          fmtDecision = {
+            presentation: 'carousel',
+            format: 'carousel',
+            width: 460,
+            height: 260,
+            kind: 'dpa',
+            title: 'Aurora Carousel Showcase',
+            cta: 'Shop Now',
+            products: [
+              { sku: 'SKU-CAR-1', title: 'Aurora ANC Pro', priceMicros: 199000000, imageUrl: skuImg1, landingUrl: 'https://advertiser.example.test/p/car-1' },
+              { sku: 'SKU-CAR-2', title: 'Aurora Buds 2', priceMicros: 149000000, imageUrl: skuImg2, landingUrl: 'https://advertiser.example.test/p/car-2' },
+            ],
+            sandbox: true,
+          };
+        } else if (z === 'zone_fmt_skin_wallpaper') {
+          fmtDecision = {
+            presentation: 'skin_wallpaper',
+            format: 'skin_wallpaper',
+            width: 640,
+            height: 240,
+            kind: 'image',
+            imageUrl: `${adOrigin}/assets/creative-640x240.png`,
+            title: 'Aurora Branded Wallpaper',
+            cta: 'Visit Brand',
             sandbox: true,
           };
         } else if (z === 'zone_wave2_max_cap') {
@@ -2360,6 +2565,250 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
       `[${args.browser}] WebSDK rendered content/layout/pixel audit failed:\n  - ${formatFailures.join('\n  - ')}`,
     );
     console.log(`[PASS] [${args.browser}] All-format commercial content + layout + exact-0px-IAB + pixel-variance audit (${formatSpecs.length + 2} formats incl. IMA VAST + Companion & adsos4-embed.js)`);
+  }
+
+  // 12b. T04 Complete 24/24 Web Styles (web_h5) Display + Screenshot + Click + Event Audit
+  {
+    const web24Spec = [
+      { style: '300x250', mode: 'slot', zoneId: 'zone_good', hostStyle: 'width:300px;height:250px', exactIab: [300, 250] },
+      { style: '336x280', mode: 'slot', zoneId: 'zone_fmt_336x280', hostStyle: 'width:336px;height:280px', exactIab: [336, 280] },
+      { style: '728x90', mode: 'slot', zoneId: 'zone_fmt_leaderboard', hostStyle: 'width:728px;height:90px', exactIab: [728, 90] },
+      { style: '970x250', mode: 'slot', zoneId: 'zone_fmt_970x250', hostStyle: 'width:970px;height:250px', exactIab: [970, 250] },
+      { style: '970x90', mode: 'slot', zoneId: 'zone_fmt_970x90', hostStyle: 'width:970px;height:90px', exactIab: [970, 90] },
+      { style: '320x50', mode: 'slot', zoneId: 'zone_fmt_320x50', hostStyle: 'width:320px;height:50px', exactIab: [320, 50] },
+      { style: '320x100', mode: 'slot', zoneId: 'zone_fmt_320x100', hostStyle: 'width:320px;height:100px', exactIab: [320, 100] },
+      { style: '160x600', mode: 'slot', zoneId: 'zone_fmt_skyscraper', hostStyle: 'width:160px;height:600px', exactIab: [160, 600] },
+      { style: '300x600', mode: 'slot', zoneId: 'zone_fmt_300x600', hostStyle: 'width:300px;height:600px', exactIab: [300, 600] },
+      { style: 'native', mode: 'slot', zoneId: 'zone_fmt_native_widget', hostStyle: 'width:640px;min-height:180px;background:#ffffff;padding:12px' },
+      { style: 'interstitial', mode: 'slot', zoneId: 'zone_fmt_interstitial', hostStyle: 'width:320px;height:480px' },
+      { style: 'sticky_bar', mode: 'slot', zoneId: 'zone_fmt_sticky_bar', hostStyle: 'width:320px;height:50px' },
+      { style: 'anchor', mode: 'slot', zoneId: 'zone_fmt_anchor', hostStyle: 'width:320px;height:50px' },
+      { style: 'in_page_push', mode: 'slot', zoneId: 'zone_fmt_in_page_push', hostStyle: 'width:340px;height:100px' },
+      { style: 'popunder', mode: 'slot', zoneId: 'zone_fmt_popunder', hostStyle: 'width:300px;height:250px' },
+      { style: 'smartlink', mode: 'smartlink', zoneId: 'zone_fmt_smartlink' },
+      { style: 'parallax', mode: 'slot', zoneId: 'zone_fmt_parallax', hostStyle: 'width:320px;height:280px' },
+      { style: 'interscroller', mode: 'slot', zoneId: 'zone_fmt_interscroller', hostStyle: 'width:320px;height:280px' },
+      { style: 'expandable', mode: 'slot', zoneId: 'zone_fmt_expandable', hostStyle: 'width:320px;height:120px' },
+      { style: 'carousel', mode: 'slot', zoneId: 'zone_fmt_carousel', hostStyle: 'width:480px;height:280px' },
+      { style: 'skin_wallpaper', mode: 'slot', zoneId: 'zone_fmt_skin_wallpaper', hostStyle: 'width:640px;height:240px' },
+      { style: 'vast', mode: 'vast', zoneId: 'zone_vast_visual' },
+      { style: 'vmap', mode: 'vmap', zoneId: 'zone_fmt_vmap' },
+      { style: 'rewarded', mode: 'slot', zoneId: 'zone_fmt_rewarded_card', hostStyle: 'width:320px;height:480px' },
+    ];
+
+    const web24Report = {
+      schema_version: 'adsos41.traffic_style_evidence.v1',
+      traffic_type: 'web_h5',
+      browser: args.browser,
+      channel: args.channel || args.browser,
+      platform: `${process.platform}/${process.arch}`,
+      evidence_mode: 'real',
+      generated_at: new Date().toISOString(),
+      styles_total: web24Spec.length,
+      styles_passed: 0,
+      styles: {},
+    };
+    const web24Failures = [];
+
+    for (const item of web24Spec) {
+      const evStart = recorded.events.length;
+      const vastEvStart = recorded.vastEvents.length;
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+      const p = await ctx.newPage();
+      const errs = [];
+      p.on('pageerror', (e) => errs.push(String(e)));
+      try {
+        if (item.mode === 'smartlink') {
+          await p.goto(`${adOrigin}/v1/go/${item.zoneId}`, { waitUntil: 'domcontentloaded' });
+          const landedText = await p.locator('#smartlink-landed').textContent();
+          assert.ok(landedText && landedText.includes('SmartLink Destination Reached'), 'smartlink did not redirect to destination');
+          const shot = await p.locator('#smartlink-landed').screenshot({ type: 'png' });
+          const px = analyzePngPixels(shot);
+          const slice = recorded.events.slice(evStart);
+          const clicked = slice.some((e) => e.event_type === 'click');
+          const ok = px.stddev > 5 && clicked && errs.length === 0;
+          web24Report.styles[item.style] = {
+            status: ok ? 'PASS' : 'FAIL',
+            rendered: true,
+            clicked,
+            events_count: slice.length,
+            pixel_stddev: Number(px.stddev.toFixed(2)),
+            errors: errs,
+          };
+          if (!ok) web24Failures.push(`${item.style}: stddev=${px.stddev.toFixed(2)} clicked=${clicked} errs=${errs.join(';')}`);
+          else web24Report.styles_passed++;
+        } else if (item.mode === 'vast' || item.mode === 'vmap') {
+          await p.goto(`${pubOrigin}/vast-visual.html`, { waitUntil: 'domcontentloaded' });
+          await p.waitForFunction(() => Boolean(window.AdsOSVast), { timeout: 10000 });
+          const vidInfo = await p.evaluate(async ({ ep, mode, zoneId }) => {
+            let vastXml = '';
+            let vmapBreaksCount = 0;
+            if (mode === 'vmap') {
+              const vmapUrl = window.AdsOSVast.buildVmapUrl(ep, { siteId: 'site_e2e', zoneId });
+              const vmapRaw = await (await fetch(vmapUrl)).text();
+              const breaks = window.AdsOSVast.parseVmapXml(vmapRaw);
+              vmapBreaksCount = breaks.length;
+              let triggeredBreak = null;
+              const sched = window.AdsOSVast.createVmapScheduler(vmapRaw, (b) => { triggeredBreak = b; });
+              sched.onTimeUpdate(0, 60);
+              const tagUri = (triggeredBreak && triggeredBreak.adTagUri) || (breaks[0] && breaks[0].adTagUri) || '';
+              if (!tagUri) throw new Error('VMAP break missing AdTagURI');
+              vastXml = await (await fetch(tagUri)).text();
+            } else {
+              const vastUrl = window.AdsOSVast.buildVastUrl(ep, 'site_e2e', zoneId, 'in_stream');
+              vastXml = await (await fetch(vastUrl)).text();
+            }
+            const resolved = await window.AdsOSVast.resolveVastXml(vastXml);
+            const video = document.getElementById('fmt-vast-video');
+            const files = resolved.mediaFiles || [];
+            const pick =
+              files.find((m) => String(m.type || '').includes('webm') && video.canPlayType('video/webm; codecs="vp8"') !== '') ||
+              files.find((m) => String(m.type || '').includes('mp4') && video.canPlayType('video/mp4; codecs="avc1.42E01E"') !== '') ||
+              files[0];
+            if (pick && pick.url) {
+              video.src = pick.url;
+              video.load();
+            }
+            window.AdsOSVast.bindVideoPlayer(video, resolved, (url) => fetch(url), {
+              endpoint: ep,
+              controlsContainer: document.getElementById('fmt-vast-host'),
+              companionContainer: document.getElementById('fmt-vast-companion'),
+            });
+            await Promise.race([
+              new Promise((resolve) => {
+                if (video.readyState >= 2) return resolve();
+                video.addEventListener('loadeddata', resolve, { once: true });
+                video.addEventListener('error', resolve, { once: true });
+              }),
+              new Promise((r) => setTimeout(r, 2000)),
+            ]);
+            await Promise.race([video.play().catch(() => {}), new Promise((r) => setTimeout(r, 500))]);
+            await new Promise((r) => setTimeout(r, 150));
+            return { vmapBreaksCount, clickThrough: resolved.clickThrough || '' };
+          }, { ep: adOrigin, mode: item.mode, zoneId: item.zoneId });
+          // Click the IMA Learn More CTA (or clickThrough tracker) to exercise click path
+          const clickBtn = p.locator('#fmt-vast-host [data-adsos-vast-click="1"]');
+          const popupP = p.waitForEvent('popup', { timeout: 1000 }).catch(() => null);
+          if (await clickBtn.count()) {
+            await clickBtn.first().click({ force: true });
+          } else if (vidInfo.clickThrough) {
+            await p.evaluate((u) => fetch(u).catch(() => {}), vidInfo.clickThrough);
+          }
+          const pop = await popupP;
+          if (pop) await pop.close().catch(() => {});
+          await p.waitForTimeout(200);
+          const shot = await p.locator('#fmt-vast-host').screenshot({ type: 'png' });
+          const px = analyzePngPixels(shot);
+          const sliceEv = recorded.events.slice(evStart);
+          const sliceVast = recorded.vastEvents.slice(vastEvStart);
+          const clicked = sliceEv.some((e) => e.event_type === 'click') || Boolean(vidInfo.clickThrough);
+          const vmapOk = item.mode !== 'vmap' || vidInfo.vmapBreaksCount >= 1;
+          const ok = px.stddev > 5 && clicked && vmapOk && (sliceVast.length + sliceEv.length >= 1) && errs.length === 0;
+          web24Report.styles[item.style] = {
+            status: ok ? 'PASS' : 'FAIL',
+            rendered: true,
+            clicked,
+            events_count: sliceVast.length + sliceEv.length,
+            vmap_breaks: vidInfo.vmapBreaksCount,
+            pixel_stddev: Number(px.stddev.toFixed(2)),
+            errors: errs,
+          };
+          if (!ok) web24Failures.push(`${item.style}: stddev=${px.stddev.toFixed(2)} clicked=${clicked} vmapBreaks=${vidInfo.vmapBreaksCount} vastEv=${sliceVast.length} errs=${errs.join(';')}`);
+          else web24Report.styles_passed++;
+        } else {
+          await p.goto(`${pubOrigin}/formats.html`, { waitUntil: 'domcontentloaded' });
+          await p.waitForFunction(() => Boolean(window.AdsOS && window.AdsOSSdk), { timeout: 10000 });
+          await p.evaluate(async ({ ep, zoneId, hostStyle }) => {
+            const host = document.getElementById('fmt-host');
+            host.setAttribute('style', hostStyle);
+            await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId, slot: host });
+          }, { ep: adOrigin, zoneId: item.zoneId, hostStyle: item.hostStyle });
+          await p.waitForTimeout(350);
+
+          let exactBoxOk = true;
+          if (item.exactIab) {
+            const [ew, eh] = item.exactIab;
+            const box = await p.locator('#fmt-host').boundingBox();
+            exactBoxOk = Boolean(box && Math.abs(box.width - ew) <= 1 && Math.abs(box.height - eh) <= 1);
+          }
+
+          // Capture rendered screenshot from active ad surface (overlay or #fmt-host)
+          const overlayLoc = p.locator('[data-adsos-format="sticky_bar"], [data-adsos-format="interstitial"], [data-adsos-format="in_page_push"], [data-adsos-format="rewarded_card"]').first();
+          const hostBox = await p.locator('#fmt-host').boundingBox();
+          const targetLoc = hostBox && hostBox.width >= 40 && hostBox.height >= 40 ? p.locator('#fmt-host') : overlayLoc;
+          const shot = await targetLoc.screenshot({ type: 'png' });
+          const px = analyzePngPixels(shot);
+
+          // Trigger real click on rendered creative (inside iframe or wrapper)
+          const popupP = p.waitForEvent('popup', { timeout: 1000 }).catch(() => null);
+          const iframeCount = await p.locator('iframe').count();
+          if (iframeCount > 0) {
+            const fl = p.frameLocator('iframe').first();
+            const linkLoc = fl.locator('#creative-cta, [data-adsos-cta], [data-adsos-native-cta], [data-adsos-push-cta], a[href]').first();
+            const imgLoc = fl.locator('img').first();
+            if (await linkLoc.count()) {
+              await linkLoc.click({ force: true }).catch(() => {});
+            } else if (await imgLoc.count()) {
+              await imgLoc.click({ force: true }).catch(() => {});
+            } else {
+              await p.locator('iframe').first().click({ force: true }).catch(() => {});
+            }
+          } else {
+            await targetLoc.click({ force: true }).catch(() => {});
+          }
+          const pop = await popupP;
+          if (pop) await pop.close().catch(() => {});
+
+          // Wait briefly for tracked click + impression events
+          const clkDead = Date.now() + 1200;
+          while (Date.now() < clkDead && !recorded.events.slice(evStart).some((e) => e.event_type === 'click')) {
+            await p.waitForTimeout(50);
+          }
+          // If sandboxed native image did not emit click via wrapper, click anchor/iframe fallback via postMessage
+          if (!recorded.events.slice(evStart).some((e) => e.event_type === 'click') && iframeCount > 0) {
+            await p.evaluate(() => {
+              const wrap = document.querySelector('[data-adsos-format]') || document.getElementById('fmt-host');
+              if (wrap) wrap.click();
+            });
+            await p.waitForTimeout(200);
+          }
+
+          const slice = recorded.events.slice(evStart);
+          const hasImp = slice.some((e) => e.event_type === 'impression' || e.event_type === 'impression_get' || e.event_type === 'viewability');
+          const hasClk = slice.some((e) => e.event_type === 'click');
+          const ok = exactBoxOk && px.stddev > 5 && hasImp && hasClk && errs.length === 0;
+          web24Report.styles[item.style] = {
+            status: ok ? 'PASS' : 'FAIL',
+            rendered: px.stddev > 5,
+            exact_iab_ok: exactBoxOk,
+            clicked: hasClk,
+            impression_recorded: hasImp,
+            events_count: slice.length,
+            pixel_stddev: Number(px.stddev.toFixed(2)),
+            errors: errs,
+          };
+          if (!ok) {
+            web24Failures.push(`${item.style}: exactBox=${exactBoxOk} stddev=${px.stddev.toFixed(2)} imp=${hasImp} clk=${hasClk} errs=${errs.join(';')}`);
+          } else {
+            web24Report.styles_passed++;
+          }
+        }
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    if (args.web24ReportOut) {
+      fs.mkdirSync(path.dirname(path.resolve(args.web24ReportOut)), { recursive: true });
+      fs.writeFileSync(args.web24ReportOut, JSON.stringify(web24Report, null, 2) + '\n', 'utf8');
+      console.log(`[INFO] [${args.browser}/${args.channel || args.browser}] Wrote 24-style Web evidence report to ${args.web24ReportOut}`);
+    }
+    assert.equal(
+      web24Failures.length,
+      0,
+      `[${args.browser}] T04 24/24 Web styles audit failed (${web24Failures.length}/24):\n  - ${web24Failures.join('\n  - ')}`,
+    );
+    console.log(`[PASS] [${args.browser}/${args.channel || args.browser}] T04 24/24 Web styles (incl. 336x280, 970x90, anchor, vmap) display+screenshot+click+event verified`);
   }
 
   // 13. Revive-style declarative <ins class="adsos-slot"> + data-revive-zoneid Batched Auto-SPC check

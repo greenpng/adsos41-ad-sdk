@@ -510,6 +510,7 @@ void main() {
               client: client,
               decision: decision,
               durationSeconds: 2,
+              verifyRewardWithServer: false,
               rewardItem: const AdsosRewardItem(type: 'gems', amount: 50),
               onUserEarnedReward: earned.add,
             ),
@@ -612,6 +613,7 @@ void main() {
     expect(find.byKey(const Key('adsos_native_cta')), findsNothing);
 
     // Rewarded honors videoStartMuted=true, rewardPolicy (+500 Gems), and promoCode.
+    expect(AdsosRewardedAd(client: client, decision: decision).verifyRewardWithServer, isTrue);
     final earned = <AdsosRewardItem>[];
     await tester.pumpWidget(
       Directionality(
@@ -622,6 +624,7 @@ void main() {
               client: client,
               decision: decision,
               durationSeconds: 1,
+              verifyRewardWithServer: false,
               onUserEarnedReward: earned.add,
             ),
           ],
