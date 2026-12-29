@@ -3055,7 +3055,7 @@
     var src = readHtmlAttr(tag, 'src');
     var requestId = readHtmlAttr(tag, 'data-adsos-request');
     if (!requestId) return null;
-    var vendorsRaw = readHtmlAttr(tag, 'data-adsos-vendors') || 'omid';
+    var vendorsRaw = readHtmlAttr(tag, 'data-adsos-vendors') || 'first_party';
     var vendors = vendorsRaw.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
     return {
       enabled: true,
@@ -3063,7 +3063,7 @@
       request_id: requestId,
       campaign_id: readHtmlAttr(tag, 'data-adsos-campaign'),
       creative_id: readHtmlAttr(tag, 'data-adsos-creative'),
-      vendors: vendors.length ? vendors : ['omid'],
+      vendors: vendors.length ? vendors : ['first_party'],
       script_url: src,
       endpoint: readHtmlAttr(tag, 'data-adsos-endpoint'),
     };
@@ -3104,7 +3104,7 @@
     if (!v) return null;
     var requestId = v.request_id || v.requestId || d.requestId || '';
     if (!requestId) return null;
-    var vendors = Array.isArray(v.vendors) && v.vendors.length ? v.vendors.slice() : ['omid'];
+    var vendors = Array.isArray(v.vendors) && v.vendors.length ? v.vendors.slice() : ['first_party'];
     var epFallback = v.endpoint || SDK_PATHS.verificationEvents;
     if (!v.endpoint && v.script_url && isSecurePlatformUrl(v.script_url) && /^https?:\/\//i.test(v.script_url)) {
       try {
@@ -4110,9 +4110,12 @@
     if (!targetEl || !vcfg || !vcfg.endpoint || !vcfg.requestId) return function () {};
     if (typeof fetch !== 'function') return function () {};
     var sent = false;
-    function sendAll(viewTimeMs) {
+    function sendAll(viewable, viewTimeMs, measurable, viewState) {
       if (sent) return;
       sent = true;
+      var isMeasurable = Boolean(measurable);
+      var isViewable = isMeasurable && Boolean(viewable);
+      var state = viewState || (isMeasurable ? (isViewable ? 'viewable' : 'not_viewable') : 'unobservable');
       vcfg.vendors.forEach(function (vendor) {
         try {
           void fetch(vcfg.endpoint, {
@@ -4125,9 +4128,13 @@
               campaign_id: vcfg.campaignId || '',
               creative_id: vcfg.creativeId || '',
               vendor: vendor,
-              viewable: true,
-              view_time_ms: Math.max(0, Math.round(viewTimeMs || 0)),
-              brand_safe: true,
+              viewable: isViewable,
+              measurable: isMeasurable,
+              viewability_state: state,
+              status: state,
+              view_time_ms: isMeasurable ? Math.max(0, Math.round(viewTimeMs || 0)) : 0,
+              brand_safe: null,
+              brand_safety: 'unverified',
               invalid_traffic: Boolean(typeof navigator !== 'undefined' && navigator.webdriver),
             }),
           });
@@ -4135,12 +4142,12 @@
       });
     }
     if (typeof IntersectionObserver === 'undefined') {
-      sendAll(1000);
+      sendAll(false, 0, false, 'unobservable');
       return function () {};
     }
     var obs = observeContinuousViewability(targetEl, {
       onViewable: function (_ratioBps, elapsedMs) {
-        sendAll(elapsedMs);
+        sendAll(true, elapsedMs, true, 'viewable');
       },
     }, { threshold: 0.5, minVisibleMs: 1000, clockMarginMs: 0 });
     return function () {

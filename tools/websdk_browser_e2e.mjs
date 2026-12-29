@@ -14,7 +14,7 @@
  *       - adsos-vast.js (HTML5 <video> quartiles + OMID + SIMID handshake)
  *       - adsos-cmp.js (TCF v2.2 / GPP / PIPL + Visitor DSAR Export & Delete modal)
  *       - adsos-rt.js (retargeting pixel + visitor ID persistence)
- *       - adsos-verify-wrapper.js (OMID/IAS IntersectionObserver beacon)
+ *       - adsos-verify-wrapper.js (first-party honest IntersectionObserver beacon + unobservable state)
  *       - Multi-viewport responsive layout (1440x900, 768x1024, 375x812)
  *       - Dark-mode (prefers-color-scheme: dark) rendering & pixel luminance check
  *       - RTL (dir="rtl") layout & control bounds check
@@ -2070,7 +2070,15 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
         const slotSticky = document.getElementById('slot-sticky');
         await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_resp', slot: slotResp });
         await window.AdsOS.init({ endpoint: ep, siteId: 'site_e2e', zoneId: 'zone_sticky_resp', slot: slotSticky });
-        await new Promise((r) => setTimeout(r, 150));
+        const deadline = Date.now() + 1500;
+        while (Date.now() < deadline) {
+          const hasClose = Boolean(slotResp.querySelector('[data-adsos-close="1"]') || document.querySelector('[data-adsos-close="1"]'));
+          const hasSticky = Boolean(slotSticky.querySelector('iframe'));
+          const hasMain = Boolean(slotResp.querySelector('iframe'));
+          if (hasClose && hasSticky && hasMain) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        await new Promise((r) => setTimeout(r, 100));
         const iframe = slotResp.querySelector('iframe');
         const ir = iframe ? iframe.getBoundingClientRect() : null;
         const closeBtn = slotResp.querySelector('[data-adsos-close="1"]') || document.querySelector('[data-adsos-close="1"]');
@@ -3217,17 +3225,30 @@ async function runOfflineMode(args, pw) {
         requestId: 'req_verify_1',
         campaignId: 'cmp_e2e',
         creativeId: 'cre_e2e',
-        vendors: ['omid', 'ias'],
         minVisibleMs: 120,
+      });
+      window.AdsOSVerify.observeElementVerification(el, {
+        endpoint: ep + '/v1/verification/events',
+        brandId: 'br_e2e',
+        requestId: 'req_verify_unobs',
+        campaignId: 'cmp_e2e',
+        creativeId: 'cre_e2e',
+        unobservable: true,
       });
       return { vid: window.AdsOSRT.getVisitorId() };
     }, adOrigin);
     await page.waitForTimeout(400);
     assert.match(rtVerify.vid, /^vis_/);
     assert.ok(recorded.retargeting.some((r) => r.event_type === 'product_view' && r.sku === 'SKU-41'));
-    assert.ok(recorded.verification.some((v) => v.vendor === 'omid' && v.viewable === true));
-    assert.ok(recorded.verification.some((v) => v.vendor === 'ias' && v.viewable === true));
-    console.log(`[PASS] [${args.browser}] adsos-rt.js retargeting + adsos-verify-wrapper.js OMID/IAS beacons`);
+    assert.ok(
+      recorded.verification.some((v) => v.request_id === 'req_verify_1' && v.vendor === 'first_party' && v.viewable === true && v.brand_safe === null && v.brand_safety === 'unverified'),
+      `expected honest first_party viewable beacon with brand_safe=null, got ${JSON.stringify(recorded.verification)}`,
+    );
+    assert.ok(
+      recorded.verification.some((v) => v.request_id === 'req_verify_unobs' && v.viewable === false && v.measurable === false && v.viewability_state === 'unobservable' && v.brand_safe === null),
+      `expected unobservable beacon with viewable=false/measurable=false, got ${JSON.stringify(recorded.verification)}`,
+    );
+    console.log(`[PASS] [${args.browser}] adsos-rt.js retargeting + adsos-verify-wrapper.js honest first-party/unobservable beacons`);
 
     // 6. Verify adsos4-universal.js auto-bootstraps adsos.js + adsos-cmp.js across distinct origin
     //    (both inline <body> sibling mount AND Ghost/Discuz <head> loader -> visible <body> slot, never injecting into <head>)

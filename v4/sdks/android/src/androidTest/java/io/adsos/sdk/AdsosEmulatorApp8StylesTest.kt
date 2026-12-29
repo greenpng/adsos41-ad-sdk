@@ -89,6 +89,9 @@ class AdsosEmulatorApp8StylesTest {
     fun emulatorSelfCheckAndAll8AppStylesDisplayClickCloseOfflineSafe() {
         val instr = InstrumentationRegistry.getInstrumentation()
         val ctx = instr.targetContext
+        val dm = ctx.resources.displayMetrics
+        val screenW = dm.widthPixels.coerceIn(720, 1200)
+        val screenH = dm.heightPixels.coerceIn(1280, 2000)
         val client = AdsosClient("https://ads.example.com")
         val passed = linkedSetOf<String>()
 
@@ -118,7 +121,7 @@ class AdsosEmulatorApp8StylesTest {
             appOpen.bindDecision(appOpenDec)
             val appOpenView = appOpen.buildOverlayView(appOpenDec)
             assertNotNull(appOpenView)
-            appOpenStddev = renderBitmapStddev(appOpenView, 360, 640)
+            appOpenStddev = renderBitmapStddev(appOpenView, screenW, screenH)
             assertEquals(0, appOpen.tickCountdown())
             appOpenUnlocked = appOpen.isCloseUnlocked()
         }
@@ -136,7 +139,7 @@ class AdsosEmulatorApp8StylesTest {
             inter.bindDecision(interDec)
             val interView = inter.buildOverlayView(interDec)
             assertNotNull(interView)
-            interStddev = renderBitmapStddev(interView, 320, 480)
+            interStddev = renderBitmapStddev(interView, screenW, screenH)
             assertEquals(0, inter.tickCountdown())
             interUnlocked = inter.isCloseUnlocked()
         }
@@ -157,7 +160,7 @@ class AdsosEmulatorApp8StylesTest {
             rew.bindDecision(rewDec)
             val rewView = rew.buildOverlayView(rewDec)
             assertNotNull(rewView)
-            rewStddev = renderBitmapStddev(rewView, 320, 480)
+            rewStddev = renderBitmapStddev(rewView, screenW, screenH)
             assertTrue(rew.show())
             assertEquals(0, rew.tickCountdown())
         }
