@@ -121,21 +121,21 @@
       position: 'bottom-right',
       dismissible: true,
       defaultAspect: '300/250',
-      css: 'position:fixed;right:16px;bottom:16px;z-index:2147483100;max-width:calc(100vw - 32px);background:rgba(15,23,42,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.36);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;',
+      css: 'position:fixed;top:0px;left:0px;right:auto;bottom:auto;will-change:transform;z-index:2147483100;max-width:calc(100vw - 32px);background:rgba(15,23,42,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.36);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;',
     },
     floating: {
       role: 'complementary',
       position: 'bottom-right',
       dismissible: true,
       defaultAspect: '300/250',
-      css: 'position:fixed;right:16px;bottom:16px;z-index:2147483100;max-width:calc(100vw - 32px);background:rgba(15,23,42,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.36);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;',
+      css: 'position:fixed;top:0px;left:0px;right:auto;bottom:auto;will-change:transform;z-index:2147483100;max-width:calc(100vw - 32px);background:rgba(15,23,42,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.36);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;',
     },
     layer: {
       role: 'complementary',
       position: 'bottom-right',
       dismissible: true,
       defaultAspect: '300/250',
-      css: 'position:fixed;right:16px;bottom:16px;z-index:2147483100;max-width:calc(100vw - 32px);background:rgba(15,23,42,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.36);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;',
+      css: 'position:fixed;top:0px;left:0px;right:auto;bottom:auto;will-change:transform;z-index:2147483100;max-width:calc(100vw - 32px);background:rgba(15,23,42,0.92);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.36);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;',
     },
     out_stream: {
       role: 'region',
@@ -206,7 +206,7 @@
       dismissible: true,
       fixedHeight: true,
       defaultAspect: '320/100',
-      css: 'position:fixed;top:16px;right:16px;z-index:2147483200;width:340px;max-width:calc(100vw - 32px);padding:0;border-radius:14px;background:rgba(15,23,42,0.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.38);overflow:hidden;box-sizing:border-box;pointer-events:none;transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .28s ease;',
+      css: 'position:fixed;top:0px;left:0px;right:auto;bottom:auto;will-change:transform;z-index:2147483200;width:340px;max-width:calc(100vw - 32px);padding:0;border-radius:14px;background:rgba(15,23,42,0.88);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(15,23,42,.38);overflow:hidden;box-sizing:border-box;pointer-events:none;transition:opacity .28s ease;',
     },
     parallax: {
       role: 'region',
@@ -1141,6 +1141,17 @@
     window.addEventListener('scroll', scheduleRecompute, { passive: true });
     window.addEventListener('resize', scheduleRecompute, { passive: true });
   }
+  function applyFixedOverlayTransform(wEl, targetLeft, targetTop) {
+    if (!wEl || !wEl.style) return;
+    var x = Math.round(typeof targetLeft === 'number' && isFinite(targetLeft) ? targetLeft : 0);
+    var y = Math.round(typeof targetTop === 'number' && isFinite(targetTop) ? targetTop : 0);
+    if (wEl.style.top !== '0px') wEl.style.top = '0px';
+    if (wEl.style.left !== '0px') wEl.style.left = '0px';
+    if (wEl.style.right !== 'auto') wEl.style.right = 'auto';
+    if (wEl.style.bottom !== 'auto') wEl.style.bottom = 'auto';
+    if (wEl.style.willChange !== 'transform') wEl.style.willChange = 'transform';
+    wEl.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0)';
+  }
   function recomputeFixedEdgeOverlayOffsets() {
     var list = pruneActiveFixedEdgeOverlays();
     var bottomBarH = 0;
@@ -1173,10 +1184,9 @@
         if (mobile) {
           // Mobile: ALWAYS dock in_page_push at bottom above safe-area so it NEVER slices across header or <h1>.
           if (wEl && wEl.style) {
-            wEl.style.bottom = bottomRightOffset + 'px';
-            wEl.style.top = 'auto';
-            wEl.style.right = edgeGap + 'px';
-            wEl.style.left = 'auto';
+            var mobPushLeft = Math.max(edgeGap, vw - edgeGap - ow);
+            var mobPushTop = Math.max(edgeGap, vh - bottomRightOffset - oh);
+            applyFixedOverlayTransform(wEl, mobPushLeft, mobPushTop);
             wEl.style.opacity = '';
             if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
             if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'bottom-right');
@@ -1184,13 +1194,16 @@
           bottomRightOffset += oh + OVERLAY_STACK_GAP_PX;
         } else if (pushObstacles.length > 0 && wEl && wEl.style) {
           // Desktop: NEVER fall back to top-left (which overlaps article <h1>). Try top-right -> bottom-right -> yield/park.
-          var trBox = { left: vw - edgeGap - ow, right: vw - edgeGap, top: topRightOffset, bottom: topRightOffset + oh };
+          var trLeft = Math.max(edgeGap, vw - edgeGap - ow);
+          var trBox = { left: trLeft, right: trLeft + ow, top: topRightOffset, bottom: topRightOffset + oh };
           var pushBrTop = vh - bottomRightOffset - oh;
-          var pushBrBox = { left: vw - edgeGap - ow, right: vw - edgeGap, top: pushBrTop, bottom: vh - bottomRightOffset };
+          var pushBrBox = { left: trLeft, right: trLeft + ow, top: pushBrTop, bottom: vh - bottomRightOffset };
           if (ow > 340 && boxIntersectsAnyInlineAd(trBox, pushObstacles, 0)) {
-            var compactTrBox = { left: vw - edgeGap - 340, right: vw - edgeGap, top: topRightOffset, bottom: topRightOffset + oh };
+            var compactLeft = Math.max(edgeGap, vw - edgeGap - 340);
+            var compactTrBox = { left: compactLeft, right: compactLeft + 340, top: topRightOffset, bottom: topRightOffset + oh };
             if (!boxIntersectsAnyInlineAd(compactTrBox, pushObstacles, 0)) {
               ow = 340;
+              trLeft = compactLeft;
               trBox = compactTrBox;
               wEl.style.width = '340px';
               var pushIfr = typeof wEl.querySelector === 'function' ? wEl.querySelector('iframe') : null;
@@ -1198,19 +1211,13 @@
             }
           }
           if (!boxIntersectsAnyInlineAd(trBox, pushObstacles, 0)) {
-            wEl.style.top = topRightOffset + 'px';
-            wEl.style.bottom = 'auto';
-            wEl.style.right = edgeGap + 'px';
-            wEl.style.left = 'auto';
+            applyFixedOverlayTransform(wEl, trLeft, topRightOffset);
             wEl.style.opacity = '';
             if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
             if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'top-right');
             topRightOffset += oh + OVERLAY_STACK_GAP_PX;
           } else if (pushBrTop >= topRightOffset && !boxIntersectsAnyInlineAd(pushBrBox, pushObstacles, 0)) {
-            wEl.style.bottom = bottomRightOffset + 'px';
-            wEl.style.top = 'auto';
-            wEl.style.right = edgeGap + 'px';
-            wEl.style.left = 'auto';
+            applyFixedOverlayTransform(wEl, trLeft, Math.max(edgeGap, pushBrTop));
             wEl.style.opacity = '';
             if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
             if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'bottom-right');
@@ -1220,20 +1227,15 @@
             if (!pushRendered && typeof item.onCollisionYield === 'function') {
               toYield.push(item);
             } else {
-              wEl.style.top = topRightOffset + 'px';
-              wEl.style.bottom = 'auto';
-              wEl.style.right = edgeGap + 'px';
-              wEl.style.left = 'auto';
+              applyFixedOverlayTransform(wEl, trLeft, topRightOffset);
               wEl.style.opacity = '0';
               if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-collision-parked', '1');
             }
           }
         } else {
           if (wEl && wEl.style) {
-            wEl.style.top = topRightOffset + 'px';
-            wEl.style.bottom = 'auto';
-            wEl.style.right = edgeGap + 'px';
-            wEl.style.left = 'auto';
+            var defPushLeft = Math.max(edgeGap, vw - edgeGap - ow);
+            applyFixedOverlayTransform(wEl, defPushLeft, topRightOffset);
             wEl.style.opacity = '';
             if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
             if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'top-right');
@@ -1242,23 +1244,20 @@
         }
       } else if (item.format === 'floating' || item.format === 'slider' || item.format === 'layer') {
         var checkCollision = !mobile && item.avoidInlineCollision !== false && inlineRects.length > 0;
+        var brLeft = Math.max(edgeGap, vw - edgeGap - ow);
+        var brTop = Math.max(edgeGap, vh - bottomRightOffset - oh);
         if (checkCollision && wEl && wEl.style) {
-          var brBox = { left: vw - edgeGap - ow, right: vw - edgeGap, top: vh - bottomRightOffset - oh, bottom: vh - bottomRightOffset };
+          var brBox = { left: brLeft, right: brLeft + ow, top: vh - bottomRightOffset - oh, bottom: vh - bottomRightOffset };
+          var blTop = Math.max(edgeGap, vh - bottomLeftOffset - oh);
           var blBox = { left: edgeGap, right: edgeGap + ow, top: vh - bottomLeftOffset - oh, bottom: vh - bottomLeftOffset };
           if (!boxIntersectsAnyInlineAd(brBox, inlineRects, 8)) {
-            wEl.style.bottom = bottomRightOffset + 'px';
-            wEl.style.top = 'auto';
-            wEl.style.right = edgeGap + 'px';
-            wEl.style.left = 'auto';
+            applyFixedOverlayTransform(wEl, brLeft, brTop);
             wEl.style.opacity = '';
             if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
             if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'bottom-right');
             bottomRightOffset += oh + OVERLAY_STACK_GAP_PX;
           } else if (!boxIntersectsAnyInlineAd(blBox, inlineRects, 8)) {
-            wEl.style.bottom = bottomLeftOffset + 'px';
-            wEl.style.top = 'auto';
-            wEl.style.left = edgeGap + 'px';
-            wEl.style.right = 'auto';
+            applyFixedOverlayTransform(wEl, edgeGap, blTop);
             wEl.style.opacity = '';
             if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
             if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'bottom-left');
@@ -1268,27 +1267,24 @@
             if (!alreadyRendered && typeof item.onCollisionYield === 'function') {
               toYield.push(item);
             } else {
-              wEl.style.bottom = bottomRightOffset + 'px';
-              wEl.style.top = 'auto';
+              applyFixedOverlayTransform(wEl, brLeft, brTop);
               wEl.style.opacity = '0';
               if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-collision-parked', '1');
             }
           }
         } else {
           if (wEl && wEl.style) {
-            wEl.style.bottom = bottomRightOffset + 'px';
-            wEl.style.top = 'auto';
-            wEl.style.right = edgeGap + 'px';
-            wEl.style.left = 'auto';
+            applyFixedOverlayTransform(wEl, brLeft, brTop);
             wEl.style.opacity = '';
             if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
+            if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'bottom-right');
           }
           bottomRightOffset += oh + OVERLAY_STACK_GAP_PX;
         }
       } else if (item.format === 'sticky_bar') {
         if (wEl && wEl.style) {
-          wEl.style.bottom = '0px';
-          wEl.style.top = 'auto';
+          if (wEl.style.bottom !== '0px') wEl.style.bottom = '0px';
+          if (wEl.style.top !== 'auto') wEl.style.top = 'auto';
         }
       }
     }
@@ -2303,39 +2299,54 @@
     var baseCss = tpl.css;
     // V1: Host-adaptive frosted light/dark glass chrome for in_page_push & floating/slider/layer wrappers
     // so light host pages NEVER render dark text on a dark navy glass surface.
+    // Permanently anchor at top:0px;left:0px;right:auto;bottom:auto with GPU-composited translate3d
+    // so initial placement and scroll/collision repositioning produce 0.0000 CLS.
+    var initVw = (typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth > 0) ? window.innerWidth : 1280;
+    var initVh = (typeof window !== 'undefined' && typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight : 800;
     if (key === 'in_page_push') {
       var pushWrapSurface = isDarkSurface
         ? 'background:rgba(15,23,42,0.94);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(0,0,0,.42);'
         : 'background:rgba(255,255,255,0.96);color:#0f172a;border:1px solid rgba(15,23,42,0.14);box-shadow:0 12px 32px rgba(15,23,42,.16);';
-      var initHdrBtm = measureTopHeaderBottom();
-      var initPushGap = mobileVp ? 12 : 16;
-      var initPushTop = initHdrBtm > 0 ? Math.max(initPushGap, Math.ceil(initHdrBtm) + 12) : initPushGap;
-      var pushWrapPos = mobileVp
-        ? 'position:fixed;bottom:12px;top:auto;right:12px;z-index:2147483200;width:min(340px,calc(100vw - 24px));max-width:calc(100vw - 24px);'
-        : ('position:fixed;top:' + initPushTop + 'px;right:16px;z-index:2147483200;width:368px;max-width:calc(100vw - 32px);');
       if (!mobileVp) {
         w = Math.max(w, 368);
         h = Math.max(h, 108);
         fixedMaxH = Math.max(fixedMaxH, 152);
       }
-      baseCss = pushWrapPos + 'padding:0;border-radius:14px;' + pushWrapSurface + 'backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:hidden;box-sizing:border-box;pointer-events:none;transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .28s ease;';
+      if (pushTwoZone) {
+        h = Math.max(h, 136);
+        fixedMaxH = Math.max(fixedMaxH, 156);
+      }
+      var initHdrBtm = measureTopHeaderBottom();
+      var initPushGap = mobileVp ? 12 : 16;
+      var initPushW = mobileVp ? Math.min(340, Math.max(200, initVw - 24)) : Math.min(w, Math.max(200, initVw - 32));
+      var initPushX = Math.max(initPushGap, Math.round(initVw - initPushGap - initPushW));
+      var initPushTop = mobileVp
+        ? Math.max(initPushGap, Math.round(initVh - initPushGap - h))
+        : (initHdrBtm > 0 ? Math.max(initPushGap, Math.ceil(initHdrBtm) + 12) : initPushGap);
+      var pushWrapPos = mobileVp
+        ? ('position:fixed;top:0px;left:0px;right:auto;bottom:auto;transform:translate3d(' + initPushX + 'px, ' + initPushTop + 'px, 0);will-change:transform;z-index:2147483200;width:min(340px,calc(100vw - 24px));max-width:calc(100vw - 24px);')
+        : ('position:fixed;top:0px;left:0px;right:auto;bottom:auto;transform:translate3d(' + initPushX + 'px, ' + initPushTop + 'px, 0);will-change:transform;z-index:2147483200;width:' + w + 'px;max-width:calc(100vw - 32px);');
+      baseCss = pushWrapPos + 'padding:0;border-radius:14px;' + pushWrapSurface + 'backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:hidden;box-sizing:border-box;pointer-events:none;transition:opacity .28s ease;';
     } else if (key === 'floating' || key === 'slider' || key === 'layer') {
       var floatWrapSurface = isDarkSurface
         ? 'background:rgba(15,23,42,0.94);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);box-shadow:0 14px 36px rgba(0,0,0,.42);'
         : 'background:rgba(255,255,255,0.96);color:#0f172a;border:1px solid rgba(15,23,42,0.14);box-shadow:0 12px 32px rgba(15,23,42,.16);';
+      var initFloatGap = mobileVp ? 12 : 16;
       if (mobileVp) {
         // V2: Compact mobile floating/slider to <= 100px tall and <= calc(100vw - 24px) wide.
         var mobFloatH = Math.min(h > 0 ? h : 100, 100);
         h = mobFloatH;
         cappedH = 100;
-        baseCss = 'position:fixed;right:12px;bottom:12px;z-index:2147483100;width:min(' + w + 'px,calc(100vw - 24px));max-width:calc(100vw - 24px);height:' + mobFloatH + 'px;max-height:100px;' + floatWrapSurface + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;';
+        var initMobFloatW = Math.min(w, Math.max(200, initVw - 24));
+        var initMobFloatX = Math.max(initFloatGap, Math.round(initVw - initFloatGap - initMobFloatW));
+        var initMobFloatY = Math.max(initFloatGap, Math.round(initVh - initFloatGap - mobFloatH));
+        baseCss = 'position:fixed;top:0px;left:0px;right:auto;bottom:auto;transform:translate3d(' + initMobFloatX + 'px, ' + initMobFloatY + 'px, 0);will-change:transform;z-index:2147483100;width:min(' + w + 'px,calc(100vw - 24px));max-width:calc(100vw - 24px);height:' + mobFloatH + 'px;max-height:100px;' + floatWrapSurface + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;';
       } else {
-        baseCss = 'position:fixed;right:16px;bottom:16px;z-index:2147483100;max-width:calc(100vw - 32px);' + floatWrapSurface + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;';
+        var initDeskFloatW = Math.min(w, Math.max(200, initVw - 32));
+        var initDeskFloatX = Math.max(initFloatGap, Math.round(initVw - initFloatGap - initDeskFloatW));
+        var initDeskFloatY = Math.max(initFloatGap, Math.round(initVh - initFloatGap - h));
+        baseCss = 'position:fixed;top:0px;left:0px;right:auto;bottom:auto;transform:translate3d(' + initDeskFloatX + 'px, ' + initDeskFloatY + 'px, 0);will-change:transform;z-index:2147483100;max-width:calc(100vw - 32px);' + floatWrapSurface + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;';
       }
-    }
-    if (key === 'in_page_push' && pushTwoZone) {
-      h = Math.max(h, 136);
-      fixedMaxH = Math.max(fixedMaxH, 156);
     }
     var styleStr = tpl.fixedHeight
       ? (baseCss + 'width:100%;max-width:' + (mobileVp && key === 'in_page_push' ? 'calc(100vw - 24px)' : (w + 'px')) + ';min-height:' + h + 'px;max-height:' + fixedMaxH + 'px;')
