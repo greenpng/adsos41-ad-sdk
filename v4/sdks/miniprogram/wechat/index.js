@@ -332,8 +332,7 @@ async function requestAd(cfg, input) {
   var dev = {
     type: 'mobile',
     os: 'wechat_miniprogram',
-    language: (input && input.language) || 'zh-CN',
-    miniapp_runtime: miniappSession
+    language: (input && input.language) || 'zh-CN'
   };
   if (input && (input.code2session || (input.attestation && input.attestation.token))) {
     dev.attestation = {

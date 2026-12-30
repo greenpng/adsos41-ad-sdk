@@ -547,7 +547,7 @@ test('React Native Wave 15: AdsosSecurityBridge adsos-enc-v1 P-256 & X25519 gold
   // 4. E2E encrypted HTTP round-trip with 401 clock skew retry + mobile_signals via NativeModule bridge
   const serverNow = 1798608000000;
   let adAttempts = 0;
-  let capturedMobileSignals: Record<string, unknown> | null = null;
+  const captured: { mobileSignals: Record<string, unknown> | null } = { mobileSignals: null };
   const srv = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => { raw += c; });
@@ -578,7 +578,7 @@ test('React Native Wave 15: AdsosSecurityBridge adsos-enc-v1 P-256 & X25519 gold
             '/v1/ad/request',
           );
           const inner = JSON.parse(opened.plaintextUtf8) as Record<string, unknown>;
-          capturedMobileSignals = (inner.mobile_signals as Record<string, unknown>) || null;
+          captured.mobileSignals = (inner.mobile_signals as Record<string, unknown>) || null;
           const rid = String(inner.requestId || 'rn_enc');
           const respPlain = JSON.stringify({
             ok: true,
@@ -655,8 +655,8 @@ test('React Native Wave 15: AdsosSecurityBridge adsos-enc-v1 P-256 & X25519 gold
     assert.equal(adRes.decision?.campaignId, 'cmp_rn_enc');
     assert.equal(adAttempts, 2);
     assert.equal(cfg.clockOffsetMs, 600000);
-    assert.equal(capturedMobileSignals?.sensor_count, 11);
-    assert.equal(capturedMobileSignals?.app_bundle_id, 'com.example.adsos.vec');
+    assert.equal(captured.mobileSignals?.sensor_count, 11);
+    assert.equal(captured.mobileSignals?.app_bundle_id, 'com.example.adsos.vec');
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }

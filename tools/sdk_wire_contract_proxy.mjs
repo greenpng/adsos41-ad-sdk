@@ -171,6 +171,8 @@ const TRACK_EVENT_INPUT_SCHEMA = {
     'reason',
     'publisher_type',
     'type_signals',
+    'mobile_signals',
+    'miniapp_session',
     'interaction',
     'dom_sample',
     'dom_sample_seq',
@@ -180,7 +182,7 @@ const TRACK_EVENT_INPUT_SCHEMA = {
   nested: {
     dom_sample: OFFLINE_DOM_SAMPLE_SCHEMA,
   },
-  freeformFields: new Set(['type_signals']),
+  freeformFields: new Set(['type_signals', 'mobile_signals', 'miniapp_session']),
   misplacedHints: {
     requestId: 'Use snake_case `request_id` on trackEventInput',
     eventType: 'Use snake_case `event_type` on trackEventInput',
@@ -310,6 +312,8 @@ export const WIRE_CONTRACTS = {
       'sub5',
       'promo_code',
       'promoCode',
+      'mobile_signals',
+      'miniapp_session',
     ]),
     nested: {
       device: DEVICE_CONTEXT_SCHEMA,
@@ -318,7 +322,7 @@ export const WIRE_CONTRACTS = {
       retail_context: RETAIL_CONTEXT_SCHEMA,
       retailContext: RETAIL_CONTEXT_SCHEMA,
     },
-    freeformFields: new Set(['customKv', 'custom_kv', 'kv']),
+    freeformFields: new Set(['customKv', 'custom_kv', 'kv', 'mobile_signals', 'miniapp_session']),
     misplacedHints: {
       app_bundle: 'Use top-level `appId` (or `app_id`) instead of `app_bundle`',
       appBundle: 'Use top-level `appId` (or `app_id`) instead of `appBundle`',
@@ -562,10 +566,39 @@ export const WIRE_CONTRACTS = {
       'request_id',
       'user_id',
       'task_id',
+      'task_start_token',
       'nonce',
       'currency',
       'payout_micros',
       'signature',
+    ]),
+  },
+
+  '/v1/offerwall/task-start': {
+    fields: new Set([
+      'brand_id',
+      'publisher_id',
+      'site_id',
+      'zone_id',
+      'campaign_id',
+      'request_id',
+      'user_id',
+      'task_id',
+    ]),
+  },
+
+  '/v1/track/lp-quality': {
+    fields: new Set([
+      'adsos_lpt',
+      'token',
+      'stage',
+      'dwell_ms',
+      'visible_dwell_ms',
+      'max_scroll_pct',
+      'engaged_interaction',
+      'interaction_count',
+      'immediate_bounce',
+      'click_to_lp_load_ms',
     ]),
   },
 
