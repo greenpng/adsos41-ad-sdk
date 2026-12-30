@@ -3571,12 +3571,28 @@
       } else if (typeof globalThis !== 'undefined') {
         var hasDomProbeScript = false;
         try {
-          if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-            var domProbeEl = document.querySelector('script[src*="gr.js"], script[src*="gr.loader"], script[data-gw-base], script[data-endpoint]');
-            if (domProbeEl && String(domProbeEl.tagName || '').toUpperCase() === 'SCRIPT') {
+          if (typeof document !== 'undefined') {
+            var domProbeNodes = typeof document.querySelectorAll === 'function'
+              ? document.querySelectorAll('script[src*="gr.js"], script[src*="gr.loader"], script[data-gw-base], script[data-endpoint]')
+              : (typeof document.querySelector === 'function'
+                ? [document.querySelector('script[src*="gr.js"], script[src*="gr.loader"], script[data-gw-base], script[data-endpoint]')]
+                : []);
+            for (var dpi = 0; dpi < domProbeNodes.length; dpi += 1) {
+              var domProbeEl = domProbeNodes[dpi];
+              if (!domProbeEl || String(domProbeEl.tagName || '').toUpperCase() !== 'SCRIPT') continue;
               var domSrc = String((typeof domProbeEl.getAttribute === 'function' ? domProbeEl.getAttribute('src') : '') || domProbeEl.src || '');
+              var domHasAdsosAttr = typeof domProbeEl.getAttribute === 'function' && Boolean(
+                domProbeEl.getAttribute('data-adsos-zone') ||
+                domProbeEl.getAttribute('data-adsos-site') ||
+                domProbeEl.getAttribute('data-adsos-endpoint')
+              );
+              // Never mistake adsos.js's own <script data-endpoint="..."> tag for gr.js!
+              if (/adsos(?:\.min)?\.js(?:[?#]|$)/i.test(domSrc) || domHasAdsosAttr) continue;
               var domGw = typeof domProbeEl.getAttribute === 'function' ? (domProbeEl.getAttribute('data-gw-base') || domProbeEl.getAttribute('data-endpoint') || '') : '';
-              hasDomProbeScript = Boolean(/gr\.(?:js|loader)/i.test(domSrc) || domGw);
+              if (/gr\.(?:js|loader)/i.test(domSrc) || domGw) {
+                hasDomProbeScript = true;
+                break;
+              }
             }
           }
         } catch (_) {}
