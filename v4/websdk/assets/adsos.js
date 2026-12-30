@@ -1152,6 +1152,34 @@
     if (wEl.style.willChange !== 'transform') wEl.style.willChange = 'transform';
     wEl.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0)';
   }
+  function applyMobileFixedBottomRight(wEl, bottomOffset, rightOffset) {
+    if (!wEl || !wEl.style) return;
+    var b = Math.round(typeof bottomOffset === 'number' && isFinite(bottomOffset) ? bottomOffset : 12);
+    var r = Math.round(typeof rightOffset === 'number' && isFinite(rightOffset) ? rightOffset : 12);
+    if (wEl.style.bottom !== (b + 'px')) wEl.style.bottom = b + 'px';
+    if (wEl.style.right !== (r + 'px')) wEl.style.right = r + 'px';
+    if (wEl.style.top !== 'auto') wEl.style.top = 'auto';
+    if (wEl.style.left !== 'auto') wEl.style.left = 'auto';
+    if (wEl.style.transform !== 'none') wEl.style.transform = 'none';
+    if (wEl.style.willChange !== 'auto') wEl.style.willChange = 'auto';
+  }
+  function ensurePositionedContainer(el) {
+    if (!el || !el.style) return;
+    var inlinePos = String(el.style.position || '').trim().toLowerCase();
+    if (inlinePos && inlinePos !== 'static') return;
+    var rawCss = String(el.style.cssText || '');
+    if (/\bposition\s*:\s*(relative|absolute|fixed|sticky)\b/i.test(rawCss)) return;
+    var compPos = '';
+    try {
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        var cs = window.getComputedStyle(el);
+        if (cs && cs.position) compPos = String(cs.position).trim().toLowerCase();
+      }
+    } catch (_) {}
+    if (!compPos || compPos === 'static') {
+      el.style.position = 'relative';
+    }
+  }
   function recomputeFixedEdgeOverlayOffsets() {
     var list = pruneActiveFixedEdgeOverlays();
     var bottomBarH = 0;
@@ -1182,11 +1210,9 @@
       var ow = measureOverlayEntryWidth(item);
       if (item.format === 'in_page_push') {
         if (mobile) {
-          // Mobile: ALWAYS dock in_page_push at bottom above safe-area so it NEVER slices across header or <h1>.
+          // Mobile: ALWAYS dock in_page_push cleanly with bottom/right (no translate3d vh drift when iOS address bar resizes).
           if (wEl && wEl.style) {
-            var mobPushLeft = Math.max(edgeGap, vw - edgeGap - ow);
-            var mobPushTop = Math.max(edgeGap, vh - bottomRightOffset - oh);
-            applyFixedOverlayTransform(wEl, mobPushLeft, mobPushTop);
+            applyMobileFixedBottomRight(wEl, bottomRightOffset, edgeGap);
             wEl.style.opacity = '';
             if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
             if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'bottom-right');
@@ -1274,7 +1300,11 @@
           }
         } else {
           if (wEl && wEl.style) {
-            applyFixedOverlayTransform(wEl, brLeft, brTop);
+            if (mobile) {
+              applyMobileFixedBottomRight(wEl, bottomRightOffset, edgeGap);
+            } else {
+              applyFixedOverlayTransform(wEl, brLeft, brTop);
+            }
             wEl.style.opacity = '';
             if (typeof wEl.removeAttribute === 'function') wEl.removeAttribute('data-adsos-collision-parked');
             if (typeof wEl.setAttribute === 'function') wEl.setAttribute('data-adsos-dock', 'bottom-right');
@@ -2324,7 +2354,7 @@
         ? Math.max(initPushGap, Math.round(initVh - initPushGap - h))
         : (initHdrBtm > 0 ? Math.max(initPushGap, Math.ceil(initHdrBtm) + 12) : initPushGap);
       var pushWrapPos = mobileVp
-        ? ('position:fixed;top:0px;left:0px;right:auto;bottom:auto;transform:translate3d(' + initPushX + 'px, ' + initPushTop + 'px, 0);will-change:transform;z-index:2147483200;width:min(340px,calc(100vw - 24px));max-width:calc(100vw - 24px);')
+        ? ('position:fixed;bottom:' + initPushGap + 'px;right:' + initPushGap + 'px;top:auto;left:auto;transform:none;will-change:auto;z-index:2147483200;width:min(340px,calc(100vw - 24px));max-width:calc(100vw - 24px);')
         : ('position:fixed;top:0px;left:0px;right:auto;bottom:auto;transform:translate3d(' + initPushX + 'px, ' + initPushTop + 'px, 0);will-change:transform;z-index:2147483200;width:' + w + 'px;max-width:calc(100vw - 32px);');
       baseCss = pushWrapPos + 'padding:0;border-radius:14px;' + pushWrapSurface + 'backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:hidden;box-sizing:border-box;pointer-events:none;transition:opacity .28s ease;';
     } else if (key === 'floating' || key === 'slider' || key === 'layer') {
@@ -2333,14 +2363,11 @@
         : 'background:rgba(255,255,255,0.96);color:#0f172a;border:1px solid rgba(15,23,42,0.14);box-shadow:0 12px 32px rgba(15,23,42,.16);';
       var initFloatGap = mobileVp ? 12 : 16;
       if (mobileVp) {
-        // V2: Compact mobile floating/slider to <= 100px tall and <= calc(100vw - 24px) wide.
+        // V2: Compact mobile floating/slider to <= 100px tall and <= calc(100vw - 24px) wide, cleanly anchored to bottom/right.
         var mobFloatH = Math.min(h > 0 ? h : 100, 100);
         h = mobFloatH;
         cappedH = 100;
-        var initMobFloatW = Math.min(w, Math.max(200, initVw - 24));
-        var initMobFloatX = Math.max(initFloatGap, Math.round(initVw - initFloatGap - initMobFloatW));
-        var initMobFloatY = Math.max(initFloatGap, Math.round(initVh - initFloatGap - mobFloatH));
-        baseCss = 'position:fixed;top:0px;left:0px;right:auto;bottom:auto;transform:translate3d(' + initMobFloatX + 'px, ' + initMobFloatY + 'px, 0);will-change:transform;z-index:2147483100;width:min(' + w + 'px,calc(100vw - 24px));max-width:calc(100vw - 24px);height:' + mobFloatH + 'px;max-height:100px;' + floatWrapSurface + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;';
+        baseCss = 'position:fixed;bottom:' + initFloatGap + 'px;right:' + initFloatGap + 'px;top:auto;left:auto;transform:none;will-change:auto;z-index:2147483100;width:min(' + w + 'px,calc(100vw - 24px));max-width:calc(100vw - 24px);height:' + mobFloatH + 'px;max-height:100px;' + floatWrapSurface + 'backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-radius:14px;overflow:hidden;box-sizing:border-box;pointer-events:none;';
       } else {
         var initDeskFloatW = Math.min(w, Math.max(200, initVw - 32));
         var initDeskFloatX = Math.max(initFloatGap, Math.round(initVw - initFloatGap - initDeskFloatW));
@@ -4883,11 +4910,19 @@
       }
     }
     var popupBlocked = false;
+    var navigatedSameTab = false;
     if (typeof o.onSandboxClick === 'function') {
       o.onSandboxClick(navUrl);
     } else if (typeof window !== 'undefined') {
       if (o.sameTabClick === true) {
-        if (window.location) window.location.href = navUrl;
+        if (window.location) {
+          if (typeof window.location.assign === 'function') {
+            window.location.assign(navUrl);
+          } else {
+            window.location.href = navUrl;
+          }
+          navigatedSameTab = true;
+        }
       } else if (typeof window.open === 'function') {
         var opened = null;
         try {
@@ -4896,10 +4931,25 @@
             try { opened.opener = null; } catch (_) {}
           }
         } catch (_) {}
-        // E-01: Popup-blocker fallback when window.open returns null.
+        // E-01 / Mobile SafeFrame Fix: When window.open returns null (popup blocked on
+        // iOS Safari, Android Chrome, WeChat WKWebView, or strict desktop popup blockers),
+        // an async synthetic <a target="_blank">.click() is ALSO blocked by mobile browsers.
+        // Because the keepalive click telemetry batch was already dispatched above, fall back
+        // to same-tab navigation via window.location.assign(navUrl), which is never blocked.
         if (!opened) {
           popupBlocked = true;
-          if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+          if (o.preventSameTabFallback !== true && window.location && typeof window.location.assign === 'function') {
+            try {
+              window.location.assign(navUrl);
+              navigatedSameTab = true;
+            } catch (_) {}
+          } else if (o.preventSameTabFallback !== true && o.popupFallbackNavigate === true && window.location) {
+            try {
+              window.location.href = navUrl;
+              navigatedSameTab = true;
+            } catch (_) {}
+          }
+          if (!navigatedSameTab && typeof document !== 'undefined' && typeof document.createElement === 'function') {
             try {
               var fbLink = document.createElement('a');
               fbLink.href = navUrl;
@@ -4907,10 +4957,13 @@
               fbLink.rel = 'noopener noreferrer';
               if (typeof fbLink.click === 'function') fbLink.click();
             } catch (_) {}
-          } else if (o.popupFallbackNavigate === true && window.location) {
-            window.location.href = navUrl;
           }
         }
+      } else if (o.preventSameTabFallback !== true && window.location && typeof window.location.assign === 'function') {
+        try {
+          window.location.assign(navUrl);
+          navigatedSameTab = true;
+        } catch (_) {}
       } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
         try {
           var clickLink = document.createElement('a');
@@ -4921,7 +4974,7 @@
         } catch (_) {}
       }
     }
-    return { ok: true, url: navUrl, eid: eid, popupBlocked: popupBlocked, receiptPromise: batchReceiptPromise };
+    return { ok: true, url: navUrl, eid: eid, popupBlocked: popupBlocked, navigatedSameTab: navigatedSameTab, receiptPromise: batchReceiptPromise };
   }
 
   function dispatchTrackedClickWithFreshProbe(targetHref, session, config, opts) {
@@ -5052,6 +5105,9 @@
     bar.setAttribute('data-adsos-compliance', '1');
     bar.__adsosCleanup__ = clearChromeTimers;
     var isOverlayBar = Boolean(opts.isOverlay);
+    if (!isOverlayBar) {
+      ensurePositionedContainer(container);
+    }
     var isFixedPill = Boolean(opts.isFixedChrome && !isOverlayBar);
     var barZ = (isOverlayBar || isFixedPill) ? '2147483647' : '20';
     var slotH = (decision && decision.height > 0) ? decision.height : 90;
@@ -5681,6 +5737,44 @@
     var cfgFluidMode = String((opts.config && (opts.config.sizeMode || opts.config.size_mode)) || opts.sizeMode || '').toLowerCase().trim();
     var isFluidContainer = attrFluidMode === 'fluid' || attrFluidMode === 'responsive' || cfgFluidMode === 'fluid' || cfgFluidMode === 'responsive';
     var wantResponsiveScale = Boolean(zc.responsiveScale === true || d.responsive === true || isFluidContainer);
+    var containerDisplay = '';
+    var containerHasPadding = false;
+    try {
+      if (container && container.style && container.style.display) {
+        containerDisplay = String(container.style.display).trim().toLowerCase();
+      }
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        var ccs = window.getComputedStyle(container);
+        if (ccs) {
+          if (ccs.display) containerDisplay = String(ccs.display).trim().toLowerCase();
+          var cpl = parseFloat(ccs.paddingLeft || '0') || 0;
+          var cpr = parseFloat(ccs.paddingRight || '0') || 0;
+          var cpt = parseFloat(ccs.paddingTop || '0') || 0;
+          var cpb = parseFloat(ccs.paddingBottom || '0') || 0;
+          if (cpl > 0 || cpr > 0 || cpt > 0 || cpb > 0) containerHasPadding = true;
+        }
+      }
+    } catch (_) {}
+    var isContainerFlexOrGrid = containerDisplay === 'flex' || containerDisplay === 'inline-flex' || containerDisplay === 'grid' || containerDisplay === 'inline-grid';
+    var isPureImagePre = Boolean(
+      rawKindPre !== 'video' &&
+      !d.videoUrl &&
+      !(Boolean(d.html) && !isSynthesizedNativeCardHtml(d)) &&
+      !(d.bundleUrl || d.bundle_url || d.bundleIndexUrl) &&
+      d.imageUrl &&
+      !(fmtTpl && fmtTpl.mobileOverlayReflowed) &&
+      !(styleInfo.active && styleInfo.layout) &&
+      !(Array.isArray(d.products) && d.products.length > 0)
+    );
+    var needsTightInlineFrame = Boolean(
+      !fmtTpl &&
+      !isFixedChromePre &&
+      !isFluidPre &&
+      !isRespPre &&
+      typeof document !== 'undefined' &&
+      typeof document.createElement === 'function' &&
+      (isContainerFlexOrGrid || containerHasPadding || isFluidContainer || wantResponsiveScale || (measuredWidth > 0 && measuredWidth > width + 2))
+    );
     // Exact width x height (0px inflation) with position:relative;overflow:hidden on standard IAB slots;
     // fluid height on native/DPA/carousel; 0px flow height on fixed-edge sticky/push/floating placeholders & overlays.
     if (container.style) {
@@ -5695,45 +5789,40 @@
         container.style.height = 'auto';
         container.style.pointerEvents = 'none';
       } else if (isFluidPre) {
-        container.style.position = container.style.position || 'relative';
+        ensurePositionedContainer(container);
         container.style.minHeight = height > 0 ? (height + 'px') : '';
       } else if (isRespPre) {
-        container.style.position = container.style.position || 'relative';
+        ensurePositionedContainer(container);
         container.style.minHeight = '';
       } else if (!isFixedChromePre) {
-        container.style.position = container.style.position || 'relative';
-        container.style.overflow = 'hidden';
+        ensurePositionedContainer(container);
         container.style.boxSizing = 'border-box';
-        var isPureImagePre = Boolean(
-          rawKindPre !== 'video' &&
-          !d.videoUrl &&
-          !(Boolean(d.html) && !isSynthesizedNativeCardHtml(d)) &&
-          !(d.bundleUrl || d.bundle_url || d.bundleIndexUrl) &&
-          d.imageUrl &&
-          !(fmtTpl && fmtTpl.mobileOverlayReflowed) &&
-          !(styleInfo.active && styleInfo.layout) &&
-          !(Array.isArray(d.products) && d.products.length > 0)
-        );
-        if (wantResponsiveScale) {
-          container.style.width = width + 'px';
-          container.style.maxWidth = '100%';
-          container.style.height = height + 'px';
-          container.style.minHeight = '';
-          if (isFluidContainer) {
-            container.style.marginLeft = 'auto';
-            container.style.marginRight = 'auto';
-          }
-        } else if (isPureImagePre && measuredWidth > 0 && measuredWidth < width) {
-          container.style.width = width + 'px';
-          container.style.maxWidth = '100%';
-          container.style.aspectRatio = width + ' / ' + height;
-          container.style.height = 'auto';
+        if (needsTightInlineFrame && isContainerFlexOrGrid) {
+          // Keep publisher's flex/grid container geometry intact; tightFrame holds exact creative dimensions + badge.
           container.style.minHeight = '';
         } else {
-          container.style.width = width + 'px';
-          container.style.height = height + 'px';
-          container.style.maxWidth = '100%';
-          container.style.minHeight = height + 'px';
+          container.style.overflow = 'hidden';
+          if (wantResponsiveScale) {
+            container.style.width = width + 'px';
+            container.style.maxWidth = '100%';
+            container.style.height = height + 'px';
+            container.style.minHeight = '';
+            if (isFluidContainer) {
+              container.style.marginLeft = 'auto';
+              container.style.marginRight = 'auto';
+            }
+          } else if (isPureImagePre && measuredWidth > 0 && measuredWidth < width) {
+            container.style.width = width + 'px';
+            container.style.maxWidth = '100%';
+            container.style.aspectRatio = width + ' / ' + height;
+            container.style.height = 'auto';
+            container.style.minHeight = '';
+          } else {
+            container.style.width = width + 'px';
+            container.style.height = height + 'px';
+            container.style.maxWidth = '100%';
+            container.style.minHeight = height + 'px';
+          }
         }
       } else {
         container.style.minHeight = '0px';
@@ -5795,6 +5884,7 @@
     var inlineComplianceBar = null;
     var activeCompBar = null;
     var compAttachParent = null;
+    var tightFrame = null;
     function clearFormatTimers() {
       if (countdownTimer) {
         clearInterval(countdownTimer);
@@ -5845,6 +5935,10 @@
         wrapper.setAttribute('tabindex', '-1');
       }
       wrapper.style.cssText = fmtTpl.style;
+      if (fmtTpl.fluidHeight && isContainerFlexOrGrid && wrapper.style) {
+        wrapper.style.flex = '1 1 100%';
+        wrapper.style.minWidth = '0';
+      }
       var compBarEl = null;
       container.appendChild(wrapper);
       mount = wrapper;
@@ -6217,6 +6311,20 @@
           });
         }
       }
+    } else if (needsTightInlineFrame) {
+      tightFrame = document.createElement('div');
+      tightFrame.setAttribute('data-adsos-frame', '1');
+      var tightSizeCss = (isPureImagePre && measuredWidth > 0 && measuredWidth < width && !wantResponsiveScale)
+        ? ('width:' + width + 'px;max-width:100%;aspect-ratio:' + width + '/' + height + ';height:auto;')
+        : ('width:' + width + 'px;max-width:100%;height:' + height + 'px;');
+      var tightMarginCss = (isFluidContainer && !isContainerFlexOrGrid) ? 'margin-left:auto;margin-right:auto;' : '';
+      tightFrame.style.cssText = 'position:relative;display:block;' + tightSizeCss + tightMarginCss + 'overflow:hidden;box-sizing:border-box;flex:0 0 auto;';
+      container.appendChild(tightFrame);
+      mount = tightFrame;
+      compAttachParent = tightFrame;
+      container.__adsosViewTarget__ = tightFrame;
+      inlineComplianceBar = renderComplianceChrome(tightFrame, compDecision, endpoint, Object.assign({}, opts, compOptsExtra, { dismissTarget: container, onClose: wrappedOnClose, deferAttach: deferCompAttach }));
+      activeCompBar = inlineComplianceBar;
     } else {
       container.__adsosViewTarget__ = container;
       compAttachParent = container;
@@ -6231,19 +6339,25 @@
         if (compRevealed || !activeCompBar || !compAttachParent) return;
         if (isElementHiddenOrClosed(container)) return;
         compRevealed = true;
+        if (!isOverlay) ensurePositionedContainer(compAttachParent);
         if (typeof compAttachParent.appendChild === 'function') {
           compAttachParent.appendChild(activeCompBar);
         }
       };
     }
     // Keep container overflow:hidden for strict 0px IAB slot clipping, temporarily opening to visible while feedback popover is expanded.
-    if (inlineComplianceBar && !isFixedChrome && container.style && typeof inlineComplianceBar.querySelector === 'function') {
+    if (inlineComplianceBar && !isFixedChrome && typeof inlineComplianceBar.querySelector === 'function') {
       var fbBtnInline = inlineComplianceBar.querySelector('[data-adsos-feedback="1"]');
       var fbPanelInline = inlineComplianceBar.querySelector('[data-adsos-feedback-panel="1"]');
       if (fbBtnInline && fbPanelInline && typeof fbBtnInline.addEventListener === 'function') {
         fbBtnInline.addEventListener('click', function () {
           var isOpen = fbPanelInline.style && fbPanelInline.style.display !== 'none';
-          container.style.overflow = isOpen ? 'visible' : 'hidden';
+          if (compAttachParent && compAttachParent.style) {
+            compAttachParent.style.overflow = isOpen ? 'visible' : 'hidden';
+          }
+          if (container.style && container !== compAttachParent && (!isContainerFlexOrGrid || container.style.overflow === 'hidden' || container.style.overflow === 'visible')) {
+            container.style.overflow = isOpen ? 'visible' : 'hidden';
+          }
         });
       }
     }
@@ -6705,10 +6819,20 @@
 
     // Publisher responsiveScale: proportionally downscale fixed-size banners on narrow/mobile viewports (0px horizontal overflow).
     if (wantResponsiveScale && !isFluidFrame && !isRespFrame && !isFixedChrome && width > 0 && height > 0) {
+      var scaleHost = tightFrame || container;
       var applyRespScale = function () {
         try {
           var availW = 0;
-          if (container.parentElement && typeof container.parentElement.getBoundingClientRect === 'function') {
+          if (tightFrame && isContainerFlexOrGrid && typeof container.getBoundingClientRect === 'function') {
+            var cr = container.getBoundingClientRect();
+            var cPadH = 0;
+            if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+              var pcs = window.getComputedStyle(container);
+              if (pcs) cPadH = (parseFloat(pcs.paddingLeft || '0') || 0) + (parseFloat(pcs.paddingRight || '0') || 0);
+            }
+            if (cr && cr.width > cPadH) availW = cr.width - cPadH;
+          }
+          if ((!availW || availW <= 0) && container.parentElement && typeof container.parentElement.getBoundingClientRect === 'function') {
             availW = container.parentElement.getBoundingClientRect().width || 0;
           }
           if ((!availW || availW <= 0) && typeof window !== 'undefined' && typeof window.innerWidth === 'number') {
@@ -6717,7 +6841,12 @@
           if (availW > 0 && availW < width) {
             var scale = availW / width;
             var scaledH = Math.max(1, Math.round(height * scale));
-            if (container.style) {
+            if (scaleHost.style) {
+              scaleHost.style.width = Math.floor(availW) + 'px';
+              scaleHost.style.height = scaledH + 'px';
+              scaleHost.style.minHeight = scaledH + 'px';
+            }
+            if (tightFrame && !isContainerFlexOrGrid && container.style) {
               container.style.width = Math.floor(availW) + 'px';
               container.style.height = scaledH + 'px';
               container.style.minHeight = scaledH + 'px';
@@ -6733,7 +6862,12 @@
               container.setAttribute('data-adsos-responsive-scale', scale.toFixed(4));
             }
           } else {
-            if (container.style) {
+            if (scaleHost.style) {
+              scaleHost.style.width = width + 'px';
+              scaleHost.style.height = height + 'px';
+              scaleHost.style.minHeight = height + 'px';
+            }
+            if (tightFrame && !isContainerFlexOrGrid && container.style) {
               container.style.width = width + 'px';
               container.style.height = height + 'px';
               container.style.minHeight = height + 'px';
@@ -8033,6 +8167,12 @@
       if (!dev.language && cfgLocale && cfgLocale !== 'auto') {
         dev.language = cfgLocale;
       }
+      var sub1 = String(c.sub1 || config.sub1 || '').trim();
+      var sub2 = String(c.sub2 || config.sub2 || '').trim();
+      var sub3 = String(c.sub3 || config.sub3 || '').trim();
+      var sub4 = String(c.sub4 || config.sub4 || '').trim();
+      var sub5 = String(c.sub5 || config.sub5 || '').trim();
+      var reqPromoCode = String(c.promo_code || c.promoCode || config.promo_code || config.promoCode || '').trim();
       var payload = {
         requestId: requestId,
         brand_id: brandId || undefined,
@@ -8067,6 +8207,12 @@
           return norm.length > 0 ? norm : undefined;
         })(),
         containerWidth: (typeof c.containerWidth === 'number' && c.containerWidth > 0) ? Math.floor(c.containerWidth) : (typeof config.containerWidth === 'number' && config.containerWidth > 0 ? Math.floor(config.containerWidth) : undefined),
+        sub1: sub1 || undefined,
+        sub2: sub2 || undefined,
+        sub3: sub3 || undefined,
+        sub4: sub4 || undefined,
+        sub5: sub5 || undefined,
+        promo_code: reqPromoCode || undefined,
       };
       var reqHeaders = {};
       if (brandId) reqHeaders['X-AdsOS-Brand-ID'] = brandId;
@@ -9868,8 +10014,15 @@
           sizeMode: smode,
           slot: node,
         };
+        var wAttr = parseInt(readAttrFirst(node, ['data-adsos-width', 'data-width']) || '0', 10) || 0;
+        var hAttr = parseInt(readAttrFirst(node, ['data-adsos-height', 'data-height']) || '0', 10) || 0;
+        if (wAttr > 0) slotObj.width = wAttr;
+        if (hAttr > 0) slotObj.height = hAttr;
         if (cg) slotObj.companionGroup = cg;
         if (lazyM > 0) slotObj.lazyLoadMarginPx = lazyM;
+        if (typeof node.setAttribute === 'function') {
+          node.setAttribute('data-adsos-mount-state', 'loading');
+        }
         groups[gk].slots.push(slotObj);
       }
       if (groupKeys.length === 0) return Promise.resolve([]);

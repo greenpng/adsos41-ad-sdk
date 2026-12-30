@@ -206,6 +206,7 @@
           consent: consent
         };
         if (norm.eventsOrigin) spcOpts.eventsOrigin = norm.eventsOrigin;
+        if (norm.maxAdsPerPage > 0) spcOpts.maxAdsPerPage = norm.maxAdsPerPage;
         void root.AdsOS.scanSlots(spcOpts);
         if (typeof root.AdsOS.observeInsSlots === 'function') {
           root.AdsOS.observeInsSlots(spcOpts);
@@ -223,6 +224,7 @@
     for (var i = 0; i < orderedZoneNodes.length; i++) {
       var node = orderedZoneNodes[i];
       if (!node || (node.tagName && String(node.tagName).toUpperCase() === 'SCRIPT')) continue;
+      if (node.tagName && String(node.tagName).toUpperCase() === 'INS' && typeof root.AdsOS.scanSlots === 'function') continue;
       if (seenZoneNodes.indexOf(node) !== -1) continue;
       seenZoneNodes.push(node);
       var mState = String((node.getAttribute && node.getAttribute('data-adsos-mount-state')) || '').toLowerCase();

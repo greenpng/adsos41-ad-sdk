@@ -11,19 +11,30 @@
     }
   }
 
-  function resolveBeaconEndpoint(explicitEndpoint) {
-    if (explicitEndpoint) return explicitEndpoint;
+  function captureScriptEndpoint() {
     try {
       var cur = global.document && global.document.currentScript;
       if (cur) {
-        var attr = cur.getAttribute('data-endpoint');
-        if (attr) return attr;
+        var attr = typeof cur.getAttribute === 'function' ? cur.getAttribute('data-endpoint') : '';
+        if (attr && String(attr).trim()) return String(attr).trim();
         if (cur.src) {
           var su = new URL(cur.src);
           return su.origin + '/v1/track/lp-quality';
         }
       }
     } catch (_) {}
+    return '';
+  }
+
+  // Capture data-endpoint / script src origin synchronously before DOMContentLoaded,
+  // because document.currentScript is always null once DOMContentLoaded fires.
+  var BOOT_ENDPOINT = captureScriptEndpoint();
+
+  function resolveBeaconEndpoint(explicitEndpoint) {
+    if (explicitEndpoint && String(explicitEndpoint).trim()) return String(explicitEndpoint).trim();
+    var live = captureScriptEndpoint();
+    if (live) return live;
+    if (BOOT_ENDPOINT) return BOOT_ENDPOINT;
     if (global.location && global.location.origin) {
       return global.location.origin + '/v1/track/lp-quality';
     }
@@ -84,23 +95,26 @@
     function postBeacon(payload) {
       var body = JSON.stringify(payload);
       try {
-        if (global.navigator && typeof global.navigator.sendBeacon === 'function') {
-          var blob = (typeof Blob === 'function') ? new Blob([body], { type: 'application/json' }) : body;
-          if (global.navigator.sendBeacon(endpoint, blob)) {
-            return true;
-          }
-        }
-      } catch (_) {}
-      try {
         if (typeof global.fetch === 'function') {
-          global.fetch(endpoint, {
+          var p = global.fetch(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: body,
             keepalive: true,
             credentials: 'omit'
-          }).catch(function () {});
+          });
+          if (p && typeof p.catch === 'function') {
+            p.catch(function () {});
+          }
           return true;
+        }
+      } catch (_) {}
+      try {
+        if (global.navigator && typeof global.navigator.sendBeacon === 'function') {
+          var blob = (typeof Blob === 'function') ? new Blob([body], { type: 'text/plain;charset=UTF-8' }) : body;
+          if (global.navigator.sendBeacon(endpoint, blob)) {
+            return true;
+          }
         }
       } catch (_) {}
       return false;
