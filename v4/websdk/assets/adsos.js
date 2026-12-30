@@ -4039,10 +4039,32 @@
     var stackedOccluded = iframeDepth >= 3;
     if (!stackedOccluded && slotEl && typeof document !== 'undefined' && typeof document.elementFromPoint === 'function' && rect.width > 0 && rect.height > 0) {
       try {
-        var cx = rect.left + rect.width / 2;
-        var cy = rect.top + rect.height / 2;
-        var topEl = document.elementFromPoint(cx, cy);
-        if (topEl && topEl !== slotEl && typeof slotEl.contains === 'function' && !slotEl.contains(topEl)) {
+        var vw = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : 0;
+        var vh = typeof window !== 'undefined' && typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight : 0;
+        var pts = [
+          [rect.left + rect.width * 0.5, rect.top + rect.height * 0.5],
+          [rect.left + rect.width * 0.25, rect.top + rect.height * 0.25],
+          [rect.left + rect.width * 0.75, rect.top + rect.height * 0.25],
+          [rect.left + rect.width * 0.25, rect.top + rect.height * 0.75],
+          [rect.left + rect.width * 0.75, rect.top + rect.height * 0.75],
+        ];
+        var sampled = 0;
+        var occludedPts = 0;
+        for (var pi = 0; pi < pts.length; pi++) {
+          var px = pts[pi][0];
+          var py = pts[pi][1];
+          if (vw > 0 && vh > 0 && (px < 0 || py < 0 || px >= vw || py >= vh)) {
+            continue;
+          }
+          sampled++;
+          var topEl = document.elementFromPoint(px, py);
+          var isSelfOrDescendant = !topEl || topEl === slotEl || (typeof slotEl.contains === 'function' && slotEl.contains(topEl));
+          var isAncestor = Boolean(topEl && typeof topEl.contains === 'function' && topEl.contains(slotEl));
+          if (!isSelfOrDescendant && !isAncestor) {
+            occludedPts++;
+          }
+        }
+        if (sampled > 0 && occludedPts >= Math.ceil(sampled / 2)) {
           stackedOccluded = true;
         }
       } catch (_) {}
