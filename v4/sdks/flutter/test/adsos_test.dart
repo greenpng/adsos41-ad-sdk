@@ -639,4 +639,164 @@ void main() {
     expect(find.byKey(const Key('adsos_rewarded_promo')), findsOneWidget);
     expect(earned, const <AdsosRewardItem>[AdsosRewardItem(type: 'Gems', amount: 500)]);
   });
+
+  test('AdsosSecurityBridge bridges native integrity, attestation, manifest canonicalization, and encrypted transport', () async {
+    final calls = <String>[];
+    final bridge = AdsosSecurityBridge(
+      invoker: (String method, [dynamic args]) async {
+        calls.add(method);
+        switch (method) {
+          case 'collectMobileSignals':
+            return <String, dynamic>{
+              'is_emulator': false,
+              'is_rooted': false,
+              'hook_detected': false,
+              'sensor_count': 12,
+              'platform': 'android',
+              'app_bundle_id': 'com.example.flutter.app',
+            };
+          case 'verifyKeyManifest':
+            final m = args as Map<String, dynamic>;
+            return (m['canonical_manifest'] as String).startsWith('adsos-enc-manifest-v1\n1\nak_2026_12_vec1\noptional\n');
+          case 'sealRequestEnvelope':
+            final m = args as Map<String, dynamic>;
+            return <String, dynamic>{
+              'session_id': 'sess_flt_1',
+              'envelope': <String, dynamic>{
+                'v': 1,
+                'alg': AdsosSecurityBridge.algP256,
+                'kid': m['kid'],
+                'brand_id': m['brand_id'],
+                'app_id': m['app_id'],
+                'zone_id': m['zone_id'],
+                'sdk_ver': m['sdk_ver'],
+                'ts_ms': m['ts_ms'],
+                'nonce': 'ABEiM0RVZneImaq7zN3u_w',
+                'epk': 'BOldH-Esbs6Fu3HdQsS4aYVkmVt0OeX3tRNCyVe7vBTpNK7J0Ica1xQN-JimS-VgjEsAX6-bVHdbNOmnV1VoxtU',
+                'ct': base64Url.encode(utf8.encode(m['plaintext'] as String)),
+              },
+            };
+          case 'openResponseEnvelope':
+            final m = args as Map<String, dynamic>;
+            final env = m['envelope'] as Map<String, dynamic>;
+            return utf8.decode(base64Url.decode(env['ct'] as String));
+          case 'requestAttestation':
+            return <String, dynamic>{'kind': 'play_integrity', 'token': 'example_pi_native_tok_1'};
+          default:
+            return null;
+        }
+      },
+    );
+
+    const cfgObj = AdsosAppCryptoConfig(
+      version: 1,
+      activeKid: 'ak_2026_12_vec1',
+      keys: <AdsosAppCryptoKey>[
+        AdsosAppCryptoKey(
+          kid: 'ak_2026_12_vec1',
+          alg: AdsosSecurityBridge.algP256,
+          pub: 'BCOTDVVR7h2evif0ZW73xdbjfG42rEYiAjs1h4sYmWrsdCqrMvJ7Pa3GlsWY1BLSUnC2Js-WHVcZ3Kg2uGmJHCQ',
+          expiresAt: '2027-01-30T00:00:00Z',
+        ),
+      ],
+      manifestSigAlg: 'ed25519',
+      manifestSigKid: 'mk_root_vec1',
+      manifestSig: '833112bc0141887072a3edd4b9efb247793636583990d6e70801bb819f4cab6d7a55a16004a5917479e6b2a52a4af60faea0e85f4d8e04a1b32f17ce11d31c0e',
+      mode: 'optional',
+    );
+    expect(
+      AdsosSecurityBridge.buildCanonicalManifestString(cfgObj),
+      'adsos-enc-manifest-v1\n1\nak_2026_12_vec1\noptional\nak_2026_12_vec1|P256-HKDF-SHA256-AES256GCM|BCOTDVVR7h2evif0ZW73xdbjfG42rEYiAjs1h4sYmWrsdCqrMvJ7Pa3GlsWY1BLSUnC2Js-WHVcZ3Kg2uGmJHCQ|2027-01-30T00:00:00Z',
+    );
+
+    final att = await bridge.requestAttestation(
+      platform: 'android',
+      publisherId: 'pub_1',
+      appId: 'com.example.flutter.app',
+      nonce: 'n_1',
+    );
+    expect(att?['token'], 'example_pi_native_tok_1');
+
+    await HttpOverrides.runWithHttpOverrides(() async {
+      var adCalls = 0;
+      const serverNow = 1798608000000;
+      final srv = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      srv.listen((HttpRequest req) async {
+        final raw = await utf8.decoder.bind(req).join();
+        if (req.uri.path == '/v1/sdk/config') {
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode(<String, dynamic>{'ok': true, 'app_crypto': cfgObj.toMap()}));
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/v1/ad/request') {
+          adCalls++;
+          if (adCalls == 1) {
+            req.response.statusCode = 401;
+            req.response.headers.contentType = ContentType.json;
+            req.response.headers.set(AdsosSecurityBridge.headerServerTimeMs, serverNow.toString());
+            req.response.write(jsonEncode(<String, dynamic>{'ok': false, 'error': 'app_crypto_clock_skew'}));
+            await req.response.close();
+            return;
+          }
+          expect(req.headers.value(HttpHeaders.contentTypeHeader), contains(AdsosSecurityBridge.mediaType));
+          final env = jsonDecode(raw) as Map<String, dynamic>;
+          final inner = jsonDecode(utf8.decode(base64Url.decode(env['ct'] as String))) as Map<String, dynamic>;
+          expect((inner['mobile_signals'] as Map)['sensor_count'], 12);
+          final decisionJson = jsonEncode(<String, dynamic>{
+            'ok': true,
+            'decision': <String, dynamic>{
+              'requestId': inner['requestId'],
+              'campaignId': 'cmp_flt_enc',
+              'creativeId': 'cre_flt_enc',
+              'trackers': const <String, String>{
+                'impression': 'http://127.0.0.1/v1/imp?rid=1&exp=9&sig=s',
+                'viewability': 'http://127.0.0.1/v1/view?rid=1&exp=9&sig=s',
+                'click': 'http://127.0.0.1/v1/click?rid=1&exp=9&sig=s',
+              },
+            },
+          });
+          req.response.statusCode = 200;
+          req.response.headers.set(HttpHeaders.contentTypeHeader, AdsosSecurityBridge.mediaType);
+          req.response.write(jsonEncode(<String, dynamic>{
+            'v': 1,
+            'kid': env['kid'],
+            'nonce': env['nonce'],
+            'ct': base64Url.encode(utf8.encode(decisionJson)),
+          }));
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = 404;
+        await req.response.close();
+      });
+
+      try {
+        final client = AdsosClient(
+          endpoint: Uri.parse('http://127.0.0.1:${srv.port}'),
+          brandId: 'br_vec_alpha',
+          appId: 'com.example.flutter.app',
+          pinnedManifestRootPubB64u: '0KPV9MguM83_CjWQJV2vPDtjlzIgzhd9Bid1pMtW5Z0',
+          securityBridge: bridge,
+          nowMsProvider: () => serverNow - 600000,
+        );
+        await client.fetchSdkConfig(siteId: 's1', zoneId: 'zn_1');
+        expect(client.appCryptoConfig?.activeKid, 'ak_2026_12_vec1');
+
+        final dec = await client.requestAd(
+          siteId: 's1',
+          zoneId: 'zn_1',
+          deviceType: 'mobile',
+          consent: client.consent('NONE'),
+        );
+        expect(dec?['campaignId'], 'cmp_flt_enc');
+        expect(adCalls, 2);
+        expect(client.clockOffsetMs, 600000);
+        expect(calls, containsAll(<String>['verifyKeyManifest', 'collectMobileSignals', 'sealRequestEnvelope', 'openResponseEnvelope']));
+      } finally {
+        await srv.close(force: true);
+      }
+    }, _DirectHttpOverrides());
+  });
 }

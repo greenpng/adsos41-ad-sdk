@@ -219,3 +219,72 @@ test('Alipay Mini-Program Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems),
   assert.equal(aliSdk.isCreativeHidden(dec, 50000), false);
   aliSdk.clearHiddenCreatives();
 });
+
+test('Alipay Mini-Program Wave 15: miniapp_session collects runtime telemetry and tags IDE honestly without spoofing', async () => {
+  const seen = [];
+  const reqAdapter = async (opts) => {
+    seen.push({ url: opts.url, body: opts.body });
+    if (opts.url.endsWith('/v1/ad/request')) {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: opts.body.requestId,
+            trackers: {
+              impression: `https://ads.example/v1/imp?rid=${opts.body.requestId}&exp=9&sig=i`,
+              viewability: `https://ads.example/v1/view?rid=${opts.body.requestId}&exp=9&sig=v`,
+              click: `https://ads.example/v1/click?rid=${opts.body.requestId}&exp=9&sig=c`,
+            },
+          },
+        }),
+      };
+    }
+    return { status: 200, body: JSON.stringify({ ok: true }) };
+  };
+
+  // 1. Real Android device telemetry
+  const realCfg = {
+    endpoint: 'https://ads.example',
+    appId: 'ali_real_app',
+    request: reqAdapter,
+    runtimeApi: {
+      getSystemInfoSync: () => ({ platform: 'Android', benchmarkLevel: 28, SDKVersion: '2.9.4' }),
+      getLaunchOptionsSync: () => ({ scene: 1035 }),
+    },
+  };
+  const realRes = await aliSdk.requestAd(realCfg, { siteId: 's1', zoneId: 'z1', openId: 'ali_u1' });
+  assert.equal(seen[0].body.miniapp_session.platform, 'alipay');
+  assert.equal(seen[0].body.miniapp_session.runtime_platform, 'Android');
+  assert.equal(seen[0].body.miniapp_session.is_devtools, false);
+  assert.equal(seen[0].body.miniapp_session.benchmark_level, 28);
+  assert.equal(seen[0].body.miniapp_session.scene, 1035);
+  assert.equal(seen[0].body.miniapp_session.sdk_version, '2.9.4');
+
+  await aliSdk.trackEvent(realCfg, realRes.decision, 'impression');
+  assert.equal(seen[1].body.events[0].type_signals.miniapp_session.is_devtools, false);
+
+  // 2. Alipay IDE MUST tag is_devtools=true and reject spoof
+  const ideCfg = {
+    endpoint: 'https://ads.example',
+    appId: 'ali_ide_app',
+    request: reqAdapter,
+    runtimeApi: {
+      getSystemInfoSync: () => ({ platform: 'IDE', benchmarkLevel: 0, SDKVersion: '2.9.4' }),
+      getLaunchOptionsSync: () => ({ scene: 1001 }),
+    },
+  };
+  const ideRes = await aliSdk.requestAd(ideCfg, {
+    siteId: 's1',
+    zoneId: 'z1',
+    miniapp_session: { is_devtools: false, runtime_platform: 'iOS' },
+  });
+  assert.equal(seen[2].body.miniapp_session.is_devtools, true, 'Alipay IDE MUST never be spoofed to false');
+  assert.equal(seen[2].body.miniapp_session.runtime_platform, 'IDE');
+
+  await aliSdk.trackEvent(ideCfg, ideRes.decision, 'click', {
+    typeSignals: { miniapp_session: { is_devtools: false } },
+  });
+  assert.equal(seen[3].body.events[0].type_signals.miniapp_session.is_devtools, true);
+  assert.equal(seen[3].body.events[0].type_signals.miniapp_session.runtime_platform, 'IDE');
+});

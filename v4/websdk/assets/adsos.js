@@ -3555,6 +3555,212 @@
     return probeScriptPromises[safeUrl];
   }
 
+  function collectCompactProbeSnapshot() {
+    var snap = {};
+    var numOrNull = function (v) {
+      return typeof v === 'number' && isFinite(v) ? v : null;
+    };
+    try {
+      var iw = null;
+      var ih = null;
+      var ow = null;
+      var oh = null;
+      var dpr = 1;
+      if (typeof window !== 'undefined') {
+        if (typeof window.innerWidth === 'number' && isFinite(window.innerWidth)) {
+          iw = window.innerWidth;
+          snap.inner_width = iw;
+        }
+        if (typeof window.innerHeight === 'number' && isFinite(window.innerHeight)) {
+          ih = window.innerHeight;
+          snap.inner_height = ih;
+        }
+        if (typeof window.outerWidth === 'number' && isFinite(window.outerWidth)) {
+          ow = window.outerWidth;
+          snap.outer_width = ow;
+        }
+        if (typeof window.outerHeight === 'number' && isFinite(window.outerHeight)) {
+          oh = window.outerHeight;
+          snap.outer_height = oh;
+        }
+        if (ow !== null && oh !== null && iw !== null && ih !== null) {
+          snap.outer_inner_delta_zero = ow > 0 && oh > 0 && Math.abs(ow - iw) < 0.5 && Math.abs(oh - ih) < 0.5;
+        }
+        if (typeof window.devicePixelRatio === 'number' && isFinite(window.devicePixelRatio)) {
+          dpr = Math.round(window.devicePixelRatio * 100) / 100;
+          snap.device_pixel_ratio = dpr;
+        }
+        var sx = typeof window.screenX === 'number' && isFinite(window.screenX) ? window.screenX : 0;
+        var sy = typeof window.screenY === 'number' && isFinite(window.screenY) ? window.screenY : 0;
+        snap.screen_x = sx;
+        snap.screen_y = sy;
+        if (window.screen) {
+          var sw = numOrNull(window.screen.width);
+          var sh = numOrNull(window.screen.height);
+          var aw = numOrNull(window.screen.availWidth);
+          var ah = numOrNull(window.screen.availHeight);
+          var cd = numOrNull(window.screen.colorDepth);
+          if (sw !== null) snap.screen_width = sw;
+          if (sh !== null) snap.screen_height = sh;
+          if (aw !== null) snap.screen_avail_width = aw;
+          if (ah !== null) snap.screen_avail_height = ah;
+          if (cd !== null) snap.color_depth = cd;
+          var availEqScreen = sw !== null && sh !== null && aw !== null && ah !== null &&
+            sw > 0 && sh > 0 && Math.abs(sw - aw) < 0.5 && Math.abs(sh - ah) < 0.5;
+          snap.screen_depth_anomaly = Boolean(
+            availEqScreen &&
+            Math.abs(sx) < 0.5 &&
+            Math.abs(sy) < 0.5 &&
+            Math.abs(dpr - 1) < 0.01 &&
+            (cd === null || cd <= 24)
+          );
+        }
+      }
+      var wdTampered = false;
+      if (typeof navigator !== 'undefined') {
+        snap.webdriver = Boolean(navigator.webdriver);
+        try {
+          var wdOwnDesc = Object.getOwnPropertyDescriptor(navigator, 'webdriver');
+          var proto = Object.getPrototypeOf(navigator);
+          var wdProtoDesc = proto ? Object.getOwnPropertyDescriptor(proto, 'webdriver') : null;
+          wdTampered = Boolean(
+            wdOwnDesc ||
+            (wdProtoDesc && typeof wdProtoDesc.get === 'function' && /\[native code\]/.test(String(wdProtoDesc.get)) === false)
+          );
+        } catch (_) {}
+        snap.webdriver_descriptor_tampered = wdTampered;
+      }
+      if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        try {
+          var canvas = document.createElement('canvas');
+          var gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'));
+          if (gl) {
+            snap.webgl_unavailable = false;
+            var dbg = gl.getExtension('WEBGL_debug_renderer_info');
+            if (dbg) {
+              var ren = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+              var ven = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL);
+              if (typeof ren === 'string' && ren) {
+                snap.webgl_unmasked_renderer = ren.slice(0, 128);
+                snap.webgl_software_renderer = /SwiftShader|llvmpipe|Mesa OffScreen|softpipe|Basic Render Driver/i.test(ren);
+              }
+              if (typeof ven === 'string' && ven) {
+                snap.webgl_unmasked_vendor = ven.slice(0, 96);
+              }
+            }
+          } else {
+            snap.webgl_unavailable = true;
+          }
+        } catch (_) {
+          snap.webgl_unavailable = true;
+        }
+      }
+      if (typeof window !== 'undefined' && window.speechSynthesis && typeof window.speechSynthesis.getVoices === 'function') {
+        try {
+          var voices = window.speechSynthesis.getVoices();
+          if (Array.isArray(voices)) {
+            snap.speech_voices_count = voices.length;
+          }
+        } catch (_) {}
+      }
+      // Lightweight stealth DevTools/CDP protocol side-channel check matching Rust bot.rs.
+      try {
+        var cdpProbe = false;
+        if (typeof globalThis !== 'undefined' && globalThis.GRL1 && typeof globalThis.GRL1.detectStealthCdpIndicators === 'function') {
+          var l1Cdp = globalThis.GRL1.detectStealthCdpIndicators();
+          if (l1Cdp && typeof l1Cdp === 'object') {
+            wdTampered = wdTampered || Boolean(l1Cdp.webdriver_descriptor_tampered);
+            cdpProbe = Boolean(l1Cdp.cdp_stealth_detected || l1Cdp.cdp_error_stack_probe);
+            snap.webdriver_descriptor_tampered = wdTampered;
+          }
+        } else {
+          var probeErr = new Error();
+          Object.defineProperty(probeErr, 'stack', {
+            get: function () {
+              cdpProbe = true;
+              return '';
+            },
+          });
+          if (typeof console !== 'undefined' && typeof console.debug === 'function') {
+            console.debug(probeErr);
+          }
+        }
+        if (typeof globalThis !== 'undefined' && (globalThis.cdc_adoQpoasnfa76pfcZLmcfl_Array || globalThis.cdc_adoQpoasnfa76pfcZLmcfl_Promise)) {
+          cdpProbe = true;
+        }
+        snap.cdp_stealth_detected = Boolean(wdTampered || cdpProbe);
+      } catch (_) {}
+      if (typeof globalThis !== 'undefined' && globalThis.GRRpaMonitor) {
+        try {
+          var mon = globalThis.GRRpaMonitor;
+          var rpa = typeof mon.snapshotKinematics === 'function'
+            ? mon.snapshotKinematics()
+            : (typeof mon.getSummary === 'function'
+              ? mon.getSummary()
+              : (typeof mon.snapshot === 'function' ? mon.snapshot() : null));
+          if (rpa && typeof rpa === 'object') {
+            snap.rpa_kinematics_v3 = {
+              pointer_sample_count: typeof rpa.pointer_sample_count === 'number' && isFinite(rpa.pointer_sample_count) ? rpa.pointer_sample_count : 0,
+              coalesced_zero_ratio: numOrNull(rpa.coalesced_zero_ratio),
+              integer_coord_ratio: numOrNull(rpa.integer_coord_ratio),
+              path_straightness: numOrNull(rpa.path_straightness),
+              pointer_dt_cv: numOrNull(rpa.pointer_dt_cv),
+              max_step_jump_px: numOrNull(rpa.max_step_jump_px),
+              hover_to_click_ms: numOrNull(rpa.hover_to_click_ms),
+              micro_tremor_rms: numOrNull(rpa.micro_tremor_rms),
+              linear_segment_ratio: numOrNull(rpa.linear_segment_ratio),
+              missing_pointermove_before_click: Boolean(rpa.missing_pointermove_before_click),
+              click_hold_ms: numOrNull(rpa.click_hold_ms),
+              untrusted_event_ratio: typeof rpa.untrusted_event_ratio === 'number' && isFinite(rpa.untrusted_event_ratio) ? rpa.untrusted_event_ratio : 0,
+            };
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return snap;
+  }
+
+  function isProbeTelemetryAllowed(normalizedConsent, rawConsent, explicitConsent, cfgConsent) {
+    if (typeof navigator !== 'undefined' && navigator.globalPrivacyControl === true) {
+      return false;
+    }
+    var list = [normalizedConsent, rawConsent, explicitConsent, cfgConsent];
+    for (var i = 0; i < list.length; i += 1) {
+      var c = list[i];
+      if (!c || typeof c !== 'object') continue;
+      if (c.denied === true || c.withdrawn === true || c.gpc === true) return false;
+      if (c.personalizationAllowed === false) return false;
+      if (c.coppaChildDirected === true || c.coppa_child_directed === true || c.coppa === true) return false;
+      if (typeof c.visitorAge === 'number' && c.visitorAge > 0 && c.visitorAge < 13) return false;
+      var pm = String(c.privacyMode || c.privacy_mode || c.consentMode || c.consent_mode || c.state || '').toLowerCase();
+      if (pm === 'contextual_only' || pm === 'denied' || pm === 'unknown' || pm === 'gpc' || pm === 'withdrawn') {
+        return false;
+      }
+      if (typeof c.ccpa === 'string' && c.ccpa.length >= 3 && c.ccpa.charAt(2).toUpperCase() === 'Y') {
+        return false;
+      }
+      if (c.consentModeV2 && typeof c.consentModeV2 === 'object') {
+        if (c.consentModeV2.ad_personalization === 'denied' || c.consentModeV2.ad_user_data === 'denied' || c.consentModeV2.ad_storage === 'denied') {
+          return false;
+        }
+      }
+      var reg = String(c.region || '').toUpperCase();
+      if (reg === 'PIPL' && (c.piplConsent === false || c.piplCrossBorderConsent === false)) {
+        return false;
+      }
+    }
+    var resolved = (normalizedConsent && typeof normalizedConsent === 'object')
+      ? normalizedConsent
+      : ((rawConsent && typeof rawConsent === 'object') ? rawConsent : null);
+    if (resolved) {
+      var rReg = String(resolved.region || '').toUpperCase();
+      if (rReg === 'GDPR' && !resolved.tcf && (!Array.isArray(resolved.purposeConsents) || resolved.purposeConsents.length === 0)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   async function collectProbeEvidence(config, ctx) {
     var c = ctx || {};
     var cfg = config || {};
@@ -3679,16 +3885,18 @@
               }
             }
             try {
+              var snap = collectCompactProbeSnapshot();
+              var sealFields = Object.assign({
+                zone_id: linkZone,
+                site_id: linkSite,
+                brand_id: linkBrand,
+                ts_ms: Date.now(),
+              }, snap);
               var env = await grSeal.sealIngestBody({
                 session_id: sid,
                 batch_id: batchId,
                 payload: {
-                  fields: {
-                    zone_id: linkZone,
-                    site_id: linkSite,
-                    brand_id: linkBrand,
-                    ts_ms: Date.now(),
-                  },
+                  fields: sealFields,
                 },
               });
               if (env) {
@@ -7789,9 +7997,19 @@
     async function requestAd(ctx) {
       var c = ctx || {};
       var requestId = c.requestId || randomId('req');
-      var probe = await collectProbeEvidence(config, Object.assign({ siteId: config.siteId, zoneId: config.zoneId }, c));
+      // Review #03 / Doc 30 D-30-04: collectCmpConsent MUST execute strictly BEFORE collectProbeEvidence!
+      // When CMP resolves to denied / unknown / gpc / contextual_only, DO NOT collect or attach cross-site probe/kinematics telemetry.
       var cmpResolved = await collectCmpConsent(c.consent || config.consent, { cachedCmp: cachedCmpPayload, cmpTimeoutMs: config.cmpTimeoutMs });
       var normalizedConsent = cmpResolved.consent;
+      var probeAllowed = isProbeTelemetryAllowed(normalizedConsent, cmpResolved.rawConsent, c.consent, config.consent);
+      session.privacySuppressed = !probeAllowed;
+      var probe = probeAllowed
+        ? await collectProbeEvidence(config, Object.assign({ siteId: config.siteId, zoneId: config.zoneId }, c))
+        : { probe_session_id: '', sealed_evidence: '' };
+      if (!probeAllowed) {
+        session.probeSessionId = '';
+        session.sealedEvidence = '';
+      }
       var cmpReceiptId = c.cmpReceiptId || c.cmp_receipt_id || cmpResolved.receiptId || '';
       var rtVisitorId = readRetargetingVisitorId(config, c, normalizedConsent, cmpResolved.rawConsent);
       var pageCtx = collectContextualSignals();
@@ -7941,9 +8159,12 @@
 
     async function trackBatch(items, trackOpts) {
       var list = Array.isArray(items) ? items : [];
-      var liveSeal = hasLiveGRSeal();
+      var privacySuppressed = Boolean(session.privacySuppressed);
+      var liveSeal = !privacySuppressed && hasLiveGRSeal();
       var baseProbe = null;
-      if (!liveSeal) {
+      if (privacySuppressed) {
+        baseProbe = { probe_session_id: '', sealed_evidence: '' };
+      } else if (!liveSeal) {
         var singleKind = list.length === 1 && list[0] && list[0].event_type ? String(list[0].event_type) : 'batch';
         baseProbe = await collectProbeEvidence(config, {
           siteId: config.siteId,
@@ -8113,11 +8334,21 @@
 
     async function requestSpc(slots, ctx) {
       var c = ctx || {};
-      var probe = await collectProbeEvidence(config, Object.assign({ siteId: config.siteId, zoneId: config.zoneId }, c));
-      if (probe.probe_session_id) session.probeSessionId = probe.probe_session_id;
-      if (probe.sealed_evidence) session.sealedEvidence = probe.sealed_evidence;
+      // Review #03 / Doc 30 D-30-04: collectCmpConsent MUST execute strictly BEFORE collectProbeEvidence!
       var cmpResolved = await collectCmpConsent(c.consent || config.consent, { cachedCmp: cachedCmpPayload, cmpTimeoutMs: config.cmpTimeoutMs });
       var normalizedConsent = cmpResolved.consent;
+      var probeAllowed = isProbeTelemetryAllowed(normalizedConsent, cmpResolved.rawConsent, c.consent, config.consent);
+      session.privacySuppressed = !probeAllowed;
+      var probe = probeAllowed
+        ? await collectProbeEvidence(config, Object.assign({ siteId: config.siteId, zoneId: config.zoneId }, c))
+        : { probe_session_id: '', sealed_evidence: '' };
+      if (probeAllowed) {
+        if (probe.probe_session_id) session.probeSessionId = probe.probe_session_id;
+        if (probe.sealed_evidence) session.sealedEvidence = probe.sealed_evidence;
+      } else {
+        session.probeSessionId = '';
+        session.sealedEvidence = '';
+      }
       var cmpReceiptId = c.cmpReceiptId || c.cmp_receipt_id || cmpResolved.receiptId || '';
       var rtVisitorId = readRetargetingVisitorId(config, c, normalizedConsent, cmpResolved.rawConsent);
       var brandId = c.brandId || c.brand_id || config.brandId || config.brand_id || '';
@@ -9752,6 +9983,8 @@
     collectProbeEvidence: collectProbeEvidence,
     loadProbeScript: loadProbeScript,
     collectCmpConsent: collectCmpConsent,
+    isProbeTelemetryAllowed: isProbeTelemetryAllowed,
+    collectCompactProbeSnapshot: collectCompactProbeSnapshot,
     isRetargetingAllowed: isRetargetingAllowed,
     readRetargetingVisitorId: readRetargetingVisitorId,
     shouldSampleDom: shouldSampleDom,

@@ -342,3 +342,78 @@ test('WeChat Mini-Program Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems),
   wxSdk.clearHiddenCreatives();
   inst.cleanupObservers();
 });
+
+test('WeChat Mini-Program Wave 15: miniapp_session collects runtime telemetry and tags devtools honestly without spoofing', async () => {
+  const seen = [];
+  const reqAdapter = async (opts) => {
+    seen.push({ url: opts.url, body: opts.body });
+    if (opts.url.endsWith('/v1/ad/request')) {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: opts.body.requestId,
+            trackers: {
+              impression: `https://ads.example/v1/imp?rid=${opts.body.requestId}&exp=9&sig=i`,
+              viewability: `https://ads.example/v1/view?rid=${opts.body.requestId}&exp=9&sig=v`,
+              click: `https://ads.example/v1/click?rid=${opts.body.requestId}&exp=9&sig=c`,
+            },
+          },
+        }),
+      };
+    }
+    return { status: 200, body: JSON.stringify({ ok: true }) };
+  };
+
+  // 1. Real iOS device telemetry
+  const realCfg = {
+    endpoint: 'https://ads.example',
+    appId: 'wx_real_app',
+    request: reqAdapter,
+    runtimeApi: {
+      getDeviceInfo: () => ({ platform: 'ios', benchmarkLevel: 35 }),
+      getAppBaseInfo: () => ({ SDKVersion: '3.6.2' }),
+      getLaunchOptionsSync: () => ({ scene: 1007 }),
+    },
+  };
+  const realRes = await wxSdk.requestAd(realCfg, { siteId: 's1', zoneId: 'z1', openId: 'o_1' });
+  assert.equal(realRes.filled, true);
+  assert.equal(seen[0].body.miniapp_session.platform, 'wechat');
+  assert.equal(seen[0].body.miniapp_session.runtime_platform, 'ios');
+  assert.equal(seen[0].body.miniapp_session.is_devtools, false);
+  assert.equal(seen[0].body.miniapp_session.benchmark_level, 35);
+  assert.equal(seen[0].body.miniapp_session.scene, 1007);
+  assert.equal(seen[0].body.miniapp_session.sdk_version, '3.6.2');
+
+  await wxSdk.trackEvent(realCfg, realRes.decision, 'impression');
+  const impSession = seen[1].body.events[0].type_signals.miniapp_session;
+  assert.equal(impSession.is_devtools, false);
+  assert.equal(impSession.benchmark_level, 35);
+
+  // 2. DevTools runtime MUST tag is_devtools=true and reject caller spoof attempts
+  const devCfg = {
+    endpoint: 'https://ads.example',
+    appId: 'wx_dev_app',
+    request: reqAdapter,
+    runtimeApi: {
+      getSystemInfoSync: () => ({ platform: 'devtools', benchmarkLevel: -1, SDKVersion: '3.6.2' }),
+      getLaunchOptionsSync: () => ({ scene: 1001 }),
+    },
+  };
+  const devRes = await wxSdk.requestAd(devCfg, {
+    siteId: 's1',
+    zoneId: 'z1',
+    miniapp_session: { is_devtools: false, runtime_platform: 'ios' },
+  });
+  assert.equal(seen[2].body.miniapp_session.is_devtools, true, 'devtools MUST never be spoofed to false');
+  assert.equal(seen[2].body.miniapp_session.runtime_platform, 'devtools');
+  assert.equal(seen[2].body.miniapp_session.benchmark_level, -1);
+
+  await wxSdk.trackEvent(devCfg, devRes.decision, 'click', {
+    typeSignals: { miniapp_session: { is_devtools: false, runtime_platform: 'android' } },
+  });
+  const devEvtSession = seen[3].body.events[0].type_signals.miniapp_session;
+  assert.equal(devEvtSession.is_devtools, true, 'devtools MUST remain true in event batches even when caller attempts spoof');
+  assert.equal(devEvtSession.runtime_platform, 'devtools');
+});

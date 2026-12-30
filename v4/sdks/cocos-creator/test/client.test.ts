@@ -818,3 +818,97 @@ test('Cocos Creator Wave 40 P1-E: rewarded state machine (watching->verifying->g
     srv.close();
   }
 });
+
+test('Cocos Creator & Cocos Adapter Wave 15: platform integrity & app_crypto config hooks with zero forbidden tokens', async () => {
+  const { buildCanonicalAppCryptoManifest } = await import('../src/AdsosClient.ts');
+  const { AdsosCocosAdapter } = await import('../../cocos/src/AdsosCocosAdapter.ts');
+
+  const seenBodies: Array<Record<string, unknown>> = [];
+  const seenContentTypes: string[] = [];
+  const appCryptoSample = {
+    version: 1,
+    active_kid: 'ak_2026_12_vec1',
+    keys: [
+      {
+        kid: 'ak_2026_12_vec1',
+        alg: 'P256-HKDF-SHA256-AES256GCM',
+        pub: 'BCOTDVVR7h2evif0ZW73xdbjfG42rEYiAjs1h4sYmWrsdCqrMvJ7Pa3GlsWY1BLSUnC2Js-WHVcZ3Kg2uGmJHCQ',
+        expires_at: '2027-01-30T00:00:00Z',
+      },
+    ],
+    manifest_sig_alg: 'ed25519',
+    manifest_sig_kid: 'mk_root_vec1',
+    manifest_sig: '833112bc0141887072a3edd4b9efb247793636583990d6e70801bb819f4cab6d7a55a16004a5917479e6b2a52a4af60faea0e85f4d8e04a1b32f17ce11d31c0e',
+    mode: 'optional',
+  };
+  assert.match(buildCanonicalAppCryptoManifest(appCryptoSample), /^adsos-enc-manifest-v1\n1\nak_2026_12_vec1\noptional\n/);
+
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const hdrs = (init?.headers || {}) as Record<string, string>;
+    seenContentTypes.push(String(hdrs['Content-Type'] || ''));
+    if (url.endsWith('/v1/sdk/config')) {
+      return new Response(JSON.stringify({ ok: true, app_crypto: appCryptoSample }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    const parsed = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+    seenBodies.push(parsed);
+    const dec = {
+      requestId: 'req_cc_w15',
+      campaignId: 'cmp_cc_w15',
+      trackers: {
+        impression: 'https://ads.example/v1/imp?rid=req_cc_w15&exp=9&sig=i',
+        viewability: 'https://ads.example/v1/view?rid=req_cc_w15&exp=9&sig=v',
+        click: 'https://ads.example/v1/click?rid=req_cc_w15&exp=9&sig=c',
+      },
+    };
+    if (String(hdrs['Content-Type'] || '').includes('application/vnd.adsos.enc.v1+json')) {
+      return new Response(JSON.stringify({ v: 1, kid: 'ak_2026_12_vec1', nonce: 'n1', ct: JSON.stringify({ ok: true, decision: dec }) }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/vnd.adsos.enc.v1+json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true, decision: dec }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  let sealedPayloadJson = '';
+  const adapter = new AdsosCocosAdapter('https://ads.example', 'br_game', {
+    appId: 'com.demo.cocos',
+    fetchImpl: mockFetch,
+    integrityProvider: () => ({
+      is_emulator: false,
+      is_rooted: false,
+      hook_detected: false,
+      sensor_count: 8,
+      app_bundle_id: 'com.demo.cocos',
+      platform: 'android',
+    }),
+    cryptoEnvelopeHook: {
+      verifyManifest: () => true,
+      sealRequest: async ({ plaintext, config }) => {
+        sealedPayloadJson = plaintext;
+        return {
+          envelopeJson: JSON.stringify({ v: 1, kid: config.active_kid, ct: 'wrapped_ct' }),
+          session: { ok: true },
+        };
+      },
+      openResponse: async ({ envelopeJson }) => JSON.parse(envelopeJson).ct,
+    },
+  });
+
+  await adapter.fetchConfig();
+  assert.equal(adapter.getAppCryptoConfig()?.active_kid, 'ak_2026_12_vec1');
+
+  const res = await adapter.requestRewardedAd({ siteId: 's1', zoneId: 'z1' });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.decision.campaignId, 'cmp_cc_w15');
+  assert.ok(seenContentTypes.includes('application/vnd.adsos.enc.v1+json'));
+  const inner = JSON.parse(sealedPayloadJson) as Record<string, unknown>;
+  assert.equal((inner.mobile_signals as Record<string, unknown>).sensor_count, 8);
+  assert.equal(inner.app_id, 'com.demo.cocos');
+});

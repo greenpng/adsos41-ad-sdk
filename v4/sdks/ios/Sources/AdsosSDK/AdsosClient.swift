@@ -288,12 +288,16 @@ public final class AdsosClient {
         public var keywords: [String]?
         public var userKey: String?
         public var sessionId: String?
+        public var mobileSignals: AdsosDeviceIntegrity.MobileSignals?
+        public var appId: String?
 
         public init(brandId: String? = nil, siteId: String, zoneId: String, publisherId: String? = nil,
                     deviceType: String = "mobile", language: String? = nil, width: Int? = nil,
                     height: Int? = nil, geoCountry: String? = nil, attestation: DeviceAttestation? = nil,
                     consent: Consent = Consent(),
-                    keywords: [String]? = nil, userKey: String? = nil, sessionId: String? = nil) {
+                    keywords: [String]? = nil, userKey: String? = nil, sessionId: String? = nil,
+                    mobileSignals: AdsosDeviceIntegrity.MobileSignals? = nil,
+                    appId: String? = nil) {
             self.brandId = brandId
             self.siteId = siteId
             self.zoneId = zoneId
@@ -308,6 +312,8 @@ public final class AdsosClient {
             self.keywords = keywords
             self.userKey = userKey
             self.sessionId = sessionId
+            self.mobileSignals = mobileSignals
+            self.appId = appId
         }
     }
 
@@ -656,8 +662,25 @@ public final class AdsosClient {
     private var isForeground: Bool = true
     private let rewardClaimLock = NSLock()
     private var claimedRewardRequests = Set<String>()
+    private let cryptoLock = NSLock()
+    private var _appCryptoConfig: AdsosCryptoEnvelope.AppCryptoConfig?
+    private var _clockOffsetMs: Int64 = 0
 
-    public init(endpoint: URL, brandId: String = "", session: URLSession? = nil) throws {
+    public var appId: String
+    public var sdkVersion: String
+    public var pinnedManifestRootPubB64u: String?
+    public var deviceIntegrityCollector: (() -> AdsosDeviceIntegrity.MobileSignals)?
+    public var appAttestManager: AdsosAppAttestManager?
+    public var nowMsProvider: () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    public init(
+        endpoint: URL,
+        brandId: String = "",
+        session: URLSession? = nil,
+        appId: String = "",
+        sdkVersion: String = "ios/4.2.0",
+        pinnedManifestRootPubB64u: String? = nil
+    ) throws {
         guard Self.isSecurePlatformURL(endpoint) else {
             throw AdsosError.insecureEndpoint(
                 "AdsOS platform endpoint requires https:// (loopback http:// allowed only for localhost tests): \(endpoint.absoluteString)"
@@ -666,6 +689,162 @@ public final class AdsosClient {
         self.endpoint = endpoint
         self.brandId = brandId.trimmingCharacters(in: .whitespacesAndNewlines)
         self.session = session ?? Self.makeDefaultSecureSession()
+        self.appId = appId.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.sdkVersion = sdkVersion
+        self.pinnedManifestRootPubB64u = pinnedManifestRootPubB64u
+    }
+
+    @discardableResult
+    public func setAppCryptoConfig(_ config: AdsosCryptoEnvelope.AppCryptoConfig?, verifyManifest: Bool = true) -> Bool {
+        if let cfg = config, verifyManifest, let pinned = pinnedManifestRootPubB64u?.trimmingCharacters(in: .whitespacesAndNewlines), !pinned.isEmpty {
+            guard let pubRaw = try? AdsosCryptoEnvelope.base64UrlDecode(pinned),
+                  AdsosCryptoEnvelope.verifyKeyManifest(cfg, pinnedRootPubRaw: pubRaw) else {
+                return false
+            }
+        }
+        cryptoLock.lock()
+        _appCryptoConfig = config
+        cryptoLock.unlock()
+        return true
+    }
+
+    public func getAppCryptoConfig() -> AdsosCryptoEnvelope.AppCryptoConfig? {
+        cryptoLock.lock()
+        defer { cryptoLock.unlock() }
+        return _appCryptoConfig
+    }
+
+    public func getClockOffsetMs() -> Int64 {
+        cryptoLock.lock()
+        defer { cryptoLock.unlock() }
+        return _clockOffsetMs
+    }
+
+    public func fetchSdkConfig(siteId: String = "", zoneId: String = "", overrideBrandId: String? = nil) async throws -> [String: Any]? {
+        let effectiveBrand = resolveEffectiveBrand(overrideBrandId)
+        var comp = URLComponents(url: endpoint.appendingPathComponent("/v1/sdk/config"), resolvingAgainstBaseURL: false)
+        var items = [URLQueryItem(name: "platform", value: "ios")]
+        if !effectiveBrand.isEmpty { items.append(URLQueryItem(name: "brand_id", value: effectiveBrand)) }
+        if !siteId.isEmpty { items.append(URLQueryItem(name: "site_id", value: siteId)) }
+        if !zoneId.isEmpty { items.append(URLQueryItem(name: "zone_id", value: zoneId)) }
+        comp?.queryItems = items
+        guard let url = comp?.url else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !effectiveBrand.isEmpty {
+            req.setValue(effectiveBrand, forHTTPHeaderField: "X-AdsOS-Brand-ID")
+        }
+        let (data, response) = try await session.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        if let cryptoDict = root["app_crypto"], JSONSerialization.isValidJSONObject(cryptoDict),
+           let cryptoData = try? JSONSerialization.data(withJSONObject: cryptoDict),
+           let parsedCfg = try? JSONDecoder().decode(AdsosCryptoEnvelope.AppCryptoConfig.self, from: cryptoData) {
+            _ = setAppCryptoConfig(parsedCfg, verifyManifest: true)
+        } else {
+            _ = setAppCryptoConfig(nil, verifyManifest: false)
+        }
+        return root
+    }
+
+    private func postProtectedData(
+        path: String,
+        plaintextData: Data,
+        zoneId: String = "",
+        overrideBrandId: String? = nil,
+        appIdOverride: String? = nil,
+        allowRetry: Bool = true
+    ) async throws -> (Data, Int) {
+        let effectiveBrand = resolveEffectiveBrand(overrideBrandId)
+        let effectiveAppId = (appIdOverride?.isEmpty == false ? appIdOverride! : appId).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cfg = getAppCryptoConfig()
+        let activeKey = (cfg?.isEnabled == true) ? cfg?.activeKey() : nil
+
+        var req = URLRequest(url: endpoint.appendingPathComponent(path))
+        req.httpMethod = "POST"
+        req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        if !effectiveBrand.isEmpty {
+            req.setValue(effectiveBrand, forHTTPHeaderField: "X-AdsOS-Brand-ID")
+        }
+
+        var sealed: AdsosCryptoEnvelope.SealedRequest?
+        if let key = activeKey {
+            let tsMs = nowMsProvider() + getClockOffsetMs()
+            let s = try AdsosCryptoEnvelope.sealRequest(
+                plaintext: plaintextData,
+                serverPubB64u: key.pub,
+                kid: key.kid,
+                alg: key.alg,
+                brandId: effectiveBrand,
+                appId: effectiveAppId,
+                zoneId: zoneId,
+                sdkVer: sdkVersion,
+                httpMethod: "POST",
+                httpPath: path,
+                tsMs: tsMs
+            )
+            sealed = s
+            req.setValue(AdsosCryptoEnvelope.mediaType, forHTTPHeaderField: "Content-Type")
+            req.setValue(AdsosCryptoEnvelope.mediaType, forHTTPHeaderField: "Accept")
+            req.httpBody = try JSONEncoder().encode(s.envelope)
+        } else {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = plaintextData
+        }
+
+        defer { sealed?.session.zeroize() }
+
+        let (data, response) = try await session.data(for: req)
+        let httpResp = response as? HTTPURLResponse
+        let status = httpResp?.statusCode ?? 0
+        let respCT = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+
+        if let activeSealed = sealed, allowRetry, status == 401 {
+            let errObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let errCode = (errObj?["error"] as? String) ?? ""
+            if errCode == "app_crypto_clock_skew",
+               let srvMsStr = httpResp?.value(forHTTPHeaderField: AdsosCryptoEnvelope.headerServerTimeMs),
+               let srvMs = Int64(srvMsStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                cryptoLock.lock()
+                _clockOffsetMs = srvMs - nowMsProvider()
+                cryptoLock.unlock()
+                activeSealed.session.zeroize()
+                return try await postProtectedData(
+                    path: path,
+                    plaintextData: plaintextData,
+                    zoneId: zoneId,
+                    overrideBrandId: overrideBrandId,
+                    appIdOverride: appIdOverride,
+                    allowRetry: false
+                )
+            }
+        }
+        if let activeSealed = sealed, allowRetry, status == 409 {
+            let errObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if (errObj?["error"] as? String) == "app_crypto_key_expired" {
+                activeSealed.session.zeroize()
+                _ = try? await fetchSdkConfig(zoneId: zoneId, overrideBrandId: overrideBrandId)
+                return try await postProtectedData(
+                    path: path,
+                    plaintextData: plaintextData,
+                    zoneId: zoneId,
+                    overrideBrandId: overrideBrandId,
+                    appIdOverride: appIdOverride,
+                    allowRetry: false
+                )
+            }
+        }
+
+        if let activeSealed = sealed, !data.isEmpty, respCT.contains(AdsosCryptoEnvelope.mediaType) {
+            let respEnv = try JSONDecoder().decode(AdsosCryptoEnvelope.ResponseWireEnvelope.self, from: data)
+            let decrypted = try AdsosCryptoEnvelope.openResponse(respEnv, session: activeSealed.session, httpStatus: status)
+            return (decrypted, status)
+        }
+        return (data, status)
     }
 
     public func onForeground() { isForeground = true }
@@ -691,42 +870,46 @@ public final class AdsosClient {
     }
 
     public func requestAd(_ input: AdInput) async throws -> AdResult {
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let now = nowMsProvider()
         let requestId = "ios_\(String(now, radix: 36))_\(UUID().uuidString.prefix(8))"
         let effectiveBrand = resolveEffectiveBrand(input.brandId)
+        let effectiveAppId = (input.appId?.isEmpty == false ? input.appId! : (input.attestation?.app_id?.isEmpty == false ? input.attestation!.app_id! : appId))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedMobile = input.mobileSignals ?? deviceIntegrityCollector?()
 
         struct Device: Codable { let type: String; var os: String = "ios"; var language: String?; var width: Int?; var height: Int?; var attestation: DeviceAttestation? }
         struct Geo: Codable { var country: String? }
         struct Body: Codable {
             let requestId: String
             let brand_id: String?
+            let app_id: String?
             let siteId: String
             let zoneId: String
             var publisherId: String?
             var userKey: String?
             var sessionId: String?
             let device: Device
+            let mobile_signals: AdsosDeviceIntegrity.MobileSignals?
             let geo: Geo
             let consent: Consent
             var keywords: [String]?
         }
         let body = Body(requestId: requestId, brand_id: effectiveBrand.isEmpty ? nil : effectiveBrand,
+                        app_id: effectiveAppId.isEmpty ? nil : effectiveAppId,
                         siteId: input.siteId, zoneId: input.zoneId,
                         publisherId: input.publisherId, userKey: input.userKey, sessionId: input.sessionId,
                         device: Device(type: input.deviceType, language: input.language, width: input.width, height: input.height, attestation: input.attestation),
+                        mobile_signals: resolvedMobile,
                         geo: Geo(country: input.geoCountry), consent: input.consent, keywords: input.keywords)
 
-        var req = URLRequest(url: endpoint.appendingPathComponent("/v1/ad/request"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        if !effectiveBrand.isEmpty {
-            req.setValue(effectiveBrand, forHTTPHeaderField: "X-AdsOS-Brand-ID")
-        }
-        req.httpBody = try JSONEncoder().encode(body)
-
-        let (data, response) = try await session.data(for: req)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let bodyData = try JSONEncoder().encode(body)
+        let (data, status) = try await postProtectedData(
+            path: "/v1/ad/request",
+            plaintextData: bodyData,
+            zoneId: input.zoneId,
+            overrideBrandId: effectiveBrand,
+            appIdOverride: effectiveAppId
+        )
         if status == 204 { return .noFill }
         guard status == 200 else { throw URLError(.badServerResponse) }
 
@@ -753,16 +936,11 @@ public final class AdsosClient {
     }
 
     public func postEventsBatchWithResult(_ events: [[String: Any]]) async throws -> BatchTrackResult {
-        var req = URLRequest(url: endpoint.appendingPathComponent("/v1/events/batch"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let effectiveBrand = resolveEffectiveBrand()
-        if !effectiveBrand.isEmpty {
-            req.setValue(effectiveBrand, forHTTPHeaderField: "X-AdsOS-Brand-ID")
-        }
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["events": events])
-        let (data, response) = try await session.data(for: req)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let bodyData = try JSONSerialization.data(withJSONObject: ["events": events])
+        let (data, status) = try await postProtectedData(
+            path: "/v1/events/batch",
+            plaintextData: bodyData
+        )
         var anchorSig = ""
         var firstAt = ""
         if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
@@ -973,13 +1151,6 @@ public final class AdsosClient {
             }
         }
         let evType = eventType ?? ((decision.videoUrl?.isEmpty == false) ? "vast_complete" : "reward_complete")
-        var req = URLRequest(url: endpoint.appendingPathComponent("/v1/events/batch"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let effectiveBrand = resolveEffectiveBrand()
-        if !effectiveBrand.isEmpty {
-            req.setValue(effectiveBrand, forHTTPHeaderField: "X-AdsOS-Brand-ID")
-        }
         let body: [String: Any] = [
             "events": [[
                 "request_id": proof.rid,
@@ -991,9 +1162,11 @@ public final class AdsosClient {
                 "page_visible": isForeground,
             ]]
         ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await session.data(for: req)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let bodyData = try JSONSerialization.data(withJSONObject: body)
+        let (data, status) = try await postProtectedData(
+            path: "/v1/events/batch",
+            plaintextData: bodyData
+        )
         let httpOk = (200..<300).contains(status)
         var explicitClaim: Bool?
         var rewardStatus = ""
@@ -1120,21 +1293,17 @@ public final class AdsosClient {
 
     public func releaseOnNoRender(_ decision: Decision, reason: String = "no_render") async throws -> Int {
         let proof = parseProof(decision.trackers.impression)
-        var req = URLRequest(url: endpoint.appendingPathComponent("/v1/reservations/release"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let effectiveBrand = resolveEffectiveBrand()
-        if !effectiveBrand.isEmpty {
-            req.setValue(effectiveBrand, forHTTPHeaderField: "X-AdsOS-Brand-ID")
-        }
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
+        let bodyData = try JSONSerialization.data(withJSONObject: [
             "request_id": proof.rid,
             "exp": proof.exp,
             "sig": proof.sig,
             "reason": reason,
         ])
-        let (_, response) = try await session.data(for: req)
-        return (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (_, status) = try await postProtectedData(
+            path: "/v1/reservations/release",
+            plaintextData: bodyData
+        )
+        return status
     }
 
     private func injectClickId(_ url: URL, clickId: String?) -> URL {
@@ -1225,26 +1394,87 @@ public final class AdsosClient {
         return DeviceAttestation(kind: "app_attest", token: token, timestamp: Int64(Date().timeIntervalSince1970), appId: appId)
     }
 
+    public func registerAppAttestKey(
+        publisherId: String,
+        appId: String,
+        existingKeyId: String? = nil,
+        manager: AdsosAppAttestManager? = nil
+    ) async throws -> (status: Int, payload: AdsosAppAttestManager.RegistrationPayload) {
+        guard let mgr = manager ?? appAttestManager else {
+            throw AdsosAppAttestError.unsupported
+        }
+        let nonceId = try await requestAttestationChallenge(publisherId: publisherId, appId: appId, keyId: existingKeyId ?? "")
+        let reg = try await mgr.register(existingKeyId: existingKeyId, challenge: Data(nonceId.utf8))
+        let attB64 = reg.attestationObjectBase64
+        let bodyData = try JSONSerialization.data(withJSONObject: [
+            "platform": "ios",
+            "phase": "register",
+            "publisher_id": publisherId,
+            "app_id": appId,
+            "key_id": reg.keyId,
+            "nonce_id": nonceId,
+            "attestation_object": attB64,
+            "client_data_hash": reg.clientDataHashBase64,
+            "token": attB64,
+        ])
+        let (_, status) = try await postProtectedData(
+            path: "/v1/attestation/verify",
+            plaintextData: bodyData,
+            appIdOverride: appId
+        )
+        return (status, reg)
+    }
+
+    public func assertAppAttest(
+        publisherId: String,
+        appId: String,
+        keyId: String,
+        clientData: Data,
+        nonceId: String = "",
+        manager: AdsosAppAttestManager? = nil
+    ) async throws -> (status: Int, payload: AdsosAppAttestManager.AssertionPayload) {
+        guard let mgr = manager ?? appAttestManager else {
+            throw AdsosAppAttestError.unsupported
+        }
+        let assertion = try await mgr.assert(keyId: keyId, clientData: clientData)
+        let asrtB64 = assertion.assertionBase64
+        let bodyData = try JSONSerialization.data(withJSONObject: [
+            "platform": "ios",
+            "phase": "assert",
+            "publisher_id": publisherId,
+            "app_id": appId,
+            "key_id": assertion.keyId,
+            "nonce_id": nonceId,
+            "assertion": asrtB64,
+            "client_data_hash": assertion.clientDataHashBase64,
+            "token": asrtB64,
+        ])
+        let (_, status) = try await postProtectedData(
+            path: "/v1/attestation/verify",
+            plaintextData: bodyData,
+            appIdOverride: appId
+        )
+        return (status, assertion)
+    }
+
     public func requestAttestationChallenge(publisherId: String, appId: String, keyId: String) async throws -> String {
-        var req = URLRequest(url: endpoint.appendingPathComponent("/v1/attestation/challenge"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
+        let bodyData = try JSONSerialization.data(withJSONObject: [
             "platform": "ios",
             "publisher_id": publisherId,
             "app_id": appId,
             "key_id": keyId,
         ])
-        let (data, _) = try await session.data(for: req)
+        let (data, _) = try await postProtectedData(
+            path: "/v1/attestation/challenge",
+            plaintextData: bodyData,
+            appIdOverride: appId
+        )
         let obj = (try JSONSerialization.jsonObject(with: data)) as? [String: Any]
         return (obj?["nonce_id"] as? String) ?? ""
     }
 
     public func verifyAppAttest(publisherId: String, appId: String, keyId: String, nonceId: String, counter: Int64, token: String) async throws -> Int {
-        var req = URLRequest(url: endpoint.appendingPathComponent("/v1/attestation/verify"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
+        let bodyData = try JSONSerialization.data(withJSONObject: [
             "platform": "ios",
             "publisher_id": publisherId,
             "app_id": appId,
@@ -1253,8 +1483,12 @@ public final class AdsosClient {
             "counter": counter,
             "token": token,
         ])
-        let (_, response) = try await session.data(for: req)
-        return (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (_, status) = try await postProtectedData(
+            path: "/v1/attestation/verify",
+            plaintextData: bodyData,
+            appIdOverride: appId
+        )
+        return status
     }
 
     public func sendGameHeartbeat(_ decision: Decision, counterValid: Bool = true, appIdMatch: Bool = true) async throws -> Int {

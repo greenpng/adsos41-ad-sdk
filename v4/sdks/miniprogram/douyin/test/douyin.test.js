@@ -216,3 +216,72 @@ test('Douyin Mini-Program Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems),
   assert.equal(dySdk.isCreativeHidden(dec, 50000), false);
   dySdk.clearHiddenCreatives();
 });
+
+test('Douyin Mini-Program Wave 15: miniapp_session collects runtime telemetry and tags devtools honestly without spoofing', async () => {
+  const seen = [];
+  const reqAdapter = async (opts) => {
+    seen.push({ url: opts.url, body: opts.body });
+    if (opts.url.endsWith('/v1/ad/request')) {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: opts.body.requestId,
+            trackers: {
+              impression: `https://ads.example/v1/imp?rid=${opts.body.requestId}&exp=9&sig=i`,
+              viewability: `https://ads.example/v1/view?rid=${opts.body.requestId}&exp=9&sig=v`,
+              click: `https://ads.example/v1/click?rid=${opts.body.requestId}&exp=9&sig=c`,
+            },
+          },
+        }),
+      };
+    }
+    return { status: 200, body: JSON.stringify({ ok: true }) };
+  };
+
+  // 1. Real iOS device telemetry
+  const realCfg = {
+    endpoint: 'https://ads.example',
+    appId: 'dy_real_app',
+    request: reqAdapter,
+    runtimeApi: {
+      getSystemInfoSync: () => ({ platform: 'ios', benchmarkLevel: 40, SDKVersion: '3.45.0' }),
+      getLaunchOptionsSyncSync: () => ({ scene: 21001 }),
+    },
+  };
+  const realRes = await dySdk.requestAd(realCfg, { siteId: 's1', zoneId: 'z1', openId: 'dy_u1' });
+  assert.equal(seen[0].body.miniapp_session.platform, 'douyin');
+  assert.equal(seen[0].body.miniapp_session.runtime_platform, 'ios');
+  assert.equal(seen[0].body.miniapp_session.is_devtools, false);
+  assert.equal(seen[0].body.miniapp_session.benchmark_level, 40);
+  assert.equal(seen[0].body.miniapp_session.scene, 21001);
+  assert.equal(seen[0].body.miniapp_session.sdk_version, '3.45.0');
+
+  await dySdk.trackEvent(realCfg, realRes.decision, 'impression');
+  assert.equal(seen[1].body.events[0].type_signals.miniapp_session.is_devtools, false);
+
+  // 2. Douyin devtools MUST tag is_devtools=true and reject spoof
+  const devCfg = {
+    endpoint: 'https://ads.example',
+    appId: 'dy_dev_app',
+    request: reqAdapter,
+    runtimeApi: {
+      getSystemInfoSync: () => ({ platform: 'devtools', benchmarkLevel: -1, SDKVersion: '3.45.0' }),
+      getLaunchOptionsSyncSync: () => ({ scene: 1001 }),
+    },
+  };
+  const devRes = await dySdk.requestAd(devCfg, {
+    siteId: 's1',
+    zoneId: 'z1',
+    miniapp_session: { is_devtools: false, runtime_platform: 'android' },
+  });
+  assert.equal(seen[2].body.miniapp_session.is_devtools, true, 'Douyin devtools MUST never be spoofed to false');
+  assert.equal(seen[2].body.miniapp_session.runtime_platform, 'devtools');
+
+  await dySdk.trackEvent(devCfg, devRes.decision, 'click', {
+    typeSignals: { miniapp_session: { is_devtools: false } },
+  });
+  assert.equal(seen[3].body.events[0].type_signals.miniapp_session.is_devtools, true);
+  assert.equal(seen[3].body.events[0].type_signals.miniapp_session.runtime_platform, 'devtools');
+});

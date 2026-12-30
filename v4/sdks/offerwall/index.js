@@ -508,6 +508,7 @@ function normalizeOffer(raw, idx, fallbackCurrency) {
     currency,
     signature: String(r.signature || ''),
     nonce: String(r.nonce || ''),
+    taskStartToken: String(r.taskStartToken || r.task_start_token || '').trim(),
     style: r.style || null,
     reported: Boolean(r.reported)
   };
@@ -714,6 +715,7 @@ function decisionToOffer(decision, reqOpts) {
     payoutMicros: decision.payoutMicros || 0,
     currency: decision.currency || o.currency || 'Coins',
     steps: decision.steps,
+    taskStartToken: String(decision.taskStartToken || decision.task_start_token || '').trim(),
     compliance: decision.compliance || null,
     style: decision.style || null,
     status: 'available'
@@ -756,6 +758,21 @@ function mountOfferwall(container, client, opts) {
   }
 
   const claimedOffersByKey = new Map();
+  const startedTokensByKey = new Map();
+
+  function rememberStartToken(offer, token) {
+    const t = String(token || '').trim();
+    if (!t || !offer) return;
+    offer.taskStartToken = t;
+    if (offer.id) startedTokensByKey.set(offer.id, t);
+    if (offer.taskId) startedTokensByKey.set(offer.taskId, t);
+  }
+
+  for (let i = 0; i < state.offers.length; i++) {
+    if (state.offers[i] && state.offers[i].taskStartToken) {
+      rememberStartToken(state.offers[i], state.offers[i].taskStartToken);
+    }
+  }
 
   async function refresh() {
     if (!client || typeof client.requestOffer !== 'function') {
@@ -803,6 +820,12 @@ function mountOfferwall(container, client, opts) {
         }
         for (let i = 0; i < valid.length; i++) {
           const item = valid[i];
+          if (item.taskStartToken) {
+            rememberStartToken(item, item.taskStartToken);
+          } else {
+            const savedTok = startedTokensByKey.get(item.id) || startedTokensByKey.get(item.taskId) || '';
+            if (savedTok) item.taskStartToken = savedTok;
+          }
           const claimedEv = prevClaimed.has(item.id)
             ? prevClaimed.get(item.id)
             : (prevClaimed.has(item.taskId) ? prevClaimed.get(item.taskId) : null);
@@ -822,9 +845,14 @@ function mountOfferwall(container, client, opts) {
     return state.offers.find((item) => item.id === offerId || item.taskId === offerId) || null;
   }
 
-  function startOffer(offerId) {
+  function startOffer(offerId, startOpts) {
     const offer = findOffer(offerId);
     if (!offer || offer.status === 'claimed') return offer;
+    const so = startOpts || {};
+    const incomingTok = String(so.taskStartToken || so.task_start_token || offer.taskStartToken || '').trim();
+    if (incomingTok) {
+      rememberStartToken(offer, incomingTok);
+    }
     offer.status = 'in_progress';
     if (offer.hideAfterClickSec > 0) {
       recordOfferClickHide(offer);
@@ -837,6 +865,31 @@ function mountOfferwall(container, client, opts) {
     }
     if (typeof o.onOfferStart === 'function') o.onOfferStart(offer);
     return offer;
+  }
+
+  async function beginOffer(offerId, startOpts) {
+    const offer = findOffer(offerId);
+    if (!offer || offer.status === 'claimed') return { offer, startResp: null, taskStartToken: '' };
+    const so = startOpts || {};
+    let startResp = null;
+    let tok = String(so.taskStartToken || so.task_start_token || offer.taskStartToken || '').trim();
+    if (!tok && client && typeof client.startTask === 'function') {
+      startResp = await client.startTask({
+        brandId: o.brandId,
+        publisherId: offer.publisherId || o.publisherId || '',
+        siteId: offer.siteId || o.siteId || '',
+        zoneId: offer.zoneId || o.zoneId || '',
+        campaignId: offer.campaignId || '',
+        requestId: offer.requestId || '',
+        taskId: offer.taskId || '',
+        userId: String(so.userId || o.userId || o.userKey || '').trim()
+      });
+      if (startResp && startResp.taskStartToken) {
+        tok = startResp.taskStartToken;
+      }
+    }
+    startOffer(offerId, { taskStartToken: tok });
+    return { offer, startResp, taskStartToken: tok };
   }
 
   const inFlightOffers = new Map();
@@ -867,6 +920,14 @@ function mountOfferwall(container, client, opts) {
     render();
     const work = (async () => {
       let callbackResp = null;
+      const resolvedStartToken = String(
+        offer.taskStartToken ||
+        startedTokensByKey.get(offer.id) ||
+        startedTokensByKey.get(expectedTaskId) ||
+        ext.taskStartToken ||
+        ext.task_start_token ||
+        ''
+      ).trim();
       try {
         callbackResp = await client.submitTaskCallback({
           brandId: o.brandId,
@@ -874,12 +935,14 @@ function mountOfferwall(container, client, opts) {
           siteId: offer.siteId || o.siteId || '',
           zoneId: offer.zoneId || o.zoneId || '',
           campaignId: offer.campaignId || '',
+          requestId: offer.requestId || '',
           taskId: expectedTaskId,
           userId: uid,
           nonce: ext.nonce || offer.nonce,
           payoutMicros: offer.payoutMicros,
           currency: offer.currency,
-          signature: ext.signature || offer.signature || ''
+          signature: ext.signature || offer.signature || '',
+          taskStartToken: resolvedStartToken
         });
       } catch (_) {
         if (state.verifyingOfferId === offer.id) state.verifyingOfferId = '';
@@ -1044,6 +1107,7 @@ function mountOfferwall(container, client, opts) {
     render,
     refresh,
     startOffer,
+    beginOffer,
     completeOffer,
     reportOffer,
     setTheme(nextTheme) {
@@ -1115,9 +1179,29 @@ class AdsosOfferwallClient {
     return this._post('/v1/ad/request', buildOfferwallAdRequest(o), o.brandId);
   }
 
+  async startTask(opts) {
+    const o = opts || {};
+    const brand = String(o.brandId !== undefined ? o.brandId : this.brandId).trim();
+    const payload = {
+      publisher_id: o.publisherId || '',
+      site_id: o.siteId || '',
+      zone_id: o.zoneId || '',
+      campaign_id: o.campaignId || '',
+      request_id: o.requestId || '',
+      task_id: o.taskId || '',
+      user_id: o.userId || ''
+    };
+    if (brand) payload.brand_id = brand;
+    const res = await this._post('/v1/offerwall/task-start', payload, brand);
+    const body = res && res.body && typeof res.body === 'object' ? res.body : null;
+    const taskStartToken = String((body && (body.task_start_token || body.taskStartToken)) || '').trim();
+    return Object.assign({}, res, { taskStartToken });
+  }
+
   submitTaskCallback(opts) {
     const o = opts || {};
     const brand = String(o.brandId !== undefined ? o.brandId : this.brandId).trim();
+    const taskStartToken = String(o.taskStartToken || o.task_start_token || '').trim();
     const payload = {
       publisher_id: o.publisherId,
       site_id: o.siteId || '',
@@ -1130,6 +1214,8 @@ class AdsosOfferwallClient {
       currency: o.currency || 'USD',
       signature: o.signature || ''
     };
+    if (o.requestId) payload.request_id = String(o.requestId);
+    if (taskStartToken) payload.task_start_token = taskStartToken;
     if (brand) payload.brand_id = brand;
     return this._post('/v1/offerwall/callback', payload, brand);
   }

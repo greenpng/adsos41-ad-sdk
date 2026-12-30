@@ -3,6 +3,19 @@
 // /v1/reservations/release, /v1/public/ad-feedback, /v1/public/cmp/receipt with
 // signed tracker proofs (rid, exp, sig), consent, passback rendering, lifecycle.
 
+import {
+  ADSOS_ENC_MEDIA_TYPE,
+  ADSOS_SERVER_TIME_HEADER,
+  AdsosSecurityBridge,
+  selectActiveAppCryptoKey,
+  type AppCryptoConfig,
+  type MobileSignals,
+  type ResponseWireEnvelope,
+  type SealedRequestEnvelope,
+} from './security-bridge.ts';
+
+export * from './security-bridge.ts';
+
 export interface ConsentSignal {
   region: 'GDPR' | 'GPP' | 'CCPA' | 'PIPL' | 'NONE';
   tcf?: string;
@@ -73,12 +86,14 @@ export const COMPLIANCE_I18N_LABELS: Record<string, {
 
 export interface AdRequestInput {
   brandId?: string;
+  appId?: string;
   siteId: string;
   zoneId: string;
   publisherId?: string;
   userKey?: string;
   sessionId?: string;
   device: { type: 'mobile' | 'tablet'; os?: string; language?: string; width?: number; height?: number; attestation?: DeviceAttestation };
+  mobileSignals?: MobileSignals;
   geo?: { country?: string };
   consent: ConsentSignal;
   keywords?: string[];
@@ -328,6 +343,7 @@ export interface SdkConfigResponse {
     eventsBatch?: string;
     [key: string]: string | undefined;
   };
+  app_crypto?: AppCryptoConfig;
   [key: string]: unknown;
 }
 
@@ -338,6 +354,12 @@ export interface AdsosRnConfig {
   eventsBatchUrl?: string;
   sdkConfig?: SdkConfigResponse | null;
   brandId?: string;
+  appId?: string;
+  sdkVer?: string;
+  pinnedManifestRootPubB64u?: string;
+  securityBridge?: AdsosSecurityBridge;
+  appCryptoConfig?: AppCryptoConfig | null;
+  clockOffsetMs?: number;
   fetchImpl: typeof fetch;
   requestIdPrefix?: string;
   now?: () => number;
@@ -378,6 +400,13 @@ export function resolveEventsBatchUrl(cfg: AdsosRnConfig, sdkConfig?: SdkConfigR
   return `${base}/v1/events/batch`;
 }
 
+function getBridge(cfg: AdsosRnConfig): AdsosSecurityBridge {
+  if (!cfg.securityBridge) {
+    cfg.securityBridge = new AdsosSecurityBridge(null);
+  }
+  return cfg.securityBridge;
+}
+
 export async function fetchSdkConfig(cfg: AdsosRnConfig): Promise<{ status: number; body: SdkConfigResponse | null }> {
   const base = cfg.endpoint.replace(/\/+$/, '');
   const brand = resolveBrandId(cfg);
@@ -387,8 +416,106 @@ export async function fetchSdkConfig(cfg: AdsosRnConfig): Promise<{ status: numb
   const body = (await resp.json().catch(() => null)) as SdkConfigResponse | null;
   if (resp.status >= 200 && resp.status < 300 && body && typeof body === 'object') {
     cfg.sdkConfig = body;
+    if (body.app_crypto && typeof body.app_crypto === 'object') {
+      const pinned = String(cfg.pinnedManifestRootPubB64u || '').trim();
+      if (pinned) {
+        const ok = await getBridge(cfg).verifyKeyManifest(body.app_crypto, pinned);
+        cfg.appCryptoConfig = ok ? body.app_crypto : null;
+      } else {
+        cfg.appCryptoConfig = body.app_crypto;
+      }
+    } else {
+      cfg.appCryptoConfig = null;
+    }
   }
   return { status: resp.status, body };
+}
+
+async function postProtectedJson(
+  cfg: AdsosRnConfig,
+  url: string,
+  httpPath: string,
+  payload: Record<string, unknown>,
+  opts?: { brandId?: string; appId?: string; zoneId?: string; extraHeaders?: Record<string, string>; allowRetry?: boolean },
+): Promise<{ status: number; body: unknown; rawText: string }> {
+  const brand = resolveBrandId(cfg, opts?.brandId);
+  const appId = String(opts?.appId || cfg.appId || '').trim();
+  const zoneId = String(opts?.zoneId || '').trim();
+  const allowRetry = opts?.allowRetry !== false;
+  const activeKey = selectActiveAppCryptoKey(cfg.appCryptoConfig ?? cfg.sdkConfig?.app_crypto ?? null);
+  const headers: Record<string, string> = Object.assign({ 'Content-Type': 'application/json' }, opts?.extraHeaders || {});
+  if (brand) headers['X-AdsOS-Brand-ID'] = brand;
+
+  let sealed: SealedRequestEnvelope | null = null;
+  let wireBody = JSON.stringify(payload);
+
+  if (activeKey) {
+    const nowFn = cfg.now ?? Date.now;
+    const tsMs = nowFn() + (cfg.clockOffsetMs || 0);
+    sealed = await getBridge(cfg).sealRequest({
+      plaintextUtf8: wireBody,
+      serverPubB64u: activeKey.pub,
+      kid: activeKey.kid,
+      alg: activeKey.alg,
+      brandId: brand,
+      appId,
+      zoneId,
+      sdkVer: cfg.sdkVer || 'react-native/4.2.0',
+      httpMethod: 'POST',
+      httpPath,
+      tsMs,
+    });
+    wireBody = JSON.stringify(sealed.envelope);
+    headers['Content-Type'] = ADSOS_ENC_MEDIA_TYPE;
+    headers['Accept'] = ADSOS_ENC_MEDIA_TYPE;
+  }
+
+  try {
+    const resp = await cfg.fetchImpl(url, {
+      method: 'POST',
+      headers,
+      body: wireBody,
+    });
+    const status = resp.status;
+    if (status === 204) {
+      return { status, body: null, rawText: '' };
+    }
+    const respCt = (resp.headers?.get?.('content-type') || '').toLowerCase();
+    const serverTimeHdr = resp.headers?.get?.(ADSOS_SERVER_TIME_HEADER) || '';
+    const rawText = await resp.text();
+    let parsed: unknown = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      parsed = null;
+    }
+
+    if (sealed && allowRetry && status === 401 && serverTimeHdr) {
+      const errCode = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).error : '';
+      const srvMs = Number(serverTimeHdr.trim());
+      if (errCode === 'app_crypto_clock_skew' && Number.isFinite(srvMs)) {
+        cfg.clockOffsetMs = srvMs - (cfg.now ?? Date.now)();
+        sealed.session.zeroize();
+        return postProtectedJson(cfg, url, httpPath, payload, { ...opts, allowRetry: false });
+      }
+    }
+    if (sealed && allowRetry && status === 409) {
+      const errCode = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).error : '';
+      if (errCode === 'app_crypto_key_expired') {
+        sealed.session.zeroize();
+        await fetchSdkConfig(cfg).catch(() => null);
+        return postProtectedJson(cfg, url, httpPath, payload, { ...opts, allowRetry: false });
+      }
+    }
+
+    if (sealed && respCt.includes(ADSOS_ENC_MEDIA_TYPE) && parsed && typeof parsed === 'object') {
+      const decryptedText = await getBridge(cfg).openResponse(parsed as ResponseWireEnvelope, sealed.session, status);
+      return { status, body: decryptedText ? JSON.parse(decryptedText) : null, rawText: decryptedText };
+    }
+    return { status, body: parsed, rawText };
+  } finally {
+    sealed?.session.zeroize();
+  }
 }
 
 function resolveBrandId(cfg: AdsosRnConfig, override?: string): string {
@@ -411,12 +538,9 @@ export async function requestAd(
   const now = (cfg.now ?? Date.now)();
   const base = cfg.endpoint.replace(/\/$/, '');
   const brand = resolveBrandId(cfg, input.brandId);
+  const appId = String(input.appId || input.device?.attestation?.app_id || cfg.appId || '').trim();
   const requestId = `${cfg.requestIdPrefix ?? 'rn'}_${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'Cache-Control': 'no-store',
-  };
-  if (brand) headers['X-AdsOS-Brand-ID'] = brand;
+  const mobileSignals = input.mobileSignals ?? (cfg.securityBridge ? await cfg.securityBridge.collectMobileSignals() : null);
   const payload: Record<string, unknown> = {
     requestId,
     siteId: input.siteId,
@@ -433,14 +557,17 @@ export async function requestAd(
     keywords: input.keywords,
   };
   if (brand) payload.brand_id = brand;
-  const resp = await cfg.fetchImpl(`${base}/v1/ad/request`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
+  if (appId) payload.app_id = appId;
+  if (mobileSignals) payload.mobile_signals = mobileSignals;
+  const resp = await postProtectedJson(cfg, `${base}/v1/ad/request`, '/v1/ad/request', payload, {
+    brandId: brand,
+    appId,
+    zoneId: input.zoneId,
+    extraHeaders: { 'Cache-Control': 'no-store' },
   });
   if (resp.status === 204) return { filled: false };
   if (resp.status !== 200) throw new Error(`ad request failed: HTTP ${resp.status}`);
-  const body = (await resp.json()) as {
+  const body = (resp.body || {}) as {
     fill?: boolean;
     passback?: boolean;
     passback_html?: string;
@@ -468,15 +595,8 @@ export async function postEventsBatchWithResult(
   cfg: AdsosRnConfig,
   events: Array<Record<string, unknown>>,
 ): Promise<{ status: number; viewAnchorSig: string; firstViewableAt: string }> {
-  const brand = resolveBrandId(cfg);
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (brand) headers['X-AdsOS-Brand-ID'] = brand;
-  const resp = await cfg.fetchImpl(resolveEventsBatchUrl(cfg), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ events }),
-  });
-  const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+  const resp = await postProtectedJson(cfg, resolveEventsBatchUrl(cfg), '/v1/events/batch', { events });
+  const body = (resp.body && typeof resp.body === 'object' ? resp.body : null) as Record<string, unknown> | null;
   let viewAnchorSig = '';
   let firstViewableAt = '';
   if (body) {
@@ -506,13 +626,11 @@ export async function releaseOnNoRender(cfg: AdsosRnConfig, decision: Decision, 
   if (decision.passback) return 204;
   const base = cfg.endpoint.replace(/\/$/, '');
   const proof = parseTrackerProof(decision.trackers.impression);
-  const brand = resolveBrandId(cfg);
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (brand) headers['X-AdsOS-Brand-ID'] = brand;
-  const resp = await cfg.fetchImpl(`${base}/v1/reservations/release`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ request_id: proof.rid, exp: proof.exp, sig: proof.sig, reason }),
+  const resp = await postProtectedJson(cfg, `${base}/v1/reservations/release`, '/v1/reservations/release', {
+    request_id: proof.rid,
+    exp: proof.exp,
+    sig: proof.sig,
+    reason,
   });
   return resp.status;
 }
@@ -1069,20 +1187,19 @@ export async function requestAttestationChallenge(
   input: { platform: string; publisherId: string; appId: string; keyId?: string },
 ): Promise<{ status: number; nonceId: string; body: Record<string, unknown> | null }> {
   const base = cfg.endpoint.replace(/\/$/, '');
-  const brand = resolveBrandId(cfg);
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (brand) headers['X-AdsOS-Brand-ID'] = brand;
-  const resp = await cfg.fetchImpl(`${base}/v1/attestation/challenge`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
+  const resp = await postProtectedJson(
+    cfg,
+    `${base}/v1/attestation/challenge`,
+    '/v1/attestation/challenge',
+    {
       platform: input.platform,
       publisher_id: input.publisherId,
       app_id: input.appId,
       ...(input.keyId ? { key_id: input.keyId } : {}),
-    }),
-  });
-  const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+    },
+    { appId: input.appId },
+  );
+  const body = (resp.body && typeof resp.body === 'object' ? resp.body : null) as Record<string, unknown> | null;
   return { status: resp.status, nonceId: String(body?.nonce_id || ''), body };
 }
 
@@ -1091,13 +1208,11 @@ export async function verifyAttestation(
   input: { platform: string; publisherId: string; appId: string; nonceId: string; token: string; counter?: number; keyId?: string },
 ): Promise<{ status: number; body: Record<string, unknown> | null; attestation: DeviceAttestation }> {
   const base = cfg.endpoint.replace(/\/$/, '');
-  const brand = resolveBrandId(cfg);
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (brand) headers['X-AdsOS-Brand-ID'] = brand;
-  const resp = await cfg.fetchImpl(`${base}/v1/attestation/verify`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
+  const resp = await postProtectedJson(
+    cfg,
+    `${base}/v1/attestation/verify`,
+    '/v1/attestation/verify',
+    {
       platform: input.platform,
       publisher_id: input.publisherId,
       app_id: input.appId,
@@ -1105,9 +1220,10 @@ export async function verifyAttestation(
       token: input.token,
       ...(typeof input.counter === 'number' ? { counter: input.counter } : {}),
       ...(input.keyId ? { key_id: input.keyId } : {}),
-    }),
-  });
-  const body = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
+    },
+    { appId: input.appId },
+  );
+  const body = (resp.body && typeof resp.body === 'object' ? resp.body : null) as Record<string, unknown> | null;
   const kind: DeviceAttestation['kind'] = input.platform === 'ios' || input.platform === 'apple_app_attest' ? 'app_attest' : 'play_integrity';
   return {
     status: resp.status,

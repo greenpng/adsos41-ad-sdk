@@ -24,6 +24,7 @@ namespace Adsos.Sdk.Core
         public const string PathCmpReceipt = "/v1/public/cmp/receipt";
         public const string PathAttestationChallenge = "/v1/attestation/challenge";
         public const string PathAttestationVerify = "/v1/attestation/verify";
+        public const string PathSdkConfig = "/v1/sdk/config";
 
         private static readonly Regex ScriptTagRegex = new Regex("<script\\b[^>]*>[\\s\\S]*?</script>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex InlineHandlerRegex = new Regex("\\s+on[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -73,13 +74,16 @@ namespace Adsos.Sdk.Core
             string requestId, string siteId, string zoneId, string publisherId,
             string deviceType, string language, int? screenWidth, int? screenHeight,
             string geoCountry, ConsentData consent, string[] keywords, string userKey,
-            string brandId = "", string attestationKind = null, string attestationToken = null)
+            string brandId = "", string attestationKind = null, string attestationToken = null,
+            string mobileSignalsJson = null, string appId = null)
         {
             var effectiveBrand = string.IsNullOrWhiteSpace(brandId) ? "" : brandId.Trim();
             var sb = new StringBuilder("{");
             sb.Append("\"requestId\":\"").Append(JsonEscape(requestId)).Append("\",");
             if (!string.IsNullOrEmpty(effectiveBrand))
                 sb.Append("\"brand_id\":\"").Append(JsonEscape(effectiveBrand)).Append("\",");
+            if (!string.IsNullOrWhiteSpace(appId))
+                sb.Append("\"app_id\":\"").Append(JsonEscape(appId.Trim())).Append("\",");
             sb.Append("\"siteId\":\"").Append(JsonEscape(siteId)).Append("\",");
             sb.Append("\"zoneId\":\"").Append(JsonEscape(zoneId)).Append("\",");
             if (!string.IsNullOrEmpty(publisherId))
@@ -96,6 +100,8 @@ namespace Adsos.Sdk.Core
             if (!string.IsNullOrEmpty(attestationKind) && !string.IsNullOrEmpty(attestationToken))
                 sb.Append(",\"attestation\":{\"kind\":\"").Append(JsonEscape(attestationKind)).Append("\",\"token\":\"").Append(JsonEscape(attestationToken)).Append("\"}");
             sb.Append("},");
+            if (!string.IsNullOrWhiteSpace(mobileSignalsJson))
+                sb.Append("\"mobile_signals\":").Append(mobileSignalsJson.Trim()).Append(",");
             sb.Append("\"geo\":{\"country\":\"").Append(JsonEscape(geoCountry ?? "")).Append("\"},");
             sb.Append("\"consent\":").Append(BuildConsentJson(consent));
             if (keywords != null && keywords.Length > 0)

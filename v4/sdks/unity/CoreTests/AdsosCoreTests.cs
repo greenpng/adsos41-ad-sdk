@@ -265,5 +265,113 @@ namespace Adsos.Sdk.Core.Tests
             Assert.Equal(500, state.RewardItem.amount);
             Assert.False(state.TickSecond());
         }
+
+        [Fact]
+        public void AdsosCryptoEnvelope_MatchesExactP256GoldenVectorAndEd25519Manifest()
+        {
+            const string serverDHex = "bc897f89807531bf015b2a121b65724f31d833b7918083987912486313ff05d4";
+            const string serverPubHex = "0423930d5551ee1d9ebe27f4656ef7c5d6e37c6e36ac4622023b35878b18996aec742aab32f27b3dadc696c598d412d25270b626cf961d5719dca836b869891c24";
+            const string serverPubB64u = "BCOTDVVR7h2evif0ZW73xdbjfG42rEYiAjs1h4sYmWrsdCqrMvJ7Pa3GlsWY1BLSUnC2Js-WHVcZ3Kg2uGmJHCQ";
+            const string clientDHex = "894bd35d4aefced576480ef151420dd8f120a89186966166cdf790ab934a8855";
+            const string clientPubHex = "04e95d1fe12c6ece85bb71dd42c4b8698564995b7439e5f7b51342c957bbbc14e934aec9d0871ad7140df898a64be5608c4b005faf9b54775b34e9a7575568c6d5";
+            const string clientPubB64u = "BOldH-Esbs6Fu3HdQsS4aYVkmVt0OeX3tRNCyVe7vBTpNK7J0Ica1xQN-JimS-VgjEsAX6-bVHdbNOmnV1VoxtU";
+            const string nonceHex = "00112233445566778899aabbccddeeff";
+            const string nonceB64u = "ABEiM0RVZneImaq7zN3u_w";
+
+            var serverPubRaw = AdsosCryptoEnvelope.HexToBytes(serverPubHex);
+            var serverDRaw = AdsosCryptoEnvelope.HexToBytes(serverDHex);
+            var clientDRaw = AdsosCryptoEnvelope.HexToBytes(clientDHex);
+            var clientPubRaw = AdsosCryptoEnvelope.HexToBytes(clientPubHex);
+            var nonceRaw = AdsosCryptoEnvelope.HexToBytes(nonceHex);
+
+            var meta = new AdsosCryptoEnvelope.RequestEnvelopeMeta
+            {
+                Kid = "ak_2026_12_vec1",
+                Alg = AdsosCryptoEnvelope.AlgP256,
+                BrandId = "br_vec_alpha",
+                AppId = "com.example.adsos.vec",
+                ZoneId = "zn_app_vec_01",
+                SdkVer = "android/4.2.0",
+                TsMs = 1798608000000L,
+                NonceB64u = nonceB64u,
+                HttpMethod = "POST",
+                HttpPath = "/v1/ad/request"
+            };
+
+            const string expectedReqAad = "adsos-enc-v1|req|ak_2026_12_vec1|P256-HKDF-SHA256-AES256GCM|br_vec_alpha|com.example.adsos.vec|zn_app_vec_01|1798608000000|ABEiM0RVZneImaq7zN3u_w|android/4.2.0|POST|/v1/ad/request";
+            Assert.Equal(expectedReqAad, AdsosCryptoEnvelope.BuildRequestAadString(meta));
+
+            const string reqPlaintext = "{\"brand_id\":\"br_vec_alpha\",\"app_id\":\"com.example.adsos.vec\",\"zone_id\":\"zn_app_vec_01\",\"publisher_type\":\"mobile_app\",\"format\":\"300x250\",\"request_id\":\"req_vec_app_001\"}";
+            const string expectedReqCt = "0GvV_0e0wPEo15fpJLng7IcPTQh2p_iV7N2-10KVC5pdQOdiH84AvG5JAfhNbBQCjaCKXIPefTTH3mxCmnhCBgPX8U1mErzi4Ql75Oc09f_Bj0x7W_Ptp1Aa1bnqqYHltrPDtzHN1CmXLt4INIyQhIZYQK5Np4wOMaEhjf54QBXifsW9OBw2-eupX7xgsGHcP_ZT6efT0dDjdoNC6dMsayi9FnCZYqVL_4wGl6_rQaA1FfV6aQ8";
+
+            var sealedReq = AdsosCryptoEnvelope.SealRequestDeterministic(reqPlaintext, serverPubRaw, clientDRaw, clientPubRaw, nonceRaw, meta);
+            Assert.Equal("e601ebd11a1bd3ad6498aa0e2e77e76dea5974af40f113aa95a56b904eabf46c", AdsosCryptoEnvelope.BytesToHex(sealedReq.Derived.SharedZ));
+            Assert.Equal("0fcc775fb21376bce135c454d7caa36daf9ce114fe865ec524a48cf91c1acaa0", AdsosCryptoEnvelope.BytesToHex(sealedReq.Derived.Salt));
+            Assert.Equal("1a6d01ab05efe716076625bcff441492c072f458b2d99126751bcf99aa1c8af5", AdsosCryptoEnvelope.BytesToHex(sealedReq.Derived.Prk));
+            Assert.Equal("3c09ed06777ecce2375ea71e7cddb70ab9223f9eda28895f11ca0810e15fda86", AdsosCryptoEnvelope.BytesToHex(sealedReq.Derived.ReqKey));
+            Assert.Equal("fac780490aedf0b60fedba95", AdsosCryptoEnvelope.BytesToHex(sealedReq.Derived.ReqIv));
+            Assert.Equal("ed274b7f07adba3a74b1109b288240890d41863f25af37a547d47796a4f072fd", AdsosCryptoEnvelope.BytesToHex(sealedReq.Derived.RespKey));
+            Assert.Equal("93ad5f17988a3a393645cbc9", AdsosCryptoEnvelope.BytesToHex(sealedReq.Derived.RespIv));
+            Assert.Equal(clientPubB64u, sealedReq.EpkB64u);
+            Assert.Equal(expectedReqCt, sealedReq.CtB64u);
+
+            var (openedReq, serverDerived) = AdsosCryptoEnvelope.OpenRequestForTest(meta, sealedReq.EpkB64u, sealedReq.CtB64u, serverDRaw, serverPubRaw);
+            Assert.Equal(reqPlaintext, openedReq);
+
+            const string respPlaintext = "{\"request_id\":\"req_vec_app_001\",\"fill\":true,\"creative_id\":\"cr_vec_001\",\"format\":\"300x250\"}";
+            const string expectedRespCt = "njRsg_42yUxOC10YEsEgLHY2sU6JgiUgk8Zn0ZhqrwsUY7_xu-pc8nQlit_DHSq4eipldCtZOvLt4mT42e_9EK5MmTJSz9L87HOnSOFQuvvncbPcD77PJ0GyUQSRrWfmL-G4uHcyUa-fpw";
+            var respCt = AdsosCryptoEnvelope.SealResponseCtForTest(respPlaintext, serverDerived, "ak_2026_12_vec1", "br_vec_alpha", "com.example.adsos.vec", nonceB64u, 200);
+            Assert.Equal(expectedRespCt, respCt);
+
+            var openedResp = AdsosCryptoEnvelope.OpenResponse("ak_2026_12_vec1", nonceB64u, respCt, sealedReq.Session, 200);
+            Assert.Equal(respPlaintext, openedResp);
+            Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() =>
+                AdsosCryptoEnvelope.OpenResponse("ak_2026_12_vec1", nonceB64u, respCt, sealedReq.Session, 201));
+            sealedReq.Session.Zeroize();
+
+            // Ed25519 manifest golden vector verification
+            var cfg = new AdsosCryptoEnvelope.AppCryptoConfig
+            {
+                version = 1,
+                active_kid = "ak_2026_12_vec1",
+                keys = new System.Collections.Generic.List<AdsosCryptoEnvelope.AppCryptoKey>
+                {
+                    new AdsosCryptoEnvelope.AppCryptoKey
+                    {
+                        kid = "ak_2026_12_vec1",
+                        alg = AdsosCryptoEnvelope.AlgP256,
+                        pub = serverPubB64u,
+                        expires_at = "2027-01-30T00:00:00Z"
+                    }
+                },
+                manifest_sig_alg = "ed25519",
+                manifest_sig_kid = "mk_root_vec1",
+                manifest_sig = "833112bc0141887072a3edd4b9efb247793636583990d6e70801bb819f4cab6d7a55a16004a5917479e6b2a52a4af60faea0e85f4d8e04a1b32f17ce11d31c0e",
+                mode = "optional"
+            };
+            var rootPubRaw = AdsosCryptoEnvelope.Base64UrlDecode("0KPV9MguM83_CjWQJV2vPDtjlzIgzhd9Bid1pMtW5Z0");
+            Assert.True(AdsosCryptoEnvelope.VerifyKeyManifest(cfg, rootPubRaw));
+            cfg.mode = "strict";
+            Assert.False(AdsosCryptoEnvelope.VerifyKeyManifest(cfg, rootPubRaw));
+        }
+
+        [Fact]
+        public void DeviceIntegrity_SerializesMobileSignalsIntoAdRequestBody()
+        {
+            var emu = AdsosDeviceIntegrity.BuildFallbackSignals("com.example.game", "Google SwiftShader");
+            Assert.True(emu.is_emulator);
+            Assert.True(emu.gl_renderer_suspicious);
+
+            var clean = AdsosDeviceIntegrity.BuildFallbackSignals("com.example.game", "Apple A17 Pro GPU");
+            Assert.False(clean.is_emulator);
+
+            var body = AdsosCore.BuildRequestBody(
+                "unity_sig_1", "s1", "z1", "p1", "mobile", "en", 1080, 1920, "US",
+                new ConsentData { region = "NONE" }, null, "", "br_1", null, null, clean.ToJson(), "com.example.game");
+            using var doc = JsonDocument.Parse(body);
+            Assert.Equal("com.example.game", doc.RootElement.GetProperty("app_id").GetString());
+            Assert.False(doc.RootElement.GetProperty("mobile_signals").GetProperty("is_emulator").GetBoolean());
+            Assert.Equal("com.example.game", doc.RootElement.GetProperty("mobile_signals").GetProperty("app_bundle_id").GetString());
+        }
     }
 }

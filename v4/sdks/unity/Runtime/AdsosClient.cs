@@ -106,6 +106,50 @@ namespace Adsos.Sdk
         public AdsosDecision decision;
     }
 
+    [Serializable]
+    internal sealed class AdsosSdkConfigAppCryptoKeyJson
+    {
+        public string kid;
+        public string alg;
+        public string pub;
+        public string expires_at;
+    }
+
+    [Serializable]
+    internal sealed class AdsosSdkConfigAppCryptoJson
+    {
+        public int version;
+        public string active_kid;
+        public AdsosSdkConfigAppCryptoKeyJson[] keys;
+        public string manifest_sig_alg;
+        public string manifest_sig_kid;
+        public string manifest_sig;
+        public string[] spki_pins_sha256;
+        public string mode;
+    }
+
+    [Serializable]
+    internal sealed class AdsosSdkConfigResponseJson
+    {
+        public bool ok;
+        public AdsosSdkConfigAppCryptoJson app_crypto;
+    }
+
+    [Serializable]
+    internal sealed class AdsosEncResponseEnvelopeJson
+    {
+        public int v;
+        public string kid;
+        public string nonce;
+        public string ct;
+    }
+
+    [Serializable]
+    internal sealed class AdsosErrorResponseJson
+    {
+        public string error;
+    }
+
     /// <summary>
     /// AdsOS 4.0 Unity runtime client wrapping AdsosCore over UnityWebRequest.
     /// Targets /v1/ad/request, /v1/events/batch, /v1/vast, /v1/vast/event,
@@ -115,10 +159,211 @@ namespace Adsos.Sdk
     {
         public string endpoint = "";
         public string brandId = "";
+        public string appId = "";
+        public string sdkVersion = "unity/4.2.0";
+        public string pinnedManifestRootPubB64u = "";
         public int timeoutSeconds = 8;
 
         private bool _isForeground = true;
         private readonly HashSet<string> claimedRewardRequests = new HashSet<string>();
+        private AdsosCryptoEnvelope.AppCryptoConfig _appCryptoConfig;
+        private long _clockOffsetMs;
+
+        public bool SetAppCryptoConfig(AdsosCryptoEnvelope.AppCryptoConfig config, bool verifyManifest = true)
+        {
+            if (config == null)
+            {
+                _appCryptoConfig = null;
+                return true;
+            }
+            if (verifyManifest && !string.IsNullOrWhiteSpace(pinnedManifestRootPubB64u))
+            {
+                byte[] rootPub;
+                try { rootPub = AdsosCryptoEnvelope.Base64UrlDecode(pinnedManifestRootPubB64u); }
+                catch { return false; }
+                if (!AdsosCryptoEnvelope.VerifyKeyManifest(config, rootPub)) return false;
+            }
+            _appCryptoConfig = config;
+            return true;
+        }
+
+        public AdsosCryptoEnvelope.AppCryptoConfig GetAppCryptoConfig() => _appCryptoConfig;
+
+        public IEnumerator FetchSdkConfig(string siteId = "", string zoneId = "", Action<bool> onDone = null)
+        {
+            var baseUrl = (endpoint ?? "").TrimEnd('/');
+            var effectiveBrand = string.IsNullOrWhiteSpace(brandId) ? "" : brandId.Trim();
+            var url = baseUrl + AdsosCore.PathSdkConfig + "?platform=unity";
+            if (!string.IsNullOrEmpty(effectiveBrand)) url += "&brand_id=" + Uri.EscapeDataString(effectiveBrand);
+            if (!string.IsNullOrEmpty(siteId)) url += "&site_id=" + Uri.EscapeDataString(siteId);
+            if (!string.IsNullOrEmpty(zoneId)) url += "&zone_id=" + Uri.EscapeDataString(zoneId);
+            using (var req = UnityWebRequest.Get(url))
+            {
+                req.SetRequestHeader("Accept", "application/json");
+                if (!string.IsNullOrEmpty(effectiveBrand))
+                    req.SetRequestHeader("X-AdsOS-Brand-ID", effectiveBrand);
+                req.timeout = timeoutSeconds > 0 ? timeoutSeconds : 8;
+                yield return req.SendWebRequest();
+                if (req.result != UnityWebRequest.Result.Success || req.responseCode < 200 || req.responseCode >= 300)
+                {
+                    onDone?.Invoke(false);
+                    yield break;
+                }
+                var parsed = JsonUtility.FromJson<AdsosSdkConfigResponseJson>(req.downloadHandler.text);
+                if (parsed != null && parsed.app_crypto != null && !string.IsNullOrEmpty(parsed.app_crypto.active_kid))
+                {
+                    var cfg = new AdsosCryptoEnvelope.AppCryptoConfig
+                    {
+                        version = parsed.app_crypto.version > 0 ? parsed.app_crypto.version : 1,
+                        active_kid = parsed.app_crypto.active_kid ?? "",
+                        manifest_sig_alg = parsed.app_crypto.manifest_sig_alg ?? "",
+                        manifest_sig_kid = parsed.app_crypto.manifest_sig_kid ?? "",
+                        manifest_sig = parsed.app_crypto.manifest_sig ?? "",
+                        mode = parsed.app_crypto.mode ?? "off",
+                        keys = new List<AdsosCryptoEnvelope.AppCryptoKey>(),
+                        spki_pins_sha256 = new List<string>()
+                    };
+                    if (parsed.app_crypto.keys != null)
+                    {
+                        foreach (var k in parsed.app_crypto.keys)
+                        {
+                            if (k != null && !string.IsNullOrEmpty(k.kid) && !string.IsNullOrEmpty(k.pub))
+                            {
+                                cfg.keys.Add(new AdsosCryptoEnvelope.AppCryptoKey
+                                {
+                                    kid = k.kid,
+                                    alg = k.alg ?? "",
+                                    pub = k.pub,
+                                    expires_at = k.expires_at ?? ""
+                                });
+                            }
+                        }
+                    }
+                    if (parsed.app_crypto.spki_pins_sha256 != null)
+                        cfg.spki_pins_sha256.AddRange(parsed.app_crypto.spki_pins_sha256);
+                    bool ok = SetAppCryptoConfig(cfg, verifyManifest: true);
+                    onDone?.Invoke(ok);
+                    yield break;
+                }
+                _appCryptoConfig = null;
+                onDone?.Invoke(true);
+            }
+        }
+
+        private sealed class ProtectedHttpResult
+        {
+            public long responseCode;
+            public bool isSuccess;
+            public string error;
+            public string text;
+        }
+
+        private IEnumerator SendProtectedPost(
+            string path,
+            string plaintextJson,
+            string zoneId,
+            Action<ProtectedHttpResult> onComplete,
+            bool allowRetry = true)
+        {
+            var baseUrl = (endpoint ?? "").TrimEnd('/');
+            var effectiveBrand = string.IsNullOrWhiteSpace(brandId) ? "" : brandId.Trim();
+            var effectiveAppId = !string.IsNullOrWhiteSpace(appId) ? appId.Trim() : Application.identifier;
+            var activeKey = (_appCryptoConfig != null && _appCryptoConfig.IsEnabled()) ? _appCryptoConfig.ActiveKey() : null;
+
+            AdsosCryptoEnvelope.SealedRequest sealedReq = null;
+            string wireBody = plaintextJson;
+            string contentType = "application/json";
+            if (activeKey != null)
+            {
+                long tsMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + _clockOffsetMs;
+                sealedReq = AdsosCryptoEnvelope.SealRequest(
+                    plaintextJson,
+                    activeKey.pub,
+                    activeKey.kid,
+                    effectiveBrand,
+                    effectiveAppId ?? "",
+                    zoneId ?? "",
+                    sdkVersion ?? "unity/4.2.0",
+                    "POST",
+                    path,
+                    tsMs);
+                wireBody = sealedReq.EnvelopeJson;
+                contentType = AdsosCryptoEnvelope.MediaType;
+            }
+
+            long code = 0;
+            bool ok = false;
+            string err = "";
+            string respText = "";
+            string respCt = "";
+            string serverTimeHdr = "";
+            try
+            {
+                using (var req = new UnityWebRequest(baseUrl + path, UnityWebRequest.kHttpVerbPOST))
+                {
+                    req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(wireBody));
+                    req.downloadHandler = new DownloadHandlerBuffer();
+                    req.SetRequestHeader("Content-Type", contentType);
+                    req.SetRequestHeader("Cache-Control", "no-store");
+                    if (sealedReq != null)
+                        req.SetRequestHeader("Accept", AdsosCryptoEnvelope.MediaType);
+                    if (!string.IsNullOrEmpty(effectiveBrand))
+                        req.SetRequestHeader("X-AdsOS-Brand-ID", effectiveBrand);
+                    req.timeout = timeoutSeconds > 0 ? timeoutSeconds : 8;
+                    yield return req.SendWebRequest();
+                    code = req.responseCode;
+                    ok = req.result == UnityWebRequest.Result.Success;
+                    err = req.error ?? "";
+                    respText = req.downloadHandler != null ? (req.downloadHandler.text ?? "") : "";
+                    respCt = req.GetResponseHeader("Content-Type") ?? "";
+                    serverTimeHdr = req.GetResponseHeader(AdsosCryptoEnvelope.HeaderServerTimeMs) ?? "";
+                }
+
+                if (sealedReq != null && allowRetry && code == 401 && !string.IsNullOrEmpty(serverTimeHdr))
+                {
+                    var errObj = JsonUtility.FromJson<AdsosErrorResponseJson>(respText);
+                    if (errObj != null && errObj.error == "app_crypto_clock_skew" && long.TryParse(serverTimeHdr.Trim(), out long srvMs))
+                    {
+                        _clockOffsetMs = srvMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        sealedReq.Session.Zeroize();
+                        yield return SendProtectedPost(path, plaintextJson, zoneId, onComplete, allowRetry: false);
+                        yield break;
+                    }
+                }
+                if (sealedReq != null && allowRetry && code == 409)
+                {
+                    var errObj = JsonUtility.FromJson<AdsosErrorResponseJson>(respText);
+                    if (errObj != null && errObj.error == "app_crypto_key_expired")
+                    {
+                        sealedReq.Session.Zeroize();
+                        yield return FetchSdkConfig("", zoneId, null);
+                        yield return SendProtectedPost(path, plaintextJson, zoneId, onComplete, allowRetry: false);
+                        yield break;
+                    }
+                }
+
+                if (sealedReq != null && !string.IsNullOrEmpty(respText) && respCt.IndexOf(AdsosCryptoEnvelope.MediaType, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    var env = JsonUtility.FromJson<AdsosEncResponseEnvelopeJson>(respText);
+                    if (env != null && !string.IsNullOrEmpty(env.ct))
+                    {
+                        respText = AdsosCryptoEnvelope.OpenResponse(env.kid ?? "", env.nonce ?? "", env.ct, sealedReq.Session, (int)code);
+                    }
+                }
+            }
+            finally
+            {
+                sealedReq?.Session?.Zeroize();
+            }
+
+            onComplete?.Invoke(new ProtectedHttpResult
+            {
+                responseCode = code,
+                isSuccess = ok,
+                error = err,
+                text = respText
+            });
+        }
 
         private void OnApplicationPause(bool pauseStatus)
         {
@@ -139,72 +384,65 @@ namespace Adsos.Sdk
             string attestationToken = null,
             string attestationPlatform = "")
         {
-            var baseUrl = (endpoint ?? "").TrimEnd('/');
             var requestId = AdsosCore.NewRequestId("unity");
             var attestationKind = AdsosCore.MapPlatformToAttestationKind(attestationPlatform);
             var effectiveBrand = string.IsNullOrWhiteSpace(brandId) ? "" : brandId.Trim();
+            var effectiveAppId = !string.IsNullOrWhiteSpace(appId) ? appId.Trim() : Application.identifier;
+            var mobileSignalsJson = AdsosDeviceIntegrity.CollectMobileSignalsJson(effectiveAppId ?? "");
             var body = AdsosCore.BuildRequestBody(
                 requestId, siteId, zoneId, publisherId,
                 "mobile", Application.systemLanguage.ToString(),
                 Screen.width, Screen.height, geoCountry, consent, keywords, userKey,
-                effectiveBrand, attestationKind, attestationToken);
+                effectiveBrand, attestationKind, attestationToken, mobileSignalsJson, effectiveAppId);
 
-            using (var req = new UnityWebRequest(baseUrl + AdsosCore.PathAdRequest, UnityWebRequest.kHttpVerbPOST))
+            ProtectedHttpResult httpRes = null;
+            yield return SendProtectedPost(AdsosCore.PathAdRequest, body, zoneId, r => httpRes = r);
+            if (httpRes == null)
             {
-                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));
-                req.downloadHandler = new DownloadHandlerBuffer();
-                req.SetRequestHeader("Content-Type", "application/json");
-                req.SetRequestHeader("Cache-Control", "no-store");
-                if (!string.IsNullOrEmpty(effectiveBrand))
-                {
-                    req.SetRequestHeader("X-AdsOS-Brand-ID", effectiveBrand);
-                }
-                req.timeout = timeoutSeconds > 0 ? timeoutSeconds : 8;
-
-                yield return req.SendWebRequest();
-
-                if (req.responseCode == 204)
-                {
-                    onNoFill?.Invoke();
-                    yield break;
-                }
-                if (req.result != UnityWebRequest.Result.Success || req.responseCode != 200)
-                {
-                    onError?.Invoke(string.IsNullOrEmpty(req.error) ? ("HTTP " + req.responseCode) : req.error);
-                    yield break;
-                }
-                var rawJson = req.downloadHandler.text;
-                var wrapper = JsonUtility.FromJson<AdsosDecisionWrapper>(rawJson);
-                if (wrapper == null)
-                {
-                    onError?.Invoke("malformed_decision");
-                    yield break;
-                }
-                var isPassback = wrapper.passback ||
-                                 (wrapper.decision != null && (wrapper.decision.passback || !string.IsNullOrEmpty(wrapper.decision.passbackHtml))) ||
-                                 (!wrapper.fill && !string.IsNullOrEmpty(wrapper.passback_html));
-                if (isPassback)
-                {
-                    var pbHtml = !string.IsNullOrEmpty(wrapper.passback_html)
-                        ? wrapper.passback_html
-                        : (wrapper.decision?.passbackHtml ?? "");
-                    var pbDecision = wrapper.decision ?? new AdsosDecision();
-                    pbDecision.passback = true;
-                    pbDecision.passbackHtml = AdsosCore.SanitizePassbackHtml(pbHtml);
-                    if (string.IsNullOrEmpty(pbDecision.reason)) pbDecision.reason = wrapper.reason;
-                    onFilled?.Invoke(pbDecision);
-                    yield break;
-                }
-                if (wrapper.decision == null || wrapper.decision.trackers == null)
-                {
-                    onError?.Invoke("malformed_decision");
-                    yield break;
-                }
-                wrapper.decision.rawStyleJson = AdsosStyleTokens.ExtractStyleJsonFromPayload(rawJson);
-                wrapper.decision.rawZoneControlsJson = AdsosStyleTokens.ExtractZoneControlsJsonFromPayload(rawJson);
-                wrapper.decision.rawRewardPolicyJson = AdsosStyleTokens.ExtractRewardPolicyJsonFromPayload(rawJson);
-                onFilled?.Invoke(wrapper.decision);
+                onError?.Invoke("transport_error");
+                yield break;
             }
+            if (httpRes.responseCode == 204)
+            {
+                onNoFill?.Invoke();
+                yield break;
+            }
+            if (!httpRes.isSuccess || httpRes.responseCode != 200)
+            {
+                onError?.Invoke(string.IsNullOrEmpty(httpRes.error) ? ("HTTP " + httpRes.responseCode) : httpRes.error);
+                yield break;
+            }
+            var rawJson = httpRes.text;
+            var wrapper = JsonUtility.FromJson<AdsosDecisionWrapper>(rawJson);
+            if (wrapper == null)
+            {
+                onError?.Invoke("malformed_decision");
+                yield break;
+            }
+            var isPassback = wrapper.passback ||
+                             (wrapper.decision != null && (wrapper.decision.passback || !string.IsNullOrEmpty(wrapper.decision.passbackHtml))) ||
+                             (!wrapper.fill && !string.IsNullOrEmpty(wrapper.passback_html));
+            if (isPassback)
+            {
+                var pbHtml = !string.IsNullOrEmpty(wrapper.passback_html)
+                    ? wrapper.passback_html
+                    : (wrapper.decision?.passbackHtml ?? "");
+                var pbDecision = wrapper.decision ?? new AdsosDecision();
+                pbDecision.passback = true;
+                pbDecision.passbackHtml = AdsosCore.SanitizePassbackHtml(pbHtml);
+                if (string.IsNullOrEmpty(pbDecision.reason)) pbDecision.reason = wrapper.reason;
+                onFilled?.Invoke(pbDecision);
+                yield break;
+            }
+            if (wrapper.decision == null || wrapper.decision.trackers == null)
+            {
+                onError?.Invoke("malformed_decision");
+                yield break;
+            }
+            wrapper.decision.rawStyleJson = AdsosStyleTokens.ExtractStyleJsonFromPayload(rawJson);
+            wrapper.decision.rawZoneControlsJson = AdsosStyleTokens.ExtractZoneControlsJsonFromPayload(rawJson);
+            wrapper.decision.rawRewardPolicyJson = AdsosStyleTokens.ExtractRewardPolicyJsonFromPayload(rawJson);
+            onFilled?.Invoke(wrapper.decision);
         }
 
         public IEnumerator TrackImpression(AdsosDecision decision, bool rendered = true, Action<string, string> onAnchor = null)
@@ -421,37 +659,34 @@ namespace Adsos.Sdk
 
         private IEnumerator PostBatchJson(string path, string jsonBody, Action<string, string> onAnchor)
         {
-            var baseUrl = (endpoint ?? "").TrimEnd('/');
-            using (var req = new UnityWebRequest(baseUrl + path, UnityWebRequest.kHttpVerbPOST))
+            ProtectedHttpResult httpRes = null;
+            yield return SendProtectedPost(path, jsonBody, "", r => httpRes = r);
+            if (onAnchor != null && httpRes != null && httpRes.isSuccess && !string.IsNullOrEmpty(httpRes.text))
             {
-                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(jsonBody));
-                req.downloadHandler = new DownloadHandlerBuffer();
-                req.SetRequestHeader("Content-Type", "application/json");
-                if (!string.IsNullOrWhiteSpace(brandId))
+                var parsed = JsonUtility.FromJson<AdsosBatchResponse>(httpRes.text);
+                if (parsed != null)
                 {
-                    req.SetRequestHeader("X-AdsOS-Brand-ID", brandId.Trim());
-                }
-                req.timeout = timeoutSeconds > 0 ? timeoutSeconds : 8;
-                yield return req.SendWebRequest();
-                if (onAnchor != null && req.result == UnityWebRequest.Result.Success && !string.IsNullOrEmpty(req.downloadHandler.text))
-                {
-                    var parsed = JsonUtility.FromJson<AdsosBatchResponse>(req.downloadHandler.text);
-                    if (parsed != null)
-                    {
-                        var sig = (parsed.results != null && parsed.results.Length > 0 && !string.IsNullOrEmpty(parsed.results[0].view_anchor_sig))
-                            ? parsed.results[0].view_anchor_sig
-                            : (parsed.view_anchor_sig ?? "");
-                        var firstAt = (parsed.results != null && parsed.results.Length > 0 && !string.IsNullOrEmpty(parsed.results[0].first_viewable_at))
-                            ? parsed.results[0].first_viewable_at
-                            : (parsed.first_viewable_at ?? "");
-                        if (!string.IsNullOrEmpty(sig)) onAnchor(sig, firstAt);
-                    }
+                    var sig = (parsed.results != null && parsed.results.Length > 0 && !string.IsNullOrEmpty(parsed.results[0].view_anchor_sig))
+                        ? parsed.results[0].view_anchor_sig
+                        : (parsed.view_anchor_sig ?? "");
+                    var firstAt = (parsed.results != null && parsed.results.Length > 0 && !string.IsNullOrEmpty(parsed.results[0].first_viewable_at))
+                        ? parsed.results[0].first_viewable_at
+                        : (parsed.first_viewable_at ?? "");
+                    if (!string.IsNullOrEmpty(sig)) onAnchor(sig, firstAt);
                 }
             }
         }
 
         private IEnumerator PostJson(string path, string jsonBody)
         {
+            if (path == AdsosCore.PathEventsBatch ||
+                path == AdsosCore.PathReservationRelease ||
+                path == AdsosCore.PathAttestationChallenge ||
+                path == AdsosCore.PathAttestationVerify)
+            {
+                yield return SendProtectedPost(path, jsonBody, "", null);
+                yield break;
+            }
             var baseUrl = (endpoint ?? "").TrimEnd('/');
             using (var req = new UnityWebRequest(baseUrl + path, UnityWebRequest.kHttpVerbPOST))
             {

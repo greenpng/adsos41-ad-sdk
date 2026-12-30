@@ -28,9 +28,178 @@ class AdsosClient(
     private val endpoint: String,
     private val requestIdPrefix: String = "and",
     private val brandId: String = "",
+    var appId: String = "",
+    var sdkVersion: String = "android/4.2.0",
+    var pinnedManifestRootPubB64u: String? = null,
+    var deviceIntegrityCollector: (() -> AdsosDeviceIntegrity.MobileSignals)? = null,
+    var playIntegrityCoordinator: AdsosPlayIntegrity.Coordinator? = null,
+    var nowMsProvider: () -> Long = { System.currentTimeMillis() },
 ) {
     private val base = requireSecurePlatformUrl(endpoint).trimEnd('/')
     private val claimedRewardRequests = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    @Volatile
+    private var appCryptoConfig: AdsosCryptoEnvelope.AppCryptoConfig? = null
+    @Volatile
+    private var clockOffsetMs: Long = 0L
+
+    fun setAppCryptoConfig(config: AdsosCryptoEnvelope.AppCryptoConfig?, verifyManifest: Boolean = true): Boolean {
+        if (config == null) {
+            appCryptoConfig = null
+            return true
+        }
+        val pinned = pinnedManifestRootPubB64u?.trim().orEmpty()
+        if (verifyManifest && pinned.isNotEmpty()) {
+            val pubRaw = runCatching { AdsosCryptoEnvelope.base64UrlDecode(pinned) }.getOrNull() ?: return false
+            if (!AdsosCryptoEnvelope.verifyKeyManifest(config, pubRaw)) {
+                return false
+            }
+        }
+        appCryptoConfig = config
+        return true
+    }
+
+    fun getAppCryptoConfig(): AdsosCryptoEnvelope.AppCryptoConfig? = appCryptoConfig
+
+    fun getClockOffsetMs(): Long = clockOffsetMs
+
+    fun fetchSdkConfig(
+        siteId: String = "",
+        zoneId: String = "",
+        overrideBrandId: String? = null,
+    ): JSONObject? {
+        val effectiveBrand = resolveEffectiveBrand(overrideBrandId)
+        val sb = StringBuilder("$base/v1/sdk/config?platform=android")
+        if (effectiveBrand.isNotEmpty()) sb.append("&brand_id=").append(Uri.encode(effectiveBrand))
+        if (siteId.isNotBlank()) sb.append("&site_id=").append(Uri.encode(siteId))
+        if (zoneId.isNotBlank()) sb.append("&zone_id=").append(Uri.encode(zoneId))
+        val conn = openSecureConnection(sb.toString())
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 10_000
+        conn.setRequestProperty("Accept", "application/json")
+        if (effectiveBrand.isNotEmpty()) {
+            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
+        }
+        val status = conn.responseCode
+        val text = (if (status in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        conn.disconnect()
+        if (status !in 200..299 || text.isBlank()) return null
+        val root = JSONObject(text)
+        val cryptoObj = root.optJSONObject("app_crypto")
+        if (cryptoObj != null) {
+            val parsed = AdsosCryptoEnvelope.AppCryptoConfig.fromJson(cryptoObj)
+            if (parsed != null) {
+                setAppCryptoConfig(parsed, verifyManifest = true)
+            }
+        } else {
+            appCryptoConfig = null
+        }
+        return root
+    }
+
+    private data class HttpJsonResult(
+        val status: Int,
+        val bodyText: String,
+    )
+
+    private fun postProtectedJson(
+        path: String,
+        body: JSONObject,
+        zoneId: String = "",
+        overrideBrandId: String? = null,
+        appIdOverride: String? = null,
+        allowRetry: Boolean = true,
+    ): HttpJsonResult {
+        val effectiveBrand = resolveEffectiveBrand(overrideBrandId)
+        val effectiveAppId = (appIdOverride?.takeIf { it.isNotBlank() } ?: appId).trim()
+        val cryptoCfg = appCryptoConfig
+        val activeKey = if (cryptoCfg != null && cryptoCfg.isEnabled()) cryptoCfg.activeKey() else null
+
+        var sealed: AdsosCryptoEnvelope.SealedRequest? = null
+        val wireBytes: ByteArray
+        val contentType: String
+        if (activeKey != null) {
+            val nowMs = nowMsProvider() + clockOffsetMs
+            sealed = AdsosCryptoEnvelope.sealRequest(
+                plaintextUtf8 = body.toString(),
+                serverPubB64u = activeKey.pub,
+                kid = activeKey.kid,
+                brandId = effectiveBrand,
+                appId = effectiveAppId,
+                zoneId = zoneId,
+                sdkVer = sdkVersion,
+                httpMethod = "POST",
+                httpPath = path,
+                tsMs = nowMs,
+            )
+            wireBytes = sealed.envelopeJson.toString().toByteArray(Charsets.UTF_8)
+            contentType = AdsosCryptoEnvelope.MEDIA_TYPE
+        } else {
+            wireBytes = body.toString().toByteArray(Charsets.UTF_8)
+            contentType = "application/json"
+        }
+
+        val conn = openSecureConnection("$base$path")
+        var status = 0
+        var respText = ""
+        var respContentType = ""
+        var serverTimeHeader: String? = null
+        try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 5_000
+            conn.readTimeout = 10_000
+            conn.setRequestProperty("Content-Type", contentType)
+            conn.setRequestProperty("Cache-Control", "no-store")
+            if (sealed != null) {
+                conn.setRequestProperty("Accept", AdsosCryptoEnvelope.MEDIA_TYPE)
+            }
+            if (effectiveBrand.isNotEmpty()) {
+                conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
+            }
+            conn.outputStream.use { it.write(wireBytes) }
+            status = conn.responseCode
+            respContentType = conn.getHeaderField("Content-Type").orEmpty()
+            serverTimeHeader = conn.getHeaderField(AdsosCryptoEnvelope.HEADER_SERVER_TIME_MS)
+            respText = if (status == 204) {
+                ""
+            } else {
+                (if (status in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            }
+        } finally {
+            conn.disconnect()
+        }
+
+        try {
+            if (sealed != null && allowRetry && status == 401) {
+                val errCode = runCatching { JSONObject(respText).optString("error", "") }.getOrDefault("")
+                val serverMs = serverTimeHeader?.trim()?.toLongOrNull()
+                if (errCode == "app_crypto_clock_skew" && serverMs != null) {
+                    clockOffsetMs = serverMs - nowMsProvider()
+                    sealed.session.zeroize()
+                    return postProtectedJson(path, body, zoneId, overrideBrandId, appIdOverride, allowRetry = false)
+                }
+            }
+            if (sealed != null && allowRetry && status == 409) {
+                val errCode = runCatching { JSONObject(respText).optString("error", "") }.getOrDefault("")
+                if (errCode == "app_crypto_key_expired") {
+                    sealed.session.zeroize()
+                    runCatching { fetchSdkConfig(zoneId = zoneId, overrideBrandId = overrideBrandId) }
+                    return postProtectedJson(path, body, zoneId, overrideBrandId, appIdOverride, allowRetry = false)
+                }
+            }
+
+            if (sealed != null && respText.isNotBlank() && respContentType.contains(AdsosCryptoEnvelope.MEDIA_TYPE, ignoreCase = true)) {
+                val decrypted = AdsosCryptoEnvelope.openResponse(JSONObject(respText), sealed.session, status)
+                return HttpJsonResult(status = status, bodyText = decrypted)
+            }
+            return HttpJsonResult(status = status, bodyText = respText)
+        } finally {
+            sealed?.session?.zeroize()
+        }
+    }
 
     private class TlsHardenedSocketFactory(
         private val delegate: SSLSocketFactory,
@@ -134,6 +303,8 @@ class AdsosClient(
         val userKey: String? = null,
         val sessionId: String? = null,
         val presentation: String? = null,
+        val mobileSignals: AdsosDeviceIntegrity.MobileSignals? = null,
+        val appId: String? = null,
     )
 
     companion object {
@@ -373,13 +544,18 @@ class AdsosClient(
         (overrideBrand ?: brandId).trim()
 
     fun requestAd(input: AdInput): AdResult {
-        val now = System.currentTimeMillis()
+        val now = nowMsProvider()
         val requestId = "${requestIdPrefix}_${now.toString(36)}_${UUID.randomUUID().toString().take(8)}"
         val effectiveBrand = resolveEffectiveBrand(input.brandId)
+        val effectiveAppId = (input.appId?.takeIf { it.isNotBlank() } ?: input.attestation?.appId?.takeIf { it.isNotBlank() } ?: appId).trim()
+        val resolvedMobileSignals = input.mobileSignals ?: runCatching { deviceIntegrityCollector?.invoke() }.getOrNull()
         val body = JSONObject().apply {
             put("requestId", requestId)
             if (effectiveBrand.isNotEmpty()) {
                 put("brand_id", effectiveBrand)
+            }
+            if (effectiveAppId.isNotEmpty()) {
+                put("app_id", effectiveAppId)
             }
             put("siteId", input.siteId)
             put("zoneId", input.zoneId)
@@ -402,6 +578,9 @@ class AdsosClient(
                     })
                 }
             })
+            resolvedMobileSignals?.let { sig ->
+                put("mobile_signals", sig.toJson())
+            }
             put("geo", JSONObject().apply {
                 input.geoCountry?.let { put("country", it) }
             })
@@ -428,25 +607,18 @@ class AdsosClient(
             }
         }
 
-        val conn = openSecureConnection("$base/v1/ad/request")
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.connectTimeout = 5_000
-        conn.readTimeout = 10_000
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.setRequestProperty("Cache-Control", "no-store")
-        if (effectiveBrand.isNotEmpty()) {
-            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
-        }
-        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        val status = conn.responseCode
+        val httpRes = postProtectedJson(
+            path = "/v1/ad/request",
+            body = body,
+            zoneId = input.zoneId,
+            overrideBrandId = effectiveBrand,
+            appIdOverride = effectiveAppId,
+        )
+        val status = httpRes.status
         if (status == 204) {
-            conn.disconnect()
             return AdResult.NoFill
         }
-        val text = (if (status in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-        conn.disconnect()
+        val text = httpRes.bodyText
         if (status != 200) {
             throw IllegalStateException("ad request failed: HTTP $status")
         }
@@ -734,21 +906,13 @@ class AdsosClient(
 
     fun postEventsBatchWithResult(events: List<JSONObject>, overrideBrandId: String? = null): BatchTrackResult {
         val payload = JSONObject().apply { put("events", JSONArray(events)) }
-        val conn = openSecureConnection("$base/v1/events/batch")
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.connectTimeout = 5_000
-        conn.readTimeout = 10_000
-        conn.setRequestProperty("Content-Type", "application/json")
-        val effectiveBrand = resolveEffectiveBrand(overrideBrandId)
-        if (effectiveBrand.isNotEmpty()) {
-            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
-        }
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-        conn.disconnect()
+        val httpRes = postProtectedJson(
+            path = "/v1/events/batch",
+            body = payload,
+            overrideBrandId = overrideBrandId,
+        )
+        val code = httpRes.status
+        val text = httpRes.bodyText
         var sig = ""
         var firstAt = ""
         runCatching {
@@ -880,23 +1044,13 @@ class AdsosClient(
                 },
             ),
         )
-        val conn = openSecureConnection("$base/v1/events/batch")
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.connectTimeout = 5_000
-        conn.readTimeout = 10_000
-        conn.setRequestProperty("Content-Type", "application/json")
-        val effectiveBrand = resolveEffectiveBrand(null)
-        if (effectiveBrand.isNotEmpty()) {
-            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
-        }
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        val text = runCatching {
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        }.getOrDefault("")
-        conn.disconnect()
+        val httpRes = postProtectedJson(
+            path = "/v1/events/batch",
+            body = payload,
+            overrideBrandId = null,
+        )
+        val code = httpRes.status
+        val text = httpRes.bodyText
         val httpOk = code in 200..299
         var explicitClaim: Boolean? = null
         var rewardStatus = ""
@@ -1047,18 +1201,11 @@ class AdsosClient(
             put("sig", proof.sig)
             put("reason", reason)
         }
-        val conn = openSecureConnection("$base/v1/reservations/release")
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json")
-        val effectiveBrand = resolveEffectiveBrand(null)
-        if (effectiveBrand.isNotEmpty()) {
-            conn.setRequestProperty("X-AdsOS-Brand-ID", effectiveBrand)
-        }
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        conn.disconnect()
-        return code
+        return postProtectedJson(
+            path = "/v1/reservations/release",
+            body = payload,
+            overrideBrandId = null,
+        ).status
     }
 
     private fun injectClickIdQuery(rawUrl: String, clickId: String?): String {
@@ -1129,20 +1276,49 @@ class AdsosClient(
         )
     }
 
+    fun attestWithPlayIntegrity(
+        publisherId: String,
+        appId: String,
+        zoneId: String = "",
+        coordinator: AdsosPlayIntegrity.Coordinator? = playIntegrityCoordinator,
+        deviceVerdicts: List<String> = listOf("MEETS_DEVICE_INTEGRITY"),
+    ): DeviceAttestation {
+        val coord = requireNotNull(coordinator) { "AdsosPlayIntegrity.Coordinator must be configured" }
+        val nonceId = requestAttestationChallenge(publisherId, appId, "android")
+        val tsMs = nowMsProvider() + clockOffsetMs
+        val (tokenRes, att) = coord.obtainAttestation(
+            brandId = resolveEffectiveBrand(null),
+            appId = appId,
+            zoneId = zoneId,
+            nonce = nonceId,
+            tsMs = tsMs,
+        )
+        val piTok = tokenRes.token
+        verifyPlayIntegrity(
+            publisherId = publisherId,
+            appId = appId,
+            nonceId = nonceId,
+            token = piTok,
+            deviceVerdicts = deviceVerdicts,
+            requestHash = tokenRes.requestHash,
+            attestationKind = tokenRes.kind,
+        )
+        return att
+    }
+
     fun requestAttestationChallenge(publisherId: String, appId: String, platform: String = "android"): String {
         val payload = JSONObject().apply {
             put("platform", platform)
             put("publisher_id", publisherId)
             put("app_id", appId)
         }
-        val conn = openSecureConnection("$base/v1/attestation/challenge")
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        val text = conn.inputStream.bufferedReader().readText()
-        conn.disconnect()
-        return JSONObject(text).optString("nonce_id", "")
+        val res = postProtectedJson(
+            path = "/v1/attestation/challenge",
+            body = payload,
+            overrideBrandId = null,
+            appIdOverride = appId,
+        )
+        return runCatching { JSONObject(res.bodyText).optString("nonce_id", "") }.getOrDefault("")
     }
 
     fun verifyPlayIntegrity(
@@ -1151,6 +1327,8 @@ class AdsosClient(
         nonceId: String,
         token: String,
         deviceVerdicts: List<String> = listOf("MEETS_DEVICE_INTEGRITY"),
+        requestHash: String = "",
+        attestationKind: String = AdsosPlayIntegrity.KIND_PLAY_INTEGRITY,
     ): Int {
         val payload = JSONObject().apply {
             put("platform", "android")
@@ -1159,15 +1337,15 @@ class AdsosClient(
             put("nonce_id", nonceId)
             put("token", token)
             put("device_verdicts", JSONArray(deviceVerdicts))
+            if (requestHash.isNotBlank()) put("request_hash", requestHash)
+            if (attestationKind.isNotBlank()) put("attestation_kind", attestationKind)
         }
-        val conn = openSecureConnection("$base/v1/attestation/verify")
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json")
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        conn.disconnect()
-        return code
+        return postProtectedJson(
+            path = "/v1/attestation/verify",
+            body = payload,
+            overrideBrandId = null,
+            appIdOverride = appId,
+        ).status
     }
 
     fun sendGameHeartbeat(decision: Decision, playIntegrityVerified: Boolean = true, packageMatch: Boolean = true): Int {

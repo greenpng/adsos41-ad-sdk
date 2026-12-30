@@ -377,3 +377,287 @@ test('React Native Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promoC
   assert.match(rewSrc, /resolveRewardDisplay/);
   assert.match(rewSrc, /adsos-promo-code-pill/);
 });
+
+test('React Native Wave 15: AdsosSecurityBridge adsos-enc-v1 P-256 & X25519 golden vectors, Ed25519 manifest, and encrypted HTTP retry', async () => {
+  const {
+    ADSOS_ENC_ALG_P256,
+    ADSOS_ENC_ALG_X25519,
+    ADSOS_ENC_MEDIA_TYPE,
+    ADSOS_SERVER_TIME_HEADER,
+    AdsosSecurityBridge,
+    base64UrlDecode,
+    buildCanonicalManifestString,
+    buildRequestAadString,
+    buildResponseAadString,
+    bytesToHex,
+    fetchSdkConfig,
+    hexToBytes,
+    openRequestEnvelopeForTest,
+    openResponseEnvelopeJs,
+    sealRequestEnvelopeJs,
+    sealResponseEnvelopeForTest,
+    verifyKeyManifest,
+  } = await import('../src/index.ts');
+
+  // 1. Exact adsos_enc_v1_p256 golden vector from task/contracts/wave15-multitraffic-app-crypto-v1.json
+  const vecServerDHex = 'bc897f89807531bf015b2a121b65724f31d833b7918083987912486313ff05d4';
+  const vecServerPubHex = '0423930d5551ee1d9ebe27f4656ef7c5d6e37c6e36ac4622023b35878b18996aec742aab32f27b3dadc696c598d412d25270b626cf961d5719dca836b869891c24';
+  const vecServerPubB64u = 'BCOTDVVR7h2evif0ZW73xdbjfG42rEYiAjs1h4sYmWrsdCqrMvJ7Pa3GlsWY1BLSUnC2Js-WHVcZ3Kg2uGmJHCQ';
+  const vecClientDHex = '894bd35d4aefced576480ef151420dd8f120a89186966166cdf790ab934a8855';
+  const vecClientPubB64u = 'BOldH-Esbs6Fu3HdQsS4aYVkmVt0OeX3tRNCyVe7vBTpNK7J0Ica1xQN-JimS-VgjEsAX6-bVHdbNOmnV1VoxtU';
+  const vecNonceHex = '00112233445566778899aabbccddeeff';
+  const vecNonceB64u = 'ABEiM0RVZneImaq7zN3u_w';
+
+  const reqPlaintext = '{"brand_id":"br_vec_alpha","app_id":"com.example.adsos.vec","zone_id":"zn_app_vec_01","publisher_type":"mobile_app","format":"300x250","request_id":"req_vec_app_001"}';
+  const expectedReqAad = 'adsos-enc-v1|req|ak_2026_12_vec1|P256-HKDF-SHA256-AES256GCM|br_vec_alpha|com.example.adsos.vec|zn_app_vec_01|1798608000000|ABEiM0RVZneImaq7zN3u_w|android/4.2.0|POST|/v1/ad/request';
+  const expectedReqCt = '0GvV_0e0wPEo15fpJLng7IcPTQh2p_iV7N2-10KVC5pdQOdiH84AvG5JAfhNbBQCjaCKXIPefTTH3mxCmnhCBgPX8U1mErzi4Ql75Oc09f_Bj0x7W_Ptp1Aa1bnqqYHltrPDtzHN1CmXLt4INIyQhIZYQK5Np4wOMaEhjf54QBXifsW9OBw2-eupX7xgsGHcP_ZT6efT0dDjdoNC6dMsayi9FnCZYqVL_4wGl6_rQaA1FfV6aQ8';
+
+  assert.equal(
+    buildRequestAadString({
+      kid: 'ak_2026_12_vec1',
+      alg: ADSOS_ENC_ALG_P256,
+      brandId: 'br_vec_alpha',
+      appId: 'com.example.adsos.vec',
+      zoneId: 'zn_app_vec_01',
+      sdkVer: 'android/4.2.0',
+      tsMs: 1798608000000,
+      nonceB64u: vecNonceB64u,
+      httpMethod: 'POST',
+      httpPath: '/v1/ad/request',
+    }),
+    expectedReqAad,
+  );
+
+  const sealed = await sealRequestEnvelopeJs({
+    plaintextUtf8: reqPlaintext,
+    serverPubB64u: vecServerPubB64u,
+    kid: 'ak_2026_12_vec1',
+    alg: ADSOS_ENC_ALG_P256,
+    brandId: 'br_vec_alpha',
+    appId: 'com.example.adsos.vec',
+    zoneId: 'zn_app_vec_01',
+    sdkVer: 'android/4.2.0',
+    httpMethod: 'POST',
+    httpPath: '/v1/ad/request',
+    tsMs: 1798608000000,
+    deterministicClientPrivateRaw: hexToBytes(vecClientDHex),
+    deterministicNonceRaw: hexToBytes(vecNonceHex),
+  });
+
+  assert.ok(sealed.derived);
+  assert.equal(bytesToHex(sealed.derived.sharedZ), 'e601ebd11a1bd3ad6498aa0e2e77e76dea5974af40f113aa95a56b904eabf46c');
+  assert.equal(bytesToHex(sealed.derived.salt), '0fcc775fb21376bce135c454d7caa36daf9ce114fe865ec524a48cf91c1acaa0');
+  assert.equal(bytesToHex(sealed.derived.prk), '1a6d01ab05efe716076625bcff441492c072f458b2d99126751bcf99aa1c8af5');
+  assert.equal(bytesToHex(sealed.derived.reqKey), '3c09ed06777ecce2375ea71e7cddb70ab9223f9eda28895f11ca0810e15fda86');
+  assert.equal(bytesToHex(sealed.derived.reqIv), 'fac780490aedf0b60fedba95');
+  assert.equal(bytesToHex(sealed.derived.respKey), 'ed274b7f07adba3a74b1109b288240890d41863f25af37a547d47796a4f072fd');
+  assert.equal(bytesToHex(sealed.derived.respIv), '93ad5f17988a3a393645cbc9');
+  assert.equal(sealed.envelope.epk, vecClientPubB64u);
+  assert.equal(sealed.envelope.ct, expectedReqCt);
+
+  const openedReq = await openRequestEnvelopeForTest(
+    sealed.envelope,
+    hexToBytes(vecServerDHex),
+    hexToBytes(vecServerPubHex),
+    'POST',
+    '/v1/ad/request',
+  );
+  assert.equal(openedReq.plaintextUtf8, reqPlaintext);
+
+  const respPlaintext = '{"request_id":"req_vec_app_001","fill":true,"creative_id":"cr_vec_001","format":"300x250"}';
+  const expectedRespCt = 'njRsg_42yUxOC10YEsEgLHY2sU6JgiUgk8Zn0ZhqrwsUY7_xu-pc8nQlit_DHSq4eipldCtZOvLt4mT42e_9EK5MmTJSz9L87HOnSOFQuvvncbPcD77PJ0GyUQSRrWfmL-G4uHcyUa-fpw';
+  assert.equal(
+    buildResponseAadString('ak_2026_12_vec1', 'br_vec_alpha', 'com.example.adsos.vec', vecNonceB64u, 200),
+    'adsos-enc-v1|resp|ak_2026_12_vec1|br_vec_alpha|com.example.adsos.vec|ABEiM0RVZneImaq7zN3u_w|200',
+  );
+  const respEnv = await sealResponseEnvelopeForTest({
+    plaintextUtf8: respPlaintext,
+    derived: openedReq.derived,
+    kid: 'ak_2026_12_vec1',
+    brandId: 'br_vec_alpha',
+    appId: 'com.example.adsos.vec',
+    nonceB64u: vecNonceB64u,
+    httpStatus: 200,
+  });
+  assert.equal(respEnv.ct, expectedRespCt);
+  assert.equal(await openResponseEnvelopeJs(respEnv, sealed.session, 200), respPlaintext);
+  await assert.rejects(() => openResponseEnvelopeJs(respEnv, sealed.session, 201));
+  sealed.session.zeroize();
+
+  // 2. Optional X25519 golden vector verification
+  const xSealed = await sealRequestEnvelopeJs({
+    plaintextUtf8: '{"brand_id":"br_vec_alpha","app_id":"com.example.adsos.vec","zone_id":"zn_app_vec_01","publisher_type":"mobile_app","format":"interstitial","request_id":"req_vec_ios_001"}',
+    serverPubB64u: 'WzO_H3LwD4_Dan60mh_ZMIdrWXhKV3xapLJSz5H87C0',
+    kid: 'ak_2026_12_xvec1',
+    alg: ADSOS_ENC_ALG_X25519,
+    brandId: 'br_vec_alpha',
+    appId: 'com.example.adsos.vec',
+    zoneId: 'zn_app_vec_01',
+    sdkVer: 'ios/4.2.0',
+    httpMethod: 'POST',
+    httpPath: '/v1/ad/request',
+    tsMs: 1798608000000,
+    deterministicClientPrivateRaw: hexToBytes('9e4142ad4ec6bdf49fa037520003dfa65fbc0507d6d2ca643abbf8c0a5e92a48'),
+    deterministicNonceRaw: base64UrlDecode('_-7dzLuqmYh3ZlVEMyIRAA'),
+  });
+  assert.equal(
+    xSealed.envelope.ct,
+    'yxrtHK8USOz9YyEq1usxBth_vy9qYlE5UoCF-syFXqXZET5wrzDQNAHN5Wt1CbaRO2CyxNZQ0mn9BNG796twM694agGQv0bNpdMcBQawhSSsRS1XLs89cGq5_FUt0kkklTsLPLhuTKCCjfwK_SE5X07AsjN8wfhWnG9FZZJ2rTt5hYa1u87EA9fGpm0SCcEsHLf8lDt4rczPPHENoUEGEFlmF_OXc9bz62ajhWRp9_7n_fR4QYT0mA07Vw',
+  );
+  assert.equal(
+    await openResponseEnvelopeJs(
+      {
+        v: 1,
+        kid: 'ak_2026_12_xvec1',
+        nonce: '_-7dzLuqmYh3ZlVEMyIRAA',
+        ct: 'HyAAKHROaP6-bT4a0T4UpdozeJsE0cV3WcCO2fuvPSvz7j9UZugsftox6R_FB7jnH4M1SF6vFAdknZ2ZZVRYGWGImHkenIUbRJE9x3hZpBUJXjXUeekcyhe2irl4jaQDxbCMN7TtllGIhsuKnDwF',
+      },
+      xSealed.session,
+      200,
+    ),
+    '{"request_id":"req_vec_ios_001","fill":true,"creative_id":"cr_vec_002","format":"interstitial"}',
+  );
+
+  // 3. Exact Ed25519 key manifest golden vector
+  const vecRootPubB64u = '0KPV9MguM83_CjWQJV2vPDtjlzIgzhd9Bid1pMtW5Z0';
+  const manifestCfg = {
+    version: 1,
+    active_kid: 'ak_2026_12_vec1',
+    keys: [
+      {
+        kid: 'ak_2026_12_vec1',
+        alg: ADSOS_ENC_ALG_P256,
+        pub: vecServerPubB64u,
+        expires_at: '2027-01-30T00:00:00Z',
+      },
+    ],
+    manifest_sig_alg: 'ed25519',
+    manifest_sig_kid: 'mk_root_vec1',
+    manifest_sig: '833112bc0141887072a3edd4b9efb247793636583990d6e70801bb819f4cab6d7a55a16004a5917479e6b2a52a4af60faea0e85f4d8e04a1b32f17ce11d31c0e',
+    spki_pins_sha256: [],
+    mode: 'optional',
+  };
+  assert.equal(
+    buildCanonicalManifestString(manifestCfg),
+    `adsos-enc-manifest-v1\n1\nak_2026_12_vec1\noptional\nak_2026_12_vec1|P256-HKDF-SHA256-AES256GCM|${vecServerPubB64u}|2027-01-30T00:00:00Z`,
+  );
+  assert.equal(await verifyKeyManifest(manifestCfg, base64UrlDecode(vecRootPubB64u)), true);
+  assert.equal(await verifyKeyManifest({ ...manifestCfg, mode: 'strict' }, base64UrlDecode(vecRootPubB64u)), false);
+
+  // 4. E2E encrypted HTTP round-trip with 401 clock skew retry + mobile_signals via NativeModule bridge
+  const serverNow = 1798608000000;
+  let adAttempts = 0;
+  let capturedMobileSignals: Record<string, unknown> | null = null;
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      void (async () => {
+        if (req.url === '/v1/sdk/config') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, app_crypto: manifestCfg }));
+          return;
+        }
+        if (req.url === '/v1/ad/request') {
+          adAttempts++;
+          assert.ok(String(req.headers['content-type'] || '').includes(ADSOS_ENC_MEDIA_TYPE));
+          if (adAttempts === 1) {
+            res.writeHead(401, {
+              'Content-Type': 'application/json',
+              [ADSOS_SERVER_TIME_HEADER]: String(serverNow),
+            });
+            res.end(JSON.stringify({ ok: false, error: 'app_crypto_clock_skew' }));
+            return;
+          }
+          const env = JSON.parse(raw);
+          const opened = await openRequestEnvelopeForTest(
+            env,
+            hexToBytes(vecServerDHex),
+            hexToBytes(vecServerPubHex),
+            'POST',
+            '/v1/ad/request',
+          );
+          const inner = JSON.parse(opened.plaintextUtf8) as Record<string, unknown>;
+          capturedMobileSignals = (inner.mobile_signals as Record<string, unknown>) || null;
+          const rid = String(inner.requestId || 'rn_enc');
+          const respPlain = JSON.stringify({
+            ok: true,
+            decision: {
+              requestId: rid,
+              auctionId: 'auc_enc',
+              campaignId: 'cmp_rn_enc',
+              creativeId: 'cre_rn_enc',
+              billingModel: 'CPM',
+              format: '300x250',
+              width: 300,
+              height: 250,
+              kind: 'html',
+              trackers: {
+                impression: `https://ads.example/v1/imp?rid=${rid}&exp=1999999999&sig=i`,
+                viewability: `https://ads.example/v1/view?rid=${rid}&exp=1999999999&sig=v`,
+                click: `https://ads.example/v1/click?rid=${rid}&exp=1999999999&sig=c`,
+              },
+            },
+          });
+          const encResp = await sealResponseEnvelopeForTest({
+            plaintextUtf8: respPlain,
+            derived: opened.derived,
+            kid: env.kid,
+            brandId: env.brand_id,
+            appId: env.app_id,
+            nonceB64u: env.nonce,
+            httpStatus: 200,
+          });
+          res.writeHead(200, { 'Content-Type': ADSOS_ENC_MEDIA_TYPE });
+          res.end(JSON.stringify(encResp));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      })();
+    });
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (srv.address() as { port: number }).port;
+    const bridge = new AdsosSecurityBridge({
+      collectMobileSignals: async () => ({
+        is_emulator: false,
+        is_rooted: false,
+        hook_detected: false,
+        sensor_count: 11,
+        platform: 'android',
+        app_bundle_id: 'com.example.adsos.vec',
+      }),
+    });
+    const cfg: AdsosRnConfig = {
+      endpoint: `http://127.0.0.1:${port}`,
+      brandId: 'br_vec_alpha',
+      appId: 'com.example.adsos.vec',
+      pinnedManifestRootPubB64u: vecRootPubB64u,
+      securityBridge: bridge,
+      fetchImpl: fetch,
+      now: () => serverNow - 600000,
+    };
+
+    const cfgRes = await fetchSdkConfig(cfg);
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfg.appCryptoConfig?.active_kid, 'ak_2026_12_vec1');
+
+    const adRes = await requestAd(cfg, {
+      siteId: 's_enc',
+      zoneId: 'zn_app_vec_01',
+      device: { type: 'mobile' },
+      consent: { region: 'NONE' },
+    });
+    assert.equal(adRes.filled, true);
+    assert.equal(adRes.decision?.campaignId, 'cmp_rn_enc');
+    assert.equal(adAttempts, 2);
+    assert.equal(cfg.clockOffsetMs, 600000);
+    assert.equal(capturedMobileSignals?.sensor_count, 11);
+    assert.equal(capturedMobileSignals?.app_bundle_id, 'com.example.adsos.vec');
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+});

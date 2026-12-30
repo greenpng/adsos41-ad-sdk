@@ -229,3 +229,113 @@ test('Offerwall Wave 2 Lane J: zoneControls theme/colors/radius, rewardPolicy (+
   assert.ok(!container.innerHTML.includes('Unlock Starter Pack'), 'clicked offer with hideAfterClickSec must hide');
   clearHiddenOffers();
 });
+
+test('Offerwall Wave 15: captures server-signed task_start_token at task start and forwards it on completion/reward callback', async () => {
+  const { clearClaimedOffers } = require('../index.js');
+  clearClaimedOffers();
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      const body = raw ? JSON.parse(raw) : {};
+      seen.push({ url: req.url, body });
+      if (req.url === '/v1/ad/request') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          decision: {
+            requestId: body.requestId,
+            taskId: 'task_tok_1',
+            campaignId: 'cmp_tok_1',
+            creativeId: 'cr_tok_1',
+            title: 'Verified Offer With Start Token',
+            rewardAmount: 200,
+            currency: 'Coins',
+            payoutMicros: 200000,
+            task_start_token: 'v4owt_example_srv_signed_ad_req',
+            landingUrl: 'https://partner.example/verified',
+          },
+        }));
+        return;
+      }
+      if (req.url === '/v1/offerwall/task-start') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          task_start_token: 'v4owt_example_srv_signed_start_ep',
+        }));
+        return;
+      }
+      if (req.url === '/v1/offerwall/callback') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          event_id: 'ev_ow_tok_' + body.task_id,
+          task_id: body.task_id,
+          user_id: body.user_id,
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const client = new AdsosOfferwallClient(`http://127.0.0.1:${port}`, 'br_ow_tok');
+    const container = { innerHTML: '' };
+
+    // Case 1: task_start_token delivered on /v1/ad/request decision, preserved across refresh(), forwarded to /v1/offerwall/callback
+    const ctrl = mountOfferwall(container, client, {
+      siteId: 's_ow',
+      zoneId: 'z_ow',
+      publisherId: 'pub_ow',
+      userId: 'usr_tok_1',
+      autoLoad: false,
+      onOpenOffer: () => {},
+    });
+    await ctrl.refresh();
+    const offer1 = ctrl.getState().offers[0];
+    assert.equal(offer1.taskStartToken, 'v4owt_example_srv_signed_ad_req');
+    ctrl.startOffer(offer1.id);
+    const done1 = await ctrl.completeOffer(offer1.id, { nonce: 'n_tok_1', signature: 'sig_tok_1' });
+    assert.equal(done1.ok, true);
+    const cb1 = seen.find((s) => s.url === '/v1/offerwall/callback' && s.body.task_id === 'task_tok_1');
+    assert.ok(cb1);
+    assert.equal(cb1.body.task_start_token, 'v4owt_example_srv_signed_ad_req');
+
+    // Case 2: beginOffer() calls /v1/offerwall/task-start to obtain server-signed task_start_token when not pre-populated
+    const ctrl2 = mountOfferwall({ innerHTML: '' }, client, {
+      siteId: 's_ow',
+      zoneId: 'z_ow',
+      publisherId: 'pub_ow',
+      userId: 'usr_tok_2',
+      autoLoad: false,
+      offers: [
+        {
+          id: 'ow_start_2',
+          taskId: 'task_tok_2',
+          campaignId: 'cmp_tok_2',
+          title: 'Two-Step Server Start Task',
+          rewardAmount: 150,
+          currency: 'Coins',
+          payoutMicros: 150000,
+        },
+      ],
+      onOpenOffer: () => {},
+    });
+    const started = await ctrl2.beginOffer('ow_start_2');
+    assert.equal(started.taskStartToken, 'v4owt_example_srv_signed_start_ep');
+    const done2 = await ctrl2.completeOffer('ow_start_2', { nonce: 'n_tok_2', signature: 'sig_tok_2' });
+    assert.equal(done2.ok, true);
+    const cb2 = seen.find((s) => s.url === '/v1/offerwall/callback' && s.body.task_id === 'task_tok_2');
+    assert.ok(cb2);
+    assert.equal(cb2.body.task_start_token, 'v4owt_example_srv_signed_start_ep');
+  } finally {
+    clearClaimedOffers();
+    srv.close();
+  }
+});

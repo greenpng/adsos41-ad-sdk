@@ -174,5 +174,6 @@ module.exports = {
   buildStyleVarString: core.buildStyleVarString,
   resolvePresentation: core.resolvePresentation,
   resolveEventsBatchUrl: core.resolveEventsBatchUrl,
-  requestVast: core.requestVast
+  requestVast: core.requestVast,
+  collectMiniAppSession: core.collectMiniAppSession
 };

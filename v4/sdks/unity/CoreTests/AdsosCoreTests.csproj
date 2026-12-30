@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Runtime/Core/AdsosCore.cs" />
+    <Compile Include="../Runtime/Core/AdsosCryptoEnvelope.cs" />
+    <Compile Include="../Runtime/Core/AdsosDeviceIntegrity.cs" />
     <Compile Include="../Runtime/Core/AdsosStyleTokens.cs" />
   </ItemGroup>
   <ItemGroup>

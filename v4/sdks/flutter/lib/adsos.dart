@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'adsos_security_bridge.dart';
+
+export 'adsos_security_bridge.dart';
 export 'adsos_style.dart';
 
 /// AdsOS 4.0 Flutter host SDK client.
@@ -13,10 +16,197 @@ class AdsosClient {
   final Uri endpoint;
   final String requestIdPrefix;
   final String brandId;
+  final String appId;
+  final String sdkVersion;
+  final String pinnedManifestRootPubB64u;
+  final AdsosSecurityBridge? securityBridge;
+  final int Function() nowMsProvider;
   bool _foreground = true;
   final Set<String> _claimedRewardRequests = <String>{};
+  AdsosAppCryptoConfig? _appCryptoConfig;
+  int _clockOffsetMs = 0;
 
-  AdsosClient({required this.endpoint, this.requestIdPrefix = 'flt', this.brandId = ''});
+  AdsosClient({
+    required this.endpoint,
+    this.requestIdPrefix = 'flt',
+    this.brandId = '',
+    this.appId = '',
+    this.sdkVersion = 'flutter/4.2.0',
+    this.pinnedManifestRootPubB64u = '',
+    this.securityBridge,
+    int Function()? nowMsProvider,
+  }) : nowMsProvider = nowMsProvider ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  AdsosAppCryptoConfig? get appCryptoConfig => _appCryptoConfig;
+  int get clockOffsetMs => _clockOffsetMs;
+
+  Future<bool> setAppCryptoConfig(AdsosAppCryptoConfig? config, {bool verifyManifest = true}) async {
+    if (config == null) {
+      _appCryptoConfig = null;
+      return true;
+    }
+    if (verifyManifest && pinnedManifestRootPubB64u.trim().isNotEmpty && securityBridge != null) {
+      final ok = await securityBridge!.verifyKeyManifest(
+        appCryptoConfig: config,
+        pinnedRootPubB64u: pinnedManifestRootPubB64u.trim(),
+      );
+      if (!ok) return false;
+    }
+    _appCryptoConfig = config;
+    return true;
+  }
+
+  Future<Map<String, dynamic>?> fetchSdkConfig({
+    String siteId = '',
+    String zoneId = '',
+    String? overrideBrandId,
+  }) async {
+    final effectiveBrand = _resolveEffectiveBrand(overrideBrandId);
+    final uri = buildEndpointUri('/v1/sdk/config', queryParameters: <String, String>{
+      'platform': 'flutter',
+      if (effectiveBrand.isNotEmpty) 'brand_id': effectiveBrand,
+      if (siteId.isNotEmpty) 'site_id': siteId,
+      if (zoneId.isNotEmpty) 'zone_id': zoneId,
+    });
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    try {
+      final req = await client.getUrl(uri);
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (effectiveBrand.isNotEmpty) {
+        req.headers.set('X-AdsOS-Brand-ID', effectiveBrand);
+      }
+      final resp = await req.close();
+      final text = await utf8.decoder.bind(resp).join();
+      if (resp.statusCode < 200 || resp.statusCode >= 300 || text.isEmpty) return null;
+      final decoded = jsonDecode(text);
+      if (decoded is! Map<String, dynamic>) return null;
+      final parsedCrypto = AdsosSecurityBridge.parseAppCryptoConfig(decoded);
+      await setAppCryptoConfig(parsedCrypto, verifyManifest: true);
+      return decoded;
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<({int statusCode, String bodyText})> _postProtectedJson({
+    required String path,
+    required Map<String, dynamic> payload,
+    String zoneId = '',
+    String? overrideBrandId,
+    String? appIdOverride,
+    bool allowRetry = true,
+  }) async {
+    final effectiveBrand = _resolveEffectiveBrand(overrideBrandId);
+    final effectiveAppId = (appIdOverride != null && appIdOverride.trim().isNotEmpty)
+        ? appIdOverride.trim()
+        : appId.trim();
+    final plaintext = jsonEncode(payload);
+    final activeKey = (_appCryptoConfig != null && _appCryptoConfig!.isEnabled)
+        ? _appCryptoConfig!.activeKey()
+        : null;
+
+    String wireBody = plaintext;
+    String contentType = 'application/json';
+    String sessionId = '';
+    bool encrypted = false;
+
+    if (activeKey != null && securityBridge != null) {
+      final sealed = await securityBridge!.sealRequestEnvelope(
+        plaintext: plaintext,
+        serverPubB64u: activeKey.pub,
+        kid: activeKey.kid,
+        alg: activeKey.alg,
+        brandId: effectiveBrand,
+        appId: effectiveAppId,
+        zoneId: zoneId,
+        sdkVer: sdkVersion,
+        tsMs: nowMsProvider() + _clockOffsetMs,
+        httpMethod: 'POST',
+        httpPath: path,
+      );
+      if (sealed != null && sealed['envelope'] is Map) {
+        wireBody = jsonEncode(sealed['envelope']);
+        sessionId = (sealed['session_id'] as String?) ?? '';
+        contentType = AdsosSecurityBridge.mediaType;
+        encrypted = true;
+      }
+    }
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    int statusCode = 0;
+    String respText = '';
+    String respCt = '';
+    String serverTimeHdr = '';
+    try {
+      final req = await client.postUrl(buildEndpointUri(path));
+      req.headers.set(HttpHeaders.contentTypeHeader, contentType);
+      req.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+      if (encrypted) {
+        req.headers.set(HttpHeaders.acceptHeader, AdsosSecurityBridge.mediaType);
+      }
+      if (effectiveBrand.isNotEmpty) {
+        req.headers.set('X-AdsOS-Brand-ID', effectiveBrand);
+      }
+      req.write(wireBody);
+      final resp = await req.close();
+      statusCode = resp.statusCode;
+      respCt = (resp.headers.value(HttpHeaders.contentTypeHeader) ?? '').toLowerCase();
+      serverTimeHdr = resp.headers.value(AdsosSecurityBridge.headerServerTimeMs) ?? '';
+      respText = statusCode == 204 ? '' : await utf8.decoder.bind(resp).join();
+    } finally {
+      client.close();
+    }
+
+    if (encrypted && allowRetry && statusCode == 401 && serverTimeHdr.trim().isNotEmpty) {
+      try {
+        final err = jsonDecode(respText);
+        final srvMs = int.tryParse(serverTimeHdr.trim());
+        if (err is Map && err['error'] == 'app_crypto_clock_skew' && srvMs != null) {
+          _clockOffsetMs = srvMs - nowMsProvider();
+          return _postProtectedJson(
+            path: path,
+            payload: payload,
+            zoneId: zoneId,
+            overrideBrandId: overrideBrandId,
+            appIdOverride: appIdOverride,
+            allowRetry: false,
+          );
+        }
+      } catch (_) {}
+    }
+
+    if (encrypted && allowRetry && statusCode == 409) {
+      try {
+        final err = jsonDecode(respText);
+        if (err is Map && err['error'] == 'app_crypto_key_expired') {
+          await fetchSdkConfig(zoneId: zoneId, overrideBrandId: overrideBrandId);
+          return _postProtectedJson(
+            path: path,
+            payload: payload,
+            zoneId: zoneId,
+            overrideBrandId: overrideBrandId,
+            appIdOverride: appIdOverride,
+            allowRetry: false,
+          );
+        }
+      } catch (_) {}
+    }
+
+    if (encrypted && respText.isNotEmpty && respCt.contains(AdsosSecurityBridge.mediaType)) {
+      final decodedEnv = jsonDecode(respText);
+      if (decodedEnv is Map<String, dynamic>) {
+        final opened = await securityBridge!.openResponseEnvelope(
+          envelope: decodedEnv,
+          sessionId: sessionId,
+          httpStatus: statusCode,
+        );
+        if (opened != null) {
+          respText = opened;
+        }
+      }
+    }
+    return (statusCode: statusCode, bodyText: respText);
+  }
 
   static const Map<String, Map<String, String>> complianceI18nLabels = {
     'zh-CN': {'adLabel': '广告', 'whyThisAd': '为什么看到此广告', 'doNotSell': '请勿出售个人信息', 'aiLabel': '由AI生成', 'reportOrMute': '举报 / 屏蔽', 'feedbackSubmitted': '已提交反馈', 'closeAd': '关闭'},
@@ -126,17 +316,26 @@ class AdsosClient {
     int? height,
     String? geoCountry,
     Map<String, dynamic>? attestation,
+    Map<String, dynamic>? mobileSignals,
+    String? appIdOverride,
     required Map<String, dynamic> consent,
     List<String>? keywords,
     String? userKey,
     String? sessionId,
   }) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = nowMsProvider();
     final rnd = Random().nextInt(0xFFFFFFFF).toRadixString(36);
     final effectiveBrand = _resolveEffectiveBrand(requestBrandId);
+    final effectiveAppId = (appIdOverride != null && appIdOverride.trim().isNotEmpty)
+        ? appIdOverride.trim()
+        : ((attestation?['app_id'] as String?)?.trim().isNotEmpty == true
+            ? (attestation!['app_id'] as String).trim()
+            : appId.trim());
+    final resolvedMobile = mobileSignals ?? (securityBridge != null ? await securityBridge!.collectMobileSignals() : null);
     final payload = <String, dynamic>{
       'requestId': '${requestIdPrefix}_${now.toRadixString(36)}_$rnd',
       if (effectiveBrand.isNotEmpty) 'brand_id': effectiveBrand,
+      if (effectiveAppId.isNotEmpty) 'app_id': effectiveAppId,
       'siteId': siteId,
       'zoneId': zoneId,
       if (publisherId != null) 'publisherId': publisherId,
@@ -150,87 +349,71 @@ class AdsosClient {
         if (height != null) 'height': height,
         if (attestation != null) 'attestation': attestation,
       },
+      if (resolvedMobile != null && resolvedMobile.isNotEmpty) 'mobile_signals': resolvedMobile,
       'geo': {if (geoCountry != null) 'country': geoCountry},
       'consent': consent,
       if (keywords != null && keywords.isNotEmpty) 'keywords': keywords,
     };
 
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
-    try {
-      final req = await client.postUrl(buildEndpointUri('/v1/ad/request'));
-      req.headers.contentType = ContentType.json;
-      req.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-      if (effectiveBrand.isNotEmpty) {
-        req.headers.set('X-AdsOS-Brand-ID', effectiveBrand);
-      }
-      req.write(jsonEncode(payload));
-      final resp = await req.close();
-      if (resp.statusCode == 204) return null;
-      final text = await utf8.decoder.bind(resp).join();
-      if (resp.statusCode != 200) {
-        throw StateError('ad request failed: HTTP ${resp.statusCode}');
-      }
-      final decoded = jsonDecode(text) as Map<String, dynamic>;
-      final dec = decoded['decision'] as Map<String, dynamic>?;
-      final isPassback = decoded['passback'] == true ||
-          (dec != null && dec['passback'] == true) ||
-          (decoded['fill'] == false && (decoded['passback_html'] as String? ?? '').isNotEmpty);
-      if (isPassback) {
-        final rawPb = (decoded['passback_html'] as String?) ??
-            (dec?['passbackHtml'] as String?) ??
-            (dec?['passback_html'] as String?) ??
-            '';
-        return <String, dynamic>{
-          'passback': true,
-          'fill': false,
-          'passback_html': sanitizePassbackHtml(rawPb),
-          'width': dec?['width'] ?? width ?? 300,
-          'height': dec?['height'] ?? height ?? 250,
-          'reason': decoded['reason'] ?? dec?['reason'] ?? 'no_fill',
-        };
-      }
-      return dec;
-    } finally {
-      client.close();
+    final res = await _postProtectedJson(
+      path: '/v1/ad/request',
+      payload: payload,
+      zoneId: zoneId,
+      overrideBrandId: effectiveBrand,
+      appIdOverride: effectiveAppId,
+    );
+    if (res.statusCode == 204) return null;
+    if (res.statusCode != 200) {
+      throw StateError('ad request failed: HTTP ${res.statusCode}');
     }
+    final decoded = jsonDecode(res.bodyText) as Map<String, dynamic>;
+    final dec = decoded['decision'] as Map<String, dynamic>?;
+    final isPassback = decoded['passback'] == true ||
+        (dec != null && dec['passback'] == true) ||
+        (decoded['fill'] == false && (decoded['passback_html'] as String? ?? '').isNotEmpty);
+    if (isPassback) {
+      final rawPb = (decoded['passback_html'] as String?) ??
+          (dec?['passbackHtml'] as String?) ??
+          (dec?['passback_html'] as String?) ??
+          '';
+      return <String, dynamic>{
+        'passback': true,
+        'fill': false,
+        'passback_html': sanitizePassbackHtml(rawPb),
+        'width': dec?['width'] ?? width ?? 300,
+        'height': dec?['height'] ?? height ?? 250,
+        'reason': decoded['reason'] ?? dec?['reason'] ?? 'no_fill',
+      };
+    }
+    return dec;
   }
 
   Future<Map<String, dynamic>> postEventsBatchWithResult(List<Map<String, dynamic>> events) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    final res = await _postProtectedJson(
+      path: '/v1/events/batch',
+      payload: <String, dynamic>{'events': events},
+    );
+    String viewAnchorSig = '';
+    String firstViewableAt = '';
     try {
-      final req = await client.postUrl(buildEndpointUri('/v1/events/batch'));
-      req.headers.contentType = ContentType.json;
-      final effectiveBrand = _resolveEffectiveBrand(null);
-      if (effectiveBrand.isNotEmpty) {
-        req.headers.set('X-AdsOS-Brand-ID', effectiveBrand);
-      }
-      req.write(jsonEncode({'events': events}));
-      final resp = await req.close();
-      final text = await utf8.decoder.bind(resp).join();
-      String viewAnchorSig = '';
-      String firstViewableAt = '';
-      try {
-        final decoded = jsonDecode(text);
-        if (decoded is Map<String, dynamic>) {
-          final results = decoded['results'];
-          if (results is List && results.isNotEmpty && results.first is Map) {
-            final first = results.first as Map;
-            viewAnchorSig = (first['view_anchor_sig'] as String?) ?? '';
-            firstViewableAt = (first['first_viewable_at'] as String?) ?? '';
-          } else {
-            viewAnchorSig = (decoded['view_anchor_sig'] as String?) ?? '';
-            firstViewableAt = (decoded['first_viewable_at'] as String?) ?? '';
-          }
+      final decoded = jsonDecode(res.bodyText);
+      if (decoded is Map<String, dynamic>) {
+        final results = decoded['results'];
+        if (results is List && results.isNotEmpty && results.first is Map) {
+          final first = results.first as Map;
+          viewAnchorSig = (first['view_anchor_sig'] as String?) ?? '';
+          firstViewableAt = (first['first_viewable_at'] as String?) ?? '';
+        } else {
+          viewAnchorSig = (decoded['view_anchor_sig'] as String?) ?? '';
+          firstViewableAt = (decoded['first_viewable_at'] as String?) ?? '';
         }
-      } catch (_) {}
-      return {
-        'status': resp.statusCode,
-        'viewAnchorSig': viewAnchorSig,
-        'firstViewableAt': firstViewableAt,
-      };
-    } finally {
-      client.close();
-    }
+      }
+    } catch (_) {}
+    return {
+      'status': res.statusCode,
+      'viewAnchorSig': viewAnchorSig,
+      'firstViewableAt': firstViewableAt,
+    };
   }
 
   Future<int> postEventsBatch(List<Map<String, dynamic>> events) async {

@@ -123,14 +123,78 @@ export const COMPLIANCE_I18N_LABELS: Record<string, {
   'fr': { adLabel: 'Publicité', whyThisAd: 'Pourquoi cette publicité', doNotSell: 'Ne pas vendre mes infos', aiLabel: 'Généré par IA', reportOrMute: 'Signaler / Masquer', feedbackSubmitted: 'Envoyé', closeAd: 'Fermer' },
 };
 
+export interface MobileSignals {
+  is_emulator?: boolean;
+  is_rooted?: boolean;
+  hook_detected?: boolean;
+  sensor_count?: number;
+  missing_sensors?: boolean;
+  is_simulator?: boolean;
+  is_virtualized?: boolean;
+  emulator_score_bps?: number;
+  emulator_signals?: string[];
+  gl_renderer_suspicious?: boolean;
+  abi_mismatch?: boolean;
+  sensor_static_noise?: boolean;
+  thermal_battery_static?: boolean;
+  app_crypto_verified?: boolean;
+  app_crypto_mode?: string;
+  app_crypto_key_id?: string;
+  attestation_tier?: string;
+  app_bundle_id?: string;
+  platform?: string;
+}
+
+export interface AppCryptoKey {
+  kid: string;
+  alg: string;
+  pub: string;
+  expires_at?: string;
+}
+
+export interface AppCryptoConfig {
+  version: number;
+  active_kid: string;
+  keys: AppCryptoKey[];
+  manifest_sig_alg?: string;
+  manifest_sig_kid?: string;
+  manifest_sig?: string;
+  spki_pins_sha256?: string[];
+  mode: 'off' | 'optional' | 'strict' | string;
+}
+
+export type NativeIntegrityProvider = () => MobileSignals | null | Promise<MobileSignals | null>;
+
+export interface AppCryptoEnvelopeHook {
+  verifyManifest?: (config: AppCryptoConfig) => boolean | Promise<boolean>;
+  sealRequest?: (args: {
+    plaintext: string;
+    config: AppCryptoConfig;
+    brandId: string;
+    appId: string;
+    zoneId: string;
+    sdkVer: string;
+    httpMethod: string;
+    httpPath: string;
+    tsMs: number;
+  }) => Promise<{ envelopeJson: string; session?: unknown } | null>;
+  openResponse?: (args: {
+    envelopeJson: string;
+    session?: unknown;
+    httpStatus: number;
+  }) => Promise<string | null>;
+}
+
 export interface AdRequestInput {
   brandId?: string;
+  appId?: string;
   siteId: string;
   zoneId: string;
   publisherId?: string;
   userKey?: string;
   sessionId?: string;
   device?: { type?: string; os?: string; language?: string; width?: number; height?: number; attestation?: DeviceAttestation };
+  mobileSignals?: MobileSignals;
   geo?: { country?: string };
   consent: ConsentSignal;
   keywords?: string[];
@@ -329,6 +393,7 @@ export interface SdkConfigResponse {
     eventsBatch?: string;
     [key: string]: string | undefined;
   };
+  app_crypto?: AppCryptoConfig;
   [key: string]: unknown;
 }
 
@@ -339,9 +404,65 @@ export interface CocosClientConfig {
   eventsBatchUrl?: string;
   sdkConfig?: SdkConfigResponse | null;
   brandId?: string;
+  appId?: string;
+  sdkVer?: string;
+  integrityProvider?: NativeIntegrityProvider;
+  cryptoEnvelopeHook?: AppCryptoEnvelopeHook;
   fetchImpl?: typeof fetch;
   requestIdPrefix?: string;
   now?: () => number;
+}
+
+export function buildCanonicalAppCryptoManifest(config: AppCryptoConfig): string {
+  const sorted = [...(config.keys || [])].sort((a, b) => (a.kid < b.kid ? -1 : a.kid > b.kid ? 1 : 0));
+  return [
+    'adsos-enc-manifest-v1',
+    String(config.version ?? 1),
+    String(config.active_kid || ''),
+    String(config.mode || ''),
+    ...sorted.map((k) => `${k.kid}|${k.alg}|${k.pub}|${k.expires_at || ''}`),
+  ].join('\n');
+}
+
+export async function collectPlatformIntegrity(opts?: {
+  integrityProvider?: NativeIntegrityProvider;
+  appId?: string;
+  platform?: string;
+}): Promise<MobileSignals | null> {
+  if (opts?.integrityProvider) {
+    try {
+      const provided = await opts.integrityProvider();
+      if (provided && typeof provided === 'object') return provided;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const g = globalThis as Record<string, unknown>;
+    const jsb = g.jsb as { reflection?: { callStaticMethod?: (...args: unknown[]) => unknown } } | undefined;
+    const sys = (g.cc as { sys?: { os?: string } } | undefined)?.sys;
+    if (jsb?.reflection?.callStaticMethod) {
+      const osName = String(sys?.os || '').toLowerCase();
+      if (osName.includes('android')) {
+        const raw = jsb.reflection.callStaticMethod(
+          'io/adsos/sdk/AdsosDeviceIntegrity',
+          'collectJsonForNativeBridge',
+          '()Ljava/lang/String;',
+        );
+        if (typeof raw === 'string' && raw.trim()) {
+          return JSON.parse(raw) as MobileSignals;
+        }
+      } else if (osName.includes('ios')) {
+        const raw = jsb.reflection.callStaticMethod('AdsosDeviceIntegrityBridge', 'collectMobileSignalsJson');
+        if (typeof raw === 'string' && raw.trim()) {
+          return JSON.parse(raw) as MobileSignals;
+        }
+      }
+    }
+  } catch {
+    // Graceful degradation on Web/H5 or when native plugin is not bundled.
+  }
+  return null;
 }
 
 function normalizeEventsBatchTarget(raw: string | undefined, fallbackEndpoint: string): string {
@@ -701,10 +822,15 @@ export class AdsosClient {
   readonly endpoint: string;
   readonly eventsOrigin: string;
   readonly brandId: string;
+  readonly appId: string;
+  readonly sdkVer: string;
+  readonly integrityProvider?: NativeIntegrityProvider;
+  readonly cryptoEnvelopeHook?: AppCryptoEnvelopeHook;
   readonly fetchImpl: typeof fetch;
   readonly requestIdPrefix: string;
   readonly now: () => number;
   private sdkConfig: SdkConfigResponse | null;
+  private appCryptoConfig: AppCryptoConfig | null = null;
   private readonly claimedRewardRequests = new Set<string>();
   private readonly rewardClaimInFlight = new Map<string, Promise<{
     status: number;
@@ -719,10 +845,23 @@ export class AdsosClient {
     this.endpoint = cfg.endpoint.replace(/\/$/, '');
     this.eventsOrigin = String(cfg.eventsBatchUrl || cfg.eventsOrigin || cfg.events_origin || '').trim();
     this.sdkConfig = cfg.sdkConfig && typeof cfg.sdkConfig === 'object' ? cfg.sdkConfig : null;
+    this.appCryptoConfig = this.sdkConfig?.app_crypto ?? null;
     this.brandId = String(cfg.brandId || '').trim();
+    this.appId = String(cfg.appId || '').trim();
+    this.sdkVer = String(cfg.sdkVer || 'cocos-creator/4.2.0').trim();
+    this.integrityProvider = cfg.integrityProvider;
+    this.cryptoEnvelopeHook = cfg.cryptoEnvelopeHook;
     this.fetchImpl = cfg.fetchImpl || globalThis.fetch;
     this.requestIdPrefix = cfg.requestIdPrefix || 'cc';
     this.now = cfg.now || Date.now;
+  }
+
+  getAppCryptoConfig(): AppCryptoConfig | null {
+    return this.appCryptoConfig;
+  }
+
+  setAppCryptoConfig(config: AppCryptoConfig | null): void {
+    this.appCryptoConfig = config;
   }
 
   getEventsBatchUrl(): string {
@@ -737,6 +876,16 @@ export class AdsosClient {
     const body = (await resp.json().catch(() => null)) as SdkConfigResponse | null;
     if (resp.status >= 200 && resp.status < 300 && body && typeof body === 'object') {
       this.sdkConfig = body;
+      if (body.app_crypto && typeof body.app_crypto === 'object') {
+        if (this.cryptoEnvelopeHook?.verifyManifest) {
+          const valid = await this.cryptoEnvelopeHook.verifyManifest(body.app_crypto);
+          this.appCryptoConfig = valid ? body.app_crypto : null;
+        } else {
+          this.appCryptoConfig = body.app_crypto;
+        }
+      } else {
+        this.appCryptoConfig = null;
+      }
     }
     return { status: resp.status, body };
   }
@@ -762,6 +911,11 @@ export class AdsosClient {
     const nowMs = this.now();
     const requestId = `${this.requestIdPrefix}_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
     const brand = this.resolveBrand(input.brandId);
+    const effectiveAppId = String(input.appId || input.device?.attestation?.app_id || this.appId || '').trim();
+    const mobileSignals = input.mobileSignals ?? await collectPlatformIntegrity({
+      integrityProvider: this.integrityProvider,
+      appId: effectiveAppId,
+    });
     const gppSid = Array.isArray(input.consent.gppSid) ? input.consent.gppSid.join(',') : input.consent.gppSid;
     const headers = this.buildHeaders(brand);
     headers['Cache-Control'] = 'no-store';
@@ -779,22 +933,65 @@ export class AdsosClient {
       keywords: input.keywords,
     };
     if (brand) payload.brand_id = brand;
+    if (effectiveAppId) payload.app_id = effectiveAppId;
+    if (mobileSignals) payload.mobile_signals = mobileSignals;
+
+    let wireBody = JSON.stringify(payload);
+    let cryptoSession: unknown = undefined;
+    const encActive = this.appCryptoConfig && String(this.appCryptoConfig.mode || 'off').toLowerCase() !== 'off';
+    if (encActive && this.cryptoEnvelopeHook?.sealRequest) {
+      const sealed = await this.cryptoEnvelopeHook.sealRequest({
+        plaintext: wireBody,
+        config: this.appCryptoConfig!,
+        brandId: brand,
+        appId: effectiveAppId,
+        zoneId: input.zoneId,
+        sdkVer: this.sdkVer,
+        httpMethod: 'POST',
+        httpPath: '/v1/ad/request',
+        tsMs: nowMs,
+      });
+      if (sealed?.envelopeJson) {
+        wireBody = sealed.envelopeJson;
+        cryptoSession = sealed.session;
+        headers['Content-Type'] = 'application/vnd.adsos.enc.v1+json';
+        headers['Accept'] = 'application/vnd.adsos.enc.v1+json';
+      }
+    }
     const resp = await this.fetchImpl(`${this.endpoint}/v1/ad/request`, {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body: wireBody,
     });
     if (resp.status === 204) {
       return { filled: false, noFillReason: coarsenNoFillReason(resp.headers.get('X-AdsOS-No-Fill-Reason')) };
     }
     if (resp.status !== 200) throw new Error(`ad request failed: HTTP ${resp.status}`);
-    const parsed = (await resp.json()) as {
+    const respCt = (resp.headers?.get?.('content-type') || '').toLowerCase();
+    let parsed: {
       fill?: boolean;
       passback?: boolean;
       passback_html?: string;
       reason?: string;
       decision?: Decision;
     };
+    if (cryptoSession !== undefined && respCt.includes('application/vnd.adsos.enc.v1+json') && this.cryptoEnvelopeHook?.openResponse) {
+      const rawText = await resp.text();
+      const opened = await this.cryptoEnvelopeHook.openResponse({
+        envelopeJson: rawText,
+        session: cryptoSession,
+        httpStatus: resp.status,
+      });
+      parsed = JSON.parse(opened || '{}');
+    } else {
+      parsed = (await resp.json()) as {
+        fill?: boolean;
+        passback?: boolean;
+        passback_html?: string;
+        reason?: string;
+        decision?: Decision;
+      };
+    }
     const rawPb = parsed.passback_html || parsed.decision?.passbackHtml || parsed.decision?.passback_html || '';
     const isPassback = Boolean(parsed.passback || parsed.decision?.passback || (parsed.fill === false && rawPb));
     if (isPassback) {

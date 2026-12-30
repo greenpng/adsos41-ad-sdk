@@ -108,12 +108,82 @@ function buildHeaders(cfg, overrideBrand) {
   return hdr;
 }
 
+function collectPlatformIntegrity(cfg, input) {
+  var c = cfg || {};
+  var inp = input || {};
+  if (inp.mobileSignals && typeof inp.mobileSignals === 'object') {
+    return Object.assign({}, inp.mobileSignals);
+  }
+  if (typeof c.integrityProvider === 'function') {
+    try {
+      var provided = c.integrityProvider();
+      if (provided && typeof provided === 'object') return provided;
+    } catch (_) {}
+  }
+  var sys = null;
+  try {
+    if (c.uniRuntime && typeof c.uniRuntime.getSystemInfoSync === 'function') {
+      sys = c.uniRuntime.getSystemInfoSync();
+    } else if (typeof uni !== 'undefined' && typeof uni.getSystemInfoSync === 'function') {
+      sys = uni.getSystemInfoSync();
+    }
+  } catch (_) {}
+  if (!sys || typeof sys !== 'object') return null;
+  var rawPlatform = String(sys.platform || sys.osName || '').trim();
+  var lowPlat = rawPlatform.toLowerCase();
+  var isSimOrDev = lowPlat === 'devtools' || lowPlat === 'ide' || lowPlat === 'simulator';
+  var modelBrand = (String(sys.brand || '') + ' ' + String(sys.model || '')).toLowerCase();
+  var modelEmu = /goldfish|ranchu|sdk_gphone|emulator|bluestacks|nox|ldplayer|genymotion|memu|vbox86/.test(modelBrand);
+  var isEmu = isSimOrDev || modelEmu;
+  var signals = [];
+  if (isSimOrDev) signals.push('uni_runtime_devtools_or_simulator');
+  if (modelEmu) signals.push('uni_model_emulator');
+  return {
+    is_emulator: isEmu,
+    is_simulator: isSimOrDev,
+    is_rooted: false,
+    hook_detected: false,
+    emulator_score_bps: isEmu ? 4000 : 0,
+    emulator_signals: signals.length ? signals : undefined,
+    app_bundle_id: String(inp.appId || c.appId || sys.appId || '').trim() || undefined,
+    platform: rawPlatform || 'uni-app',
+  };
+}
+
+function buildCanonicalAppCryptoManifest(appCrypto) {
+  if (!appCrypto || typeof appCrypto !== 'object') return '';
+  var keys = Array.isArray(appCrypto.keys) ? appCrypto.keys.slice() : [];
+  keys.sort(function (a, b) {
+    var ka = String((a && a.kid) || '');
+    var kb = String((b && b.kid) || '');
+    return ka < kb ? -1 : (ka > kb ? 1 : 0);
+  });
+  var lines = [
+    'adsos-enc-manifest-v1',
+    String(appCrypto.version != null ? appCrypto.version : 1),
+    String(appCrypto.active_kid || ''),
+    String(appCrypto.mode || ''),
+  ];
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i] || {};
+    lines.push(String(k.kid || '') + '|' + String(k.alg || '') + '|' + String(k.pub || '') + '|' + String(k.expires_at || ''));
+  }
+  return lines.join('\n');
+}
+
+function getAppCryptoConfig(cfg) {
+  if (!cfg || typeof cfg !== 'object') return null;
+  return cfg.appCryptoConfig || (cfg.sdkConfig && cfg.sdkConfig.app_crypto) || null;
+}
+
 function buildPayload(cfg, input, now) {
   var dev = Object.assign({ type: 'mobile', os: 'uni-app' }, input.device || {});
   if (input.attestation && !dev.attestation) {
     dev.attestation = input.attestation;
   }
   var brand = resolveBrandId(cfg, input.brandId);
+  var appId = String(input.appId || (dev.attestation && dev.attestation.app_id) || (cfg && cfg.appId) || '').trim();
+  var mobileSignals = collectPlatformIntegrity(cfg, input);
   var out = {
     requestId: newRequestId(cfg.requestIdPrefix || 'uni', now),
     siteId: input.siteId,
@@ -128,6 +198,8 @@ function buildPayload(cfg, input, now) {
   };
   if (input.presentation) out.presentation = String(input.presentation);
   if (brand) out.brand_id = brand;
+  if (appId) out.app_id = appId;
+  if (mobileSignals) out.mobile_signals = mobileSignals;
   return out;
 }
 
@@ -222,6 +294,16 @@ async function fetchSdkConfig(cfg) {
     : resp.body;
   if (resp.status >= 200 && resp.status < 300 && body && typeof body === 'object') {
     cfg.sdkConfig = body;
+    if (body.app_crypto && typeof body.app_crypto === 'object') {
+      if (cfg.cryptoHook && typeof cfg.cryptoHook.verifyManifest === 'function') {
+        var valid = await cfg.cryptoHook.verifyManifest(body.app_crypto);
+        cfg.appCryptoConfig = valid ? body.app_crypto : null;
+      } else {
+        cfg.appCryptoConfig = body.app_crypto;
+      }
+    } else {
+      cfg.appCryptoConfig = null;
+    }
   }
   return { status: resp.status, body: body };
 }
@@ -230,13 +312,50 @@ async function requestAd(cfg, input) {
   var base = String(cfg.endpoint).replace(/\/$/, '');
   var now = (cfg.now || Date.now)();
   var payload = buildPayload(cfg, input, now);
+  var hdr = buildHeaders(cfg, input.brandId);
+  var wireBody = payload;
+  var cryptoCfg = getAppCryptoConfig(cfg);
+  var cryptoSession = null;
+  if (cryptoCfg && String(cryptoCfg.mode || 'off').toLowerCase() !== 'off' && cfg.cryptoHook && typeof cfg.cryptoHook.sealRequest === 'function') {
+    var sealed = await cfg.cryptoHook.sealRequest({
+      plaintext: JSON.stringify(payload),
+      config: cryptoCfg,
+      brandId: resolveBrandId(cfg, input.brandId),
+      appId: payload.app_id || '',
+      zoneId: input.zoneId || '',
+      sdkVer: cfg.sdkVer || 'uni-app/4.2.0',
+      httpMethod: 'POST',
+      httpPath: '/v1/ad/request',
+      tsMs: now,
+    });
+    if (sealed && sealed.envelope) {
+      wireBody = sealed.envelope;
+      cryptoSession = sealed.session || true;
+      hdr['Content-Type'] = 'application/vnd.adsos.enc.v1+json';
+      hdr['Accept'] = 'application/vnd.adsos.enc.v1+json';
+    }
+  }
   var resp = await cfg.request({
     url: base + '/v1/ad/request',
     method: 'POST',
-    header: buildHeaders(cfg, input.brandId),
-    body: payload,
+    header: hdr,
+    body: wireBody,
   });
-  return parseDecision(resp.status, resp.body);
+  var respBody = resp.body;
+  if (cryptoSession && cfg.cryptoHook && typeof cfg.cryptoHook.openResponse === 'function' && resp.status === 200) {
+    var maybeEnv = typeof respBody === 'string'
+      ? (function () { try { return JSON.parse(respBody); } catch (_) { return null; } })()
+      : respBody;
+    if (maybeEnv && typeof maybeEnv === 'object' && maybeEnv.v === 1 && typeof maybeEnv.ct === 'string') {
+      var opened = await cfg.cryptoHook.openResponse({
+        envelope: maybeEnv,
+        session: cryptoSession,
+        httpStatus: resp.status,
+      });
+      if (opened) respBody = opened;
+    }
+  }
+  return parseDecision(resp.status, respBody);
 }
 
 async function postEventsBatch(cfg, events) {
@@ -813,6 +932,9 @@ module.exports = {
   buildStyleCssVars: buildStyleCssVars,
   resolvePresentation: resolvePresentation,
   normalizeConsent: normalizeConsent,
+  collectPlatformIntegrity: collectPlatformIntegrity,
+  buildCanonicalAppCryptoManifest: buildCanonicalAppCryptoManifest,
+  getAppCryptoConfig: getAppCryptoConfig,
   buildPayload: buildPayload,
   computeViewportRatioBps: computeViewportRatioBps,
   parseProof: parseProof,

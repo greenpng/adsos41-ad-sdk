@@ -262,16 +262,79 @@ function resolveDualTrackClick(decision) {
   };
 }
 
+function collectMiniAppSession(cfg, input) {
+  var c = cfg || {};
+  var inp = input || {};
+  var api = inp.runtimeApi || c.runtimeApi || (typeof my !== 'undefined' ? my : null);
+  var deviceInfo = {};
+  var sysInfo = {};
+  var launchOpts = {};
+  if (api && typeof api === 'object') {
+    try { if (typeof api.getDeviceInfo === 'function') deviceInfo = api.getDeviceInfo() || {}; } catch (_) {}
+    try { if (typeof api.getSystemInfoSync === 'function') sysInfo = api.getSystemInfoSync() || {}; } catch (_) {}
+    try {
+      if (typeof api.getLaunchOptionsSync === 'function') launchOpts = api.getLaunchOptionsSync() || {};
+      else if (typeof api.getEnterOptionsSync === 'function') launchOpts = api.getEnterOptionsSync() || {};
+    } catch (_) {}
+  }
+  var rawPlatform = String(deviceInfo.platform || sysInfo.platform || '').trim();
+  var normPlatform = rawPlatform.toLowerCase();
+  var isDevtools = normPlatform === 'devtools' || normPlatform === 'ide' || normPlatform === 'simulator';
+  var rawBench = deviceInfo.benchmarkLevel !== undefined ? deviceInfo.benchmarkLevel : sysInfo.benchmarkLevel;
+  var benchNum = rawBench !== undefined && rawBench !== null && rawBench !== '' ? Number(rawBench) : NaN;
+  var sdkVersion = String(sysInfo.SDKVersion || (api && api.SDKVersion) || sysInfo.version || '').trim();
+  var rawScene = launchOpts.scene !== undefined ? launchOpts.scene : (inp.scene !== undefined ? inp.scene : undefined);
+  var sceneNum = rawScene !== undefined && rawScene !== null && rawScene !== '' ? Number(rawScene) : NaN;
+  var appId = String(inp.appId || c.appId || '').trim();
+  var openId = String(inp.openId || inp.userKey || '').trim();
+  var session = {
+    platform: 'alipay',
+    is_devtools: isDevtools
+  };
+  if (appId) session.app_id = appId;
+  if (openId) session.openid_present = true;
+  if (rawPlatform) session.runtime_platform = rawPlatform;
+  if (isFinite(benchNum)) session.benchmark_level = Math.trunc(benchNum);
+  if (isFinite(sceneNum)) session.scene = Math.trunc(sceneNum);
+  if (sdkVersion) session.sdk_version = sdkVersion;
+  return session;
+}
+
+function mergeHonestMiniAppSession(runtimeSession, callerSession) {
+  var rt = runtimeSession || { platform: 'alipay', is_devtools: false };
+  var cs = callerSession && typeof callerSession === 'object' ? callerSession : {};
+  var merged = Object.assign({}, cs, {
+    platform: 'alipay',
+    is_devtools: Boolean(rt.is_devtools || cs.is_devtools)
+  });
+  if (rt.runtime_platform) {
+    if (rt.is_devtools || !merged.runtime_platform) {
+      merged.runtime_platform = rt.runtime_platform;
+    }
+  }
+  if (rt.app_id && !merged.app_id) merged.app_id = rt.app_id;
+  if (rt.openid_present && merged.openid_present === undefined) merged.openid_present = true;
+  if (rt.benchmark_level !== undefined && merged.benchmark_level === undefined) merged.benchmark_level = rt.benchmark_level;
+  if (rt.scene !== undefined && merged.scene === undefined) merged.scene = rt.scene;
+  if (rt.sdk_version && !merged.sdk_version) merged.sdk_version = rt.sdk_version;
+  return merged;
+}
+
 async function requestAd(cfg, input) {
   var reqFn = cfg.request || myTransport;
   var base = String(cfg.endpoint).replace(/\/$/, '');
   var brand = resolveBrandId(cfg, input);
   var now = (cfg.now || Date.now)();
   var requestId = (input && input.requestId) || ('ali_' + Number(now).toString(36) + '_' + Math.random().toString(36).slice(2, 10));
+  var miniappSession = mergeHonestMiniAppSession(
+    collectMiniAppSession(cfg, input),
+    input && (input.miniappSession || input.miniapp_session)
+  );
   var dev = {
     type: 'mobile',
     os: 'alipay_miniprogram',
-    language: (input && input.language) || 'zh-CN'
+    language: (input && input.language) || 'zh-CN',
+    miniapp_runtime: miniappSession
   };
   if (input && (input.authToken || (input.attestation && input.attestation.token))) {
     dev.attestation = {
@@ -287,6 +350,7 @@ async function requestAd(cfg, input) {
     publisherId: input.publisherId || '',
     userKey: input.openId || input.userKey || '',
     device: dev,
+    miniapp_session: miniappSession,
     geo: { country: input.country || 'CN' },
     consent: normalizeConsent(input.consent)
   };
@@ -357,7 +421,13 @@ async function trackEvent(cfg, decision, eventType, opts) {
     if (typeof o.visibleRatioBps === 'number') ev.visible_ratio_bps = o.visibleRatioBps;
     ev.page_visible = o.pageVisible !== false;
   }
-  if (o.typeSignals) ev.type_signals = o.typeSignals;
+  var runtimeSession = collectMiniAppSession(cfg, o);
+  var mergedTypeSignals = Object.assign({}, o.typeSignals || {});
+  mergedTypeSignals.miniapp_session = mergeHonestMiniAppSession(
+    runtimeSession,
+    (o.typeSignals && o.typeSignals.miniapp_session) || o.miniappSession || o.miniapp_session
+  );
+  ev.type_signals = mergedTypeSignals;
   var resp = await reqFn({
     url: resolveEventsBatchUrl(cfg, o.sdkConfig, o),
     method: 'POST',
@@ -728,6 +798,7 @@ async function trackVastComplete(cfg, decision, completionPctBps, eventType) {
     });
   }
   var runClaim = (async function () {
+    var runtimeSession = collectMiniAppSession(cfg, {});
     var resp = await reqFn({
       url: resolveEventsBatchUrl(cfg),
       method: 'POST',
@@ -741,7 +812,8 @@ async function trackVastComplete(cfg, decision, completionPctBps, eventType) {
           publisher_type: 'mini_app',
           completion_pct_bps: typeof completionPctBps === 'number' ? completionPctBps : 10000,
           visible_ratio_bps: 10000,
-          page_visible: true
+          page_visible: true,
+          type_signals: { miniapp_session: runtimeSession }
         }]
       }
     });
@@ -776,6 +848,7 @@ module.exports = {
   buildStyleVarString: buildStyleVarString,
   resolvePresentation: resolvePresentation,
   normalizeConsent: normalizeConsent,
+  collectMiniAppSession: collectMiniAppSession,
   parseProof: parseProof,
   getViewAnchor: getViewAnchor,
   injectClickIdQuery: injectClickIdQuery,

@@ -366,3 +366,80 @@ test('uni-app Wave 2 Lane J: zoneControls, rewardPolicy (+500 Gems), promoCode, 
   assert.match(vueSrc, /recordCreativeClickHide/);
   assert.match(vueSrc, /:muted="videoMuted"/);
 });
+
+test('uni-app Wave 15: platform integrity collection and app_crypto config/hook integration', async () => {
+  const seen = [];
+  const appCryptoSample = {
+    version: 1,
+    active_kid: 'ak_2026_12_vec1',
+    keys: [
+      {
+        kid: 'ak_2026_12_vec1',
+        alg: 'P256-HKDF-SHA256-AES256GCM',
+        pub: 'BCOTDVVR7h2evif0ZW73xdbjfG42rEYiAjs1h4sYmWrsdCqrMvJ7Pa3GlsWY1BLSUnC2Js-WHVcZ3Kg2uGmJHCQ',
+        expires_at: '2027-01-30T00:00:00Z',
+      },
+    ],
+    mode: 'optional',
+  };
+  assert.match(adsos.buildCanonicalAppCryptoManifest(appCryptoSample), /^adsos-enc-manifest-v1\n1\nak_2026_12_vec1\noptional\n/);
+
+  // 1. Emulator / devtools detection from uni.getSystemInfoSync
+  const simSignals = adsos.collectPlatformIntegrity({
+    appId: 'com.demo.uni',
+    uniRuntime: {
+      getSystemInfoSync: () => ({ platform: 'devtools', brand: 'generic', model: 'Android SDK built for x86' }),
+    },
+  });
+  assert.equal(simSignals.is_emulator, true);
+  assert.equal(simSignals.is_simulator, true);
+  assert.equal(simSignals.app_bundle_id, 'com.demo.uni');
+
+  // 2. Clean device + fetchSdkConfig app_crypto + cryptoHook wrap/unwrap
+  let sealedPlaintext = '';
+  const cfg = {
+    endpoint: 'https://display.example.com',
+    brandId: 'br_uni',
+    appId: 'com.demo.uni',
+    uniRuntime: {
+      getSystemInfoSync: () => ({ platform: 'android', brand: 'Google', model: 'Pixel 8' }),
+    },
+    cryptoHook: {
+      verifyManifest: () => true,
+      sealRequest: async ({ plaintext, config }) => {
+        sealedPlaintext = plaintext;
+        return { envelope: { v: 1, kid: config.active_kid, ct: 'uni_wrapped' }, session: { ok: true } };
+      },
+      openResponse: async ({ envelope }) => envelope.ct,
+    },
+    request: async (opts) => {
+      seen.push(opts);
+      if (opts.url.endsWith('/v1/sdk/config')) {
+        return { status: 200, body: { ok: true, app_crypto: appCryptoSample } };
+      }
+      const decPayload = JSON.stringify({
+        ok: true,
+        decision: {
+          requestId: 'uni_w15_1',
+          trackers: {
+            impression: 'https://display.example.com/v1/imp?rid=uni_w15_1&exp=9&sig=i',
+            viewability: 'https://display.example.com/v1/view?rid=uni_w15_1&exp=9&sig=v',
+            click: 'https://display.example.com/v1/click?rid=uni_w15_1&exp=9&sig=c',
+          },
+        },
+      });
+      return { status: 200, body: { v: 1, kid: 'ak_2026_12_vec1', nonce: 'n1', ct: decPayload } };
+    },
+  };
+
+  await adsos.fetchSdkConfig(cfg);
+  assert.equal(adsos.getAppCryptoConfig(cfg).active_kid, 'ak_2026_12_vec1');
+
+  const res = await adsos.requestAd(cfg, { siteId: 's1', zoneId: 'z1' });
+  assert.equal(res.filled, true);
+  assert.equal(seen[1].header['Content-Type'], 'application/vnd.adsos.enc.v1+json');
+  const inner = JSON.parse(sealedPlaintext);
+  assert.equal(inner.mobile_signals.is_emulator, false);
+  assert.equal(inner.mobile_signals.platform, 'android');
+  assert.equal(inner.app_id, 'com.demo.uni');
+});
