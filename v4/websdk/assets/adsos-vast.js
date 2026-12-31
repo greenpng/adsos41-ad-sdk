@@ -1014,6 +1014,27 @@
     var right = document.createElement('span');
     right.style.cssText = 'display:inline-flex;align-items:center;gap:6px;';
 
+    function makeSvgIcon(svgPaths, sizePx) {
+      if (typeof document === 'undefined' || typeof document.createElementNS !== 'function') return null;
+      var ns = 'http://www.w3.org/2000/svg';
+      var svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', String(sizePx || 14));
+      svg.setAttribute('height', String(sizePx || 14));
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.style.cssText = 'display:block;pointer-events:none;';
+      for (var i = 0; i < svgPaths.length; i++) {
+        var spec = svgPaths[i];
+        var el = document.createElementNS(ns, spec.tag);
+        var keys = Object.keys(spec.attrs || {});
+        for (var k = 0; k < keys.length; k++) {
+          el.setAttribute(keys[k], String(spec.attrs[keys[k]]));
+        }
+        svg.appendChild(el);
+      }
+      return svg;
+    }
+
     var muteBtn = document.createElement('button');
     muteBtn.type = 'button';
     muteBtn.setAttribute('data-adsos-vast-mute', '1');
@@ -1021,7 +1042,21 @@
     muteBtn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;min-width:30px;min-height:30px;border-radius:999px;background:rgba(15,23,42,0.76);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,0.22);color:#ffffff;cursor:pointer;font-size:13px;padding:0;box-shadow:0 2px 8px rgba(0,0,0,0.28);';
     function syncMuteIcon() {
       var isMuted = Boolean(videoEl && videoEl.muted);
-      muteBtn.textContent = isMuted ? '🔇' : '🔊';
+      var icon = makeSvgIcon(isMuted ? [
+        { tag: 'path', attrs: { d: 'M2.5 6.2h2.6l3.4-2.8v9.2L5.1 9.8H2.5z', fill: 'currentColor' } },
+        { tag: 'line', attrs: { x1: '10.6', y1: '5.5', x2: '14.2', y2: '10.5', stroke: '#f87171', 'stroke-width': '1.6', 'stroke-linecap': 'round' } },
+        { tag: 'line', attrs: { x1: '14.2', y1: '5.5', x2: '10.6', y2: '10.5', stroke: '#f87171', 'stroke-width': '1.6', 'stroke-linecap': 'round' } },
+      ] : [
+        { tag: 'path', attrs: { d: 'M2.5 6.2h2.6l3.4-2.8v9.2L5.1 9.8H2.5z', fill: 'currentColor' } },
+        { tag: 'path', attrs: { d: 'M10.8 5.4a3.6 3.6 0 0 1 0 5.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round' } },
+        { tag: 'path', attrs: { d: 'M12.7 3.6a6 6 0 0 1 0 8.8', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' } },
+      ], 15);
+      muteBtn.textContent = '';
+      if (icon) {
+        muteBtn.appendChild(icon);
+      } else {
+        muteBtn.textContent = isMuted ? 'M' : 'V';
+      }
       muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false');
     }
     syncMuteIcon();
@@ -1041,7 +1076,17 @@
     reportBtn.type = 'button';
     reportBtn.setAttribute('data-adsos-vast-feedback', '1');
     reportBtn.setAttribute('aria-label', (options.i18n && options.i18n.report_ad) || 'Report or mute ad');
-    reportBtn.textContent = 'ⓘ';
+    var vastInfoSvg = makeSvgIcon([
+      { tag: 'circle', attrs: { cx: '8', cy: '8', r: '6.5', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4' } },
+      { tag: 'line', attrs: { x1: '8', y1: '7.2', x2: '8', y2: '11.4', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round' } },
+      { tag: 'circle', attrs: { cx: '8', cy: '4.7', r: '0.95', fill: 'currentColor' } },
+    ], 14);
+    if (vastInfoSvg) {
+      vastInfoSvg.setAttribute('data-adsos-info-svg', '1');
+      reportBtn.appendChild(vastInfoSvg);
+    } else {
+      reportBtn.textContent = 'i';
+    }
     reportBtn.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;min-width:30px;min-height:30px;border-radius:999px;background:rgba(15,23,42,0.76);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,0.22);color:#e2e8f0;cursor:pointer;font-size:12px;font-weight:700;padding:0;box-shadow:0 2px 8px rgba(0,0,0,0.28);';
     reportBtn.onclick = function (ev) {
       if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
