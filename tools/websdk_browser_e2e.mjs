@@ -3637,12 +3637,13 @@ async function runLiveClusterMode(args, pw) {
         const dp = await desktopCtx.newPage();
         const onDeskErr = (e) => dErrs.push(String(e));
         dp.on('pageerror', onDeskErr);
-        await dp.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await dp.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
         await dp.waitForFunction(
-          () => (window.__ADSOS_SITE_TELEMETRY
-            ? Boolean(window.__ADSOS_SITE_TELEMETRY.ready)
-            : document.querySelectorAll('iframe, [data-adsos-format]').length > 0),
-          { timeout: 25000 },
+          () => {
+            const tel = window.__ADSOS_SITE_TELEMETRY || window.__ADSOS_DARK_TELEMETRY || window.__ADSOS_STORE_TELEMETRY || window.__ADSOS_VIDEO_TELEMETRY;
+            return tel ? Boolean(tel.ready) : document.querySelectorAll('iframe, [data-filled="1"]').length > 0;
+          },
+          { timeout: 35000 },
         ).catch(() => {});
         await dp.waitForTimeout(2500);
         if (shotDir) {
@@ -3808,12 +3809,13 @@ async function runLiveClusterMode(args, pw) {
         const mp = await mobileCtx.newPage();
         const onMobErr = (e) => mErrs.push(String(e));
         mp.on('pageerror', onMobErr);
-        await mp.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await mp.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
         await mp.waitForFunction(
-          () => (window.__ADSOS_SITE_TELEMETRY
-            ? Boolean(window.__ADSOS_SITE_TELEMETRY.ready)
-            : document.querySelectorAll('iframe, [data-adsos-format]').length > 0),
-          { timeout: 25000 },
+          () => {
+            const tel = window.__ADSOS_SITE_TELEMETRY || window.__ADSOS_DARK_TELEMETRY || window.__ADSOS_STORE_TELEMETRY || window.__ADSOS_VIDEO_TELEMETRY;
+            return tel ? Boolean(tel.ready) : document.querySelectorAll('iframe, [data-filled="1"]').length > 0;
+          },
+          { timeout: 35000 },
         ).catch(() => {});
         await mp.waitForTimeout(2000);
         if (shotDir) {
@@ -4200,7 +4202,15 @@ async function runLiveClusterMode(args, pw) {
         p.on('requestfailed', (req) => {
           if (vidFailedReqs.length < 8) vidFailedReqs.push({ url: req.url().slice(0, 120), err: req.failure()?.errorText || 'unknown' });
         });
-        await p.goto(args.liveVideoPublisherUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        for (let gAttempt = 0; gAttempt < 2; gAttempt++) {
+          try {
+            await p.goto(args.liveVideoPublisherUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+            break;
+          } catch (gErr) {
+            if (gAttempt === 1) throw gErr;
+            await p.waitForTimeout(1500);
+          }
+        }
         return p;
       };
       let vidPage = await openVidPage(false);

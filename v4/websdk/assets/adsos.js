@@ -3841,8 +3841,8 @@
           }
         } catch (_) {}
         var bootExpected = Boolean(cfg.probeScriptUrl || globalThis.__GR_BOOT__ || globalThis.GRSeal || globalThis.GR || hasDomProbeScript);
-        var defaultBudgetMs = bootExpected ? 4500 : 1500;
-        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : defaultBudgetMs, 8000);
+        var defaultBudgetMs = bootExpected ? 7000 : 1500;
+        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : defaultBudgetMs, 10000);
         var deadline = Date.now() + waitBudgetMs;
         var grSeal = globalThis.GRSeal || null;
         var gr = globalThis.GR || null;
@@ -6813,9 +6813,11 @@
     }
     mount.appendChild(iframe);
 
-    // Mount sleek copyable promoCode pill on banner/overlay creatives (0px IAB slot inflation; Native & DPA render inline).
+    // Mount sleek copyable promoCode pill whenever the rendered creative does not already embed an inline promo button
+    // (covers banner, overlay, and server-rendered kol_post/kol_livestream_pin creatives with 0px IAB slot inflation).
     var overlayPromoCode = sanitizePromoCode(d.promoCode || d.promo_code);
-    if (overlayPromoCode && !isDpaDecision && !isNativeDecision && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    var hasInlinePromoBtn = Boolean(effectiveHtml && effectiveHtml.indexOf('data-adsos-promo-code') !== -1);
+    if (overlayPromoCode && !hasInlinePromoBtn && typeof document !== 'undefined' && typeof document.createElement === 'function') {
       var promoPill = document.createElement('button');
       promoPill.type = 'button';
       promoPill.setAttribute('data-adsos-promo-code', overlayPromoCode);

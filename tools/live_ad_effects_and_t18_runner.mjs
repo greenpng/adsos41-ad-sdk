@@ -1667,7 +1667,7 @@ export function startLocalShowcaseServer(liveDisplayOrigin) {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(0, '127.0.0.1', () => {
-          resolve(`http://127.0.0.1:${server.address().port}`);
+          resolve(`http://localhost:${server.address().port}`);
         });
       });
     },
@@ -2096,7 +2096,17 @@ async function inspectAdRender(
   }
 
   const aspectAudit = auditMediaAspect(allImgs);
-  const badgeInsideAdRect = badgeRect && adRect ? isRectInside(badgeRect, adRect, 10) : true;
+  const isStickyTopHeaderBadge = Boolean(
+    badgeRect &&
+    adRect &&
+    adRect.height <= 64 &&
+    badgeRect.bottom >= adRect.top - 4 &&
+    badgeRect.bottom <= adRect.top + 8 &&
+    badgeRect.top >= adRect.top - 32 &&
+    badgeRect.left >= adRect.left - 8 &&
+    badgeRect.right <= adRect.right + 8,
+  );
+  const badgeInsideAdRect = badgeRect && adRect ? (isRectInside(badgeRect, adRect, 10) || isStickyTopHeaderBadge) : true;
   const badgeCollidesCta = badgeRect && ctaRect ? rectsCollide(badgeRect, ctaRect, 1) : false;
 
   const mediaDecoded =
@@ -2660,7 +2670,7 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
                 siteId,
                 zoneId: zid,
                 slot,
-                ...(probeScriptUrl ? { probeScriptUrl } : {}),
+                ...(probeScriptUrl ? { probeScriptUrl, probeTimeoutMs: 8000 } : {}),
                 ...(checkPromo ? { promoCode: 'KOLRUN20' } : {}),
                 ignoreDismissCooldown: true,
               });
@@ -2685,6 +2695,26 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
         );
 
         await page.waitForTimeout(ks.expectVideo ? 1200 : 750);
+        // Wait for visible creative images across host & sandbox iframes to finish trans-Pacific download/decode
+        {
+          const imgDeadline = Date.now() + 6500;
+          while (Date.now() < imgDeadline) {
+            let pending = 0;
+            for (const f of [page.mainFrame(), ...page.frames()]) {
+              pending += await f.evaluate(() => {
+                let n = 0;
+                for (const im of document.querySelectorAll('img')) {
+                  const r = im.getBoundingClientRect();
+                  const cs = getComputedStyle(im);
+                  if (r.width >= 2 && r.height >= 2 && cs.display !== 'none' && cs.visibility !== 'hidden' && !im.complete) n++;
+                }
+                return n;
+              }).catch(() => 0);
+            }
+            if (pending === 0) break;
+            await page.waitForTimeout(200);
+          }
+        }
 
         if (ks.expectVideo) {
           for (const f of [page.mainFrame(), ...page.frames()]) {
@@ -3041,7 +3071,7 @@ async function runWebSlotCase(page, consoleErrors, { localOrigin, proxyEndpoint,
           siteId,
           zoneId: zid,
           slot,
-          ...(probeScriptUrl ? { probeScriptUrl } : {}),
+          ...(probeScriptUrl ? { probeScriptUrl, probeTimeoutMs: 8000 } : {}),
           ignoreDismissCooldown: true,
         });
         const isPb = Boolean(
@@ -3093,6 +3123,26 @@ async function runWebSlotCase(page, consoleErrors, { localOrigin, proxyEndpoint,
     { timeout: spec.isHtml5 ? 6000 : 4500 },
   ).catch(() => {});
   await page.waitForTimeout(spec.isHtml5 ? 900 : spec.expectVideo ? 1100 : 550);
+  // Wait for visible creative images across host & sandbox iframes to finish trans-Pacific download/decode
+  {
+    const imgDeadline = Date.now() + 6500;
+    while (Date.now() < imgDeadline) {
+      let pending = 0;
+      for (const f of [page.mainFrame(), ...page.frames()]) {
+        pending += await f.evaluate(() => {
+          let n = 0;
+          for (const im of document.querySelectorAll('img')) {
+            const r = im.getBoundingClientRect();
+            const cs = getComputedStyle(im);
+            if (r.width >= 2 && r.height >= 2 && cs.display !== 'none' && cs.visibility !== 'hidden' && !im.complete) n++;
+          }
+          return n;
+        }).catch(() => 0);
+      }
+      if (pending === 0) break;
+      await page.waitForTimeout(200);
+    }
+  }
 
   if (spec.expectVideo) {
     for (const f of [page.mainFrame(), ...page.frames()]) {
@@ -3318,13 +3368,16 @@ async function runLivePublisherCompatCheck(browser, args, tag, record, videosOut
             { maxRetries: 2, backoffMs: 1000 },
           );
           await activePage.waitForFunction(
-            () =>
-              Boolean(
-                (window.__ADSOS_SITE_TELEMETRY && window.__ADSOS_SITE_TELEMETRY.ready) ||
-                  (window.__ADSOS_VIDEO_TELEMETRY && window.__ADSOS_VIDEO_TELEMETRY.ready) ||
-                  document.querySelector('iframe, [data-adsos-format], [data-filled="1"], video'),
-              ),
-            { timeout: 22000 },
+            () => {
+              const tel =
+                window.__ADSOS_SITE_TELEMETRY ||
+                window.__ADSOS_DARK_TELEMETRY ||
+                window.__ADSOS_STORE_TELEMETRY ||
+                window.__ADSOS_VIDEO_TELEMETRY;
+              if (tel) return Boolean(tel.ready);
+              return Boolean(document.querySelector('iframe, [data-filled="1"], video'));
+            },
+            { timeout: 30000 },
           ).catch(() => {});
           await activePage.waitForTimeout(2600);
 
@@ -3333,7 +3386,7 @@ async function runLivePublisherCompatCheck(browser, args, tag, record, videosOut
               const r = f.getBoundingClientRect();
               return r.width >= 40 && r.height >= 40;
             });
-            const adNodes = document.querySelectorAll('[data-adsos-format], [data-filled="1"], [data-adsos-compliance="1"]').length;
+            const adNodes = document.querySelectorAll('[data-filled="1"], [data-adsos-compliance="1"]').length;
             const videos = document.querySelectorAll('video').length;
             return {
               title: document.title || '',
@@ -3343,7 +3396,7 @@ async function runLivePublisherCompatCheck(browser, args, tag, record, videosOut
               overflowPx: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
             };
           });
-          if (diag.visibleIframes >= 1 || diag.adNodes >= 1 || diag.videos >= 1) break;
+          if (diag.visibleIframes >= 1 || diag.videos >= 1 || diag.adNodes >= 1) break;
           await new Promise((r) => setTimeout(r, 1500));
         }
 

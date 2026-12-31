@@ -483,10 +483,13 @@ jobs:
         include:
           - os: ubuntu-24.04
             browser: chromium
+            channel: chrome
           - os: macos-15-intel
             browser: webkit
+            channel: ""
           - os: windows-latest
             browser: chromium
+            channel: chrome
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -500,7 +503,11 @@ jobs:
           PW_DIR="$RUNNER_TEMP/pw-runner"
           mkdir -p "$PW_DIR"
           npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright@1.52.0
-          "$PW_DIR/node_modules/.bin/playwright" install "${{ matrix.browser }}"
+          if [ -z "${{ matrix.channel }}" ]; then
+            "$PW_DIR/node_modules/.bin/playwright" install "${{ matrix.browser }}"
+          else
+            "$PW_DIR/node_modules/.bin/playwright" install ffmpeg
+          fi
       - name: Install Noto Sans + Symbols (U+24D8 ⓘ) + CJK fonts in user-space (no elevated privileges)
         if: runner.os == 'Linux'
         shell: bash
@@ -544,6 +551,7 @@ jobs:
             --videos-dir "$RUNNER_TEMP/live-e2e-videos"
             --summary-out "$RUNNER_TEMP/live-e2e-summary.json"
           )
+          if [ -n "${{ matrix.channel }}" ]; then ARGS+=(--channel "${{ matrix.channel }}"); fi
           if [ -n "$LIVE_PROBE_URL" ]; then ARGS+=(--live-probe-url "$LIVE_PROBE_URL"); fi
           if [ -n "$LIVE_VAST_ZONE_ID" ]; then ARGS+=(--vast-zone-id "$LIVE_VAST_ZONE_ID"); fi
           if [ -n "$LIVE_SSAI_CONTENT_URL" ]; then ARGS+=(--ssai-content-url "$LIVE_SSAI_CONTENT_URL"); fi
@@ -1301,22 +1309,24 @@ jobs:
                           print("WKWebView.takeSnapshot attempt \(attempt)/2 returned blank/flat image (headless xctest compositor)")
                       }
                       if bannerCompositeImg == nil {
-                          let pdfData: Data? = await withCheckedContinuation { cont in
-                              let pdfCfg = WKPDFConfiguration()
-                              pdfCfg.rect = web.bounds
-                              web.createPDF(configuration: pdfCfg) { result in
-                                  switch result {
-                                  case .success(let data): cont.resume(returning: data)
-                                  case .failure(_): cont.resume(returning: nil)
-                                  }
-                              }
+                          // Use UIKit's UIView.viewPrintFormatter() + UIPrintPageRenderer (pure UIKit/CoreGraphics,
+                          // avoids libswiftWebKit.dylib Swift overlay dlopen issue in SPM xctest bundles) to rasterize
+                          // the live WKWebView DOM via WebKit's in-engine PDF renderer (still fails closed if blank).
+                          let pageRect = CGRect(origin: .zero, size: CGSize(width: max(1, web.bounds.width), height: max(1, web.bounds.height)))
+                          let printRenderer = UIPrintPageRenderer()
+                          printRenderer.addPrintFormatter(web.viewPrintFormatter(), startingAtPageAt: 0)
+                          printRenderer.setValue(NSValue(cgRect: pageRect), forKey: "paperRect")
+                          printRenderer.setValue(NSValue(cgRect: pageRect), forKey: "printableRect")
+                          printRenderer.prepare(forDrawingPages: NSRange(location: 0, length: 1))
+                          let pdfData = UIGraphicsPDFRenderer(bounds: pageRect).pdfData { pdfCtx in
+                              pdfCtx.beginPage()
+                              printRenderer.drawPage(at: 0, in: pageRect)
                           }
-                          if let data = pdfData,
-                             let provider = CGDataProvider(data: data as CFData),
+                          if let provider = CGDataProvider(data: pdfData as CFData),
                              let doc = CGPDFDocument(provider),
                              let page = doc.page(at: 1) {
                               let mediaBox = page.getBoxRect(.mediaBox)
-                              let targetSize = CGSize(width: max(1, web.bounds.width), height: max(1, web.bounds.height))
+                              let targetSize = pageRect.size
                               let pdfFmt = UIGraphicsImageRendererFormat()
                               pdfFmt.scale = 2.0
                               let pdfRenderer = UIGraphicsImageRenderer(size: targetSize, format: pdfFmt)
@@ -1334,7 +1344,7 @@ jobs:
                               }
                               if imageHasVariance(rasterized) {
                                   bannerCompositeImg = rasterized
-                                  print("WKWebView.createPDF rasterized live WebKit DOM (\(Int(rasterized.size.width))x\(Int(rasterized.size.height)))")
+                                  print("WKWebView.viewPrintFormatter rasterized live WebKit DOM (\(Int(rasterized.size.width))x\(Int(rasterized.size.height)))")
                               }
                           }
                       }
@@ -2279,7 +2289,7 @@ jobs:
           PW_DIR="$RUNNER_TEMP/pw-runner"
           mkdir -p "$PW_DIR"
           npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright@1.52.0
-          "$PW_DIR/node_modules/.bin/playwright" install chromium
+          "$PW_DIR/node_modules/.bin/playwright" install ffmpeg
       - name: Install Noto Sans + Symbols (U+24D8 ⓘ) + CJK fonts in user-space (no elevated privileges)
         shell: bash
         run: |
@@ -2311,6 +2321,7 @@ jobs:
             tools/live_ad_effects_and_t18_runner.mjs
             --suite miniapp_kol
             --browser chromium
+            --channel chrome
             --live-display-origin "$LIVE_DISPLAY_ORIGIN"
             --site-id "$LIVE_SITE_ID"
             --dark-site-id "$LIVE_DARK_SITE_ID"
@@ -2347,7 +2358,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             browser: chromium
-            channel: ""
+            channel: chrome
             tag: ubuntu-chromium
           - os: ubuntu-24.04
             browser: firefox
@@ -2355,7 +2366,7 @@ jobs:
             tag: ubuntu-firefox
           - os: windows-latest
             browser: chromium
-            channel: ""
+            channel: chrome
             tag: windows-chromium
           - os: windows-latest
             browser: chromium
