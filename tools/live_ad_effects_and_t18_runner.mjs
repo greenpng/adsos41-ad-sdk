@@ -3669,8 +3669,123 @@ async function runCustomStylesAndSourcesSuite(pw, args, localOrigin, record, vid
       if (vid) videosOut.push(vid);
     }
 
-    // 3. Optional Live CN10 Publisher Pages Compatibility Check
+    // 3. Optional Live Publisher Pages Compatibility Check
     await runLivePublisherCompatCheck(browser, args, tag, record, videosOut);
+
+    // 4. Non-Blocking Display & Probe Contract Check (Wave 15p permanent guarantee:
+    //    never block eligible ad display or probe execution with 204/429/cooldown on the frontend;
+    //    antifraud strictly scores & rejects billing asynchronously/on event paths!)
+    try {
+      const dispOrigin = normalizeOriginUrl(args.liveDisplayOrigin);
+      const nbZone = args.zones.news_300x250 || 'z_p2b_news_300x250';
+      const nbSite = resolveZoneSiteId(args, 'news_300x250', args.siteId);
+      const nbFailures = [];
+
+      // (a) Unsealed + HeadlessChrome UA ad request -> MUST return HTTP 200 with filled decision
+      const hlRes = await retryOnTransientNetworkError(
+        () =>
+          fetch(`${dispOrigin}/v1/ad/request`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-AdsOS-Brand-ID': args.brandId || 'br_default',
+              'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36',
+            },
+            body: JSON.stringify({
+              site_id: nbSite,
+              zone_id: nbZone,
+              page_url: args.livePublisherUrl || 'https://news-ov.g41.greenpng.cc/',
+              format: 'banner',
+              consent: { region: 'NONE', denied: false },
+            }),
+          }),
+        { maxRetries: 2, backoffMs: 600 },
+      );
+      const hlStatus = hlRes.status;
+      const hlBody = hlStatus === 200 ? await hlRes.json().catch(() => ({})) : {};
+      const hlCampaign = String((hlBody && hlBody.decision && hlBody.decision.campaignId) || '');
+      if (hlStatus !== 200 || !hlCampaign) {
+        nbFailures.push(`unsealed_headless_display_blocked(status=${hlStatus},campaign=${hlCampaign})`);
+      }
+
+      // (b) 8x rapid display burst -> 8/8 HTTP 200, ZERO 429
+      let dispBurstOk = 0;
+      let dispBurst429 = 0;
+      for (let i = 0; i < 8; i++) {
+        const br = await fetch(`${dispOrigin}/v1/ad/request`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-AdsOS-Brand-ID': args.brandId || 'br_default',
+            'User-Agent': 'Mozilla/5.0 AdsOS-NonBlock-Burst/1.0',
+          },
+          body: JSON.stringify({
+            site_id: nbSite,
+            zone_id: nbZone,
+            page_url: args.livePublisherUrl || 'https://news-ov.g41.greenpng.cc/',
+            format: 'banner',
+            consent: { region: 'NONE', denied: false },
+          }),
+        }).catch(() => ({ status: 0 }));
+        if (br.status === 200) dispBurstOk++;
+        if (br.status === 429) dispBurst429++;
+      }
+      if (dispBurst429 > 0 || dispBurstOk < 8) {
+        nbFailures.push(`display_burst_failed(ok=${dispBurstOk}/8,429=${dispBurst429})`);
+      }
+
+      // (c) 8x rapid probe /v1/session/open burst -> 8/8 HTTP 200, ZERO 429, skip_session_probe !== true
+      let probeBurstOk = 0;
+      let probeBurst429 = 0;
+      let probeSkippedCooldown = false;
+      if (args.liveProbeUrl) {
+        const pu = new URL(args.liveProbeUrl);
+        const grt = pu.searchParams.get('grt') || '';
+        const openUrl = `${pu.origin}/v1/session/open${grt ? `?grt=${encodeURIComponent(grt)}` : ''}`;
+        for (let i = 0; i < 8; i++) {
+          const pr = await fetch(openUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: args.livePublisherUrl || 'https://news-ov.g41.greenpng.cc',
+              'User-Agent': 'Mozilla/5.0 AdsOS-Probe-Burst/1.0',
+            },
+            body: JSON.stringify({ site_id: nbSite, ...(grt ? { embed_token: grt } : {}) }),
+          }).catch(() => null);
+          if (pr) {
+            if (pr.status === 200) {
+              probeBurstOk++;
+              const pb = await pr.json().catch(() => ({}));
+              if (pb && pb.skip_session_probe === true) probeSkippedCooldown = true;
+            }
+            if (pr.status === 429) probeBurst429++;
+          }
+        }
+        if (probeBurst429 > 0 || probeBurstOk < 8) {
+          nbFailures.push(`probe_burst_failed(ok=${probeBurstOk}/8,429=${probeBurst429})`);
+        }
+        if (probeSkippedCooldown) {
+          nbFailures.push('probe_reprobe_cooldown_skipped');
+        }
+      }
+
+      record('nonblock_display_and_probe_contract', nbFailures.length === 0, {
+        category: 'Non-Blocking Display & Probe Contract',
+        unsealedHeadlessStatus: hlStatus,
+        unsealedHeadlessCampaign: hlCampaign,
+        displayBurstOk: dispBurstOk,
+        displayBurst429: dispBurst429,
+        probeBurstOk,
+        probeBurst429,
+        probeSkippedCooldown,
+        failures: nbFailures,
+      });
+    } catch (err) {
+      record('nonblock_display_and_probe_contract', false, {
+        category: 'Non-Blocking Display & Probe Contract',
+        failures: [String(err.message || err)],
+      });
+    }
   } finally {
     await browser.close();
   }
