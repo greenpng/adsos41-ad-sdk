@@ -3841,8 +3841,9 @@
           }
         } catch (_) {}
         var bootExpected = Boolean(cfg.probeScriptUrl || globalThis.__GR_BOOT__ || globalThis.GRSeal || globalThis.GR || hasDomProbeScript);
-        var defaultBudgetMs = bootExpected ? 12000 : 1500;
-        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : defaultBudgetMs, 15000);
+        var isBillingEv = Boolean(c.batchKind || c.batch_kind) && String(c.batchKind || c.batch_kind) !== 'req';
+        var defaultBudgetMs = isBillingEv ? (bootExpected ? 5000 : 1200) : (bootExpected ? 1800 : 600);
+        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : defaultBudgetMs, isBillingEv ? 12000 : 2500);
         var deadline = Date.now() + waitBudgetMs;
         var grSeal = globalThis.GRSeal || null;
         var gr = globalThis.GR || null;

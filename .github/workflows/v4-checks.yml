@@ -591,6 +591,7 @@ jobs:
             --report-out "$RUNNER_TEMP/real-multi-sdk-live-report.json"
             --proxy-report-out "$RUNNER_TEMP/wire-contract-proxy-report.json"
           )
+          if [ -n "${{ matrix.channel }}" ]; then ARGS+=(--channel "${{ matrix.channel }}"); fi
           if [ -n "$LIVE_PROBE_URL" ]; then ARGS+=(--live-probe-url "$LIVE_PROBE_URL"); fi
           if [ -n "$LIVE_VAST_ZONE_ID" ]; then ARGS+=(--vast-zone-id "$LIVE_VAST_ZONE_ID"); fi
           if [ -n "$LIVE_VIDEO_SITE_ID" ]; then ARGS+=(--vast-site-id "$LIVE_VIDEO_SITE_ID" --offerwall-site-id "$LIVE_VIDEO_SITE_ID" --rewarded-site-id "$LIVE_VIDEO_SITE_ID"); fi

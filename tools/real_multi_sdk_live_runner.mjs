@@ -68,6 +68,7 @@ function parseArgs(argv) {
     publisherId: '',
     publisherIdExplicit: false,
     browser: 'chromium',
+    channel: '',
     skipBrowser: false,
     offlineFixture: false,
     screenshotsDir: '',
@@ -104,6 +105,7 @@ function parseArgs(argv) {
       out.publisherId = argv[++i].trim();
       out.publisherIdExplicit = true;
     } else if (a === '--browser' && argv[i + 1]) out.browser = argv[++i].toLowerCase();
+    else if (a === '--channel' && argv[i + 1]) out.channel = argv[++i].trim();
     else if (a === '--skip-browser') out.skipBrowser = true;
     else if (a === '--offline-fixture') out.offlineFixture = true;
     else if (a === '--screenshots-dir' && argv[i + 1]) out.screenshotsDir = argv[++i].trim();
@@ -1048,7 +1050,7 @@ async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, recor
       <video id="web-vast" width="320" height="180" muted playsinline></video>
     </body></html>`,
   );
-  const browser = await browserType.launch({ headless: true });
+  const browser = await browserType.launch({ headless: true, ...(args.channel ? { channel: args.channel } : {}) });
 
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -1648,7 +1650,7 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
     };
   };
 
-  const browser = await browserType.launch({ headless: true });
+  const browser = await browserType.launch({ headless: true, ...(args.channel ? { channel: args.channel } : {}) });
   const results = {};
   try {
     // 1. WeChat / Alipay / Douyin Mini-Program Host Pages (390x844 @2x)
@@ -1702,7 +1704,7 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           <nav class="mp-tabbar" id="host-tabbar"><span style="color:${mp.accent}">首页</span><span>频道</span><span>收藏</span><span>我的</span></nav>
         </body></html>`,
       );
-      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: process.platform === 'win32' && args.browser === 'chromium' ? 1 : 2 });
       const p = await ctx.newPage();
       try {
         await p.goto(`${proxy.proxyOrigin}${route}`, { waitUntil: 'networkidle' });
@@ -1773,7 +1775,7 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           <footer class="app-tab" id="app-tab"><span>Home</span><span>Discover</span><span>Wallet</span><span>Profile</span></footer>
         </body></html>`,
       );
-      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: process.platform === 'win32' && args.browser === 'chromium' ? 1 : 2 });
       const p = await ctx.newPage();
       try {
         await p.goto(`${proxy.proxyOrigin}${route}`, { waitUntil: 'networkidle' });
@@ -1870,7 +1872,7 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
           </script>
         </body></html>`,
       );
-      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 });
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: process.platform === 'win32' && args.browser === 'chromium' ? 1 : 2 });
       const p = await ctx.newPage();
       try {
         await p.goto(`${proxy.proxyOrigin}${route}`, { waitUntil: 'networkidle' });
@@ -1936,7 +1938,7 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
         <style>body{margin:0;padding:12px;background:${theme === 'dark' ? '#020617' : '#f1f5f9'};font-family:system-ui,sans-serif}</style>
         </head><body>${owHtml}</body></html>`,
       );
-      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: process.platform === 'win32' && args.browser === 'chromium' ? 1 : 2 });
       const p = await ctx.newPage();
       try {
         await p.goto(`${proxy.proxyOrigin}${route}`, { waitUntil: 'networkidle' });

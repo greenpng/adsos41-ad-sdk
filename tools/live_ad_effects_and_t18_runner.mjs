@@ -2730,7 +2730,7 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
         await page.waitForTimeout(ks.expectVideo ? 1200 : 750);
         // Wait for visible creative images across host & sandbox iframes to finish trans-Pacific download/decode
         {
-          const imgDeadline = Date.now() + 6500;
+          const imgDeadline = Date.now() + 12000;
           while (Date.now() < imgDeadline) {
             let pending = 0;
             for (const f of [page.mainFrame(), ...page.frames()]) {
@@ -3158,7 +3158,7 @@ async function runWebSlotCase(page, consoleErrors, { localOrigin, proxyEndpoint,
   await page.waitForTimeout(spec.isHtml5 ? 900 : spec.expectVideo ? 1100 : 550);
   // Wait for visible creative images across host & sandbox iframes to finish trans-Pacific download/decode
   {
-    const imgDeadline = Date.now() + 6500;
+    const imgDeadline = Date.now() + 12000;
     while (Date.now() < imgDeadline) {
       let pending = 0;
       for (const f of [page.mainFrame(), ...page.frames()]) {
