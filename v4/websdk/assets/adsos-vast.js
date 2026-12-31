@@ -213,6 +213,33 @@
     return out;
   }
 
+  function extractMediaFiles(xml) {
+    var out = [];
+    var re = /<MediaFile\b([^>]*)>([\s\S]*?)<\/MediaFile>/gi;
+    var m;
+    while ((m = re.exec(String(xml || ''))) !== null) {
+      var attrs = m[1] || '';
+      var raw = String(m[2] || '').trim();
+      var cd = raw.match(/^<!\[CDATA\[([\s\S]*?)\]\]>$/i);
+      var url = decodeXmlEntities(cd ? cd[1] : raw);
+      if (!url) continue;
+      var typeM = attrs.match(/\btype="([^"]+)"/i);
+      var delivM = attrs.match(/\bdelivery="([^"]+)"/i);
+      var wM = attrs.match(/\bwidth="(\d+)"/i);
+      var hM = attrs.match(/\bheight="(\d+)"/i);
+      var brM = attrs.match(/\bbitrate="(\d+)"/i);
+      out.push({
+        url: url,
+        type: typeM ? decodeXmlEntities(typeM[1]) : '',
+        delivery: delivM ? decodeXmlEntities(delivM[1]) : '',
+        width: wM ? Number(wM[1]) : 0,
+        height: hM ? Number(hM[1]) : 0,
+        bitrate: brM ? Number(brM[1]) : 0,
+      });
+    }
+    return out;
+  }
+
   function formatVastClock(sec) {
     var s = Math.max(0, Math.ceil(Number(sec) || 0));
     var mins = Math.floor(s / 60);
@@ -223,6 +250,7 @@
   function parseVastXml(xml) {
     var text = String(xml || '');
     var impressions = extractAllTags(text, 'Impression');
+    var mediaFiles = extractMediaFiles(text);
     var simidMatch = text.match(/<InteractiveCreativeFile\b[^>]*apiFramework="SIMID"[^>]*>([\s\S]*?)<\/InteractiveCreativeFile>/i);
     var linearMatch = text.match(/<Linear\b([^>]*)>/i);
     var skipAttrMatch = linearMatch ? (linearMatch[1] || '').match(/\bskipoffset\s*=\s*"([^"]+)"/i) : null;
@@ -242,7 +270,8 @@
       skipOffset: skipRaw,
       skipOffsetSec: skipOffsetSec,
       skippable: skipOffsetSec !== null && skipOffsetSec >= 0,
-      mediaUrl: extractTag(text, 'MediaFile'),
+      mediaUrl: (mediaFiles[0] && mediaFiles[0].url) || extractTag(text, 'MediaFile'),
+      mediaFiles: mediaFiles,
       clickThrough: extractTag(text, 'ClickThrough'),
       clickTracking: extractAllTags(text, 'ClickTracking'),
       tracking: extractTrackingUrls(text),
