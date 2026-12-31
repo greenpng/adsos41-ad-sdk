@@ -390,6 +390,7 @@ async function inspectRenderedFormat(page, opts) {
     for (const img of imgNodes) {
       if (isComplianceNode(img)) continue;
       const r = img.getBoundingClientRect();
+      const cs = getComputedStyle(img);
       imgs.push({
         src: (img.currentSrc || img.getAttribute('src') || '').slice(0, 160),
         complete: Boolean(img.complete),
@@ -397,6 +398,7 @@ async function inspectRenderedFormat(page, opts) {
         naturalHeight: Number(img.naturalHeight || 0),
         width: Math.round(r.width),
         height: Math.round(r.height),
+        objectFit: cs.objectFit || 'fill',
         visible: isVisible(img),
       });
     }
@@ -407,16 +409,49 @@ async function inspectRenderedFormat(page, opts) {
       : Array.from(rootEl.querySelectorAll('video'));
     for (const v of videoNodes) {
       if (isComplianceNode(v)) continue;
+      if (v.muted && v.paused && v.readyState >= 2 && Number(v.currentTime || 0) === 0 && !v.ended) {
+        try { v.play().catch(() => {}); } catch (_) {}
+      }
       const r = v.getBoundingClientRect();
+      const qual = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : null;
+      const decodedFrames = Number((qual && qual.totalVideoFrames) || v.webkitDecodedFrameCount || v.mozPaintedFrames || 0);
       videos.push({
         src: (v.currentSrc || v.getAttribute('src') || '').slice(0, 160),
         poster: (v.getAttribute('poster') || '').slice(0, 160),
         readyState: Number(v.readyState || 0),
         videoWidth: Number(v.videoWidth || 0),
         videoHeight: Number(v.videoHeight || 0),
+        currentTime: Number(v.currentTime || 0),
+        ended: Boolean(v.ended),
+        decodedFrames,
         width: Math.round(r.width),
         height: Math.round(r.height),
         visible: isVisible(v),
+      });
+    }
+
+    const toBox = (r) => ({
+      left: r.left,
+      top: r.top,
+      right: r.right,
+      bottom: r.bottom,
+      width: r.width,
+      height: r.height,
+    });
+    const complianceEls = [];
+    const compNodes = rootEl.matches && rootEl.matches('[data-adsos-compliance="1"], [data-adsos-badge], [data-adsos-close="1"]')
+      ? [rootEl, ...Array.from(rootEl.querySelectorAll('[data-adsos-compliance="1"], [data-adsos-badge], [data-adsos-close="1"]'))]
+      : Array.from(rootEl.querySelectorAll('[data-adsos-compliance="1"], [data-adsos-badge], [data-adsos-close="1"]'));
+    for (const ce of compNodes) {
+      if (!isVisible(ce)) continue;
+      // Skip child close button if its parent compliance bar is already included
+      if (ce.getAttribute('data-adsos-close') === '1' && ce.parentElement && ce.parentElement.closest('[data-adsos-compliance="1"]')) {
+        continue;
+      }
+      complianceEls.push({
+        el: ce,
+        text: (ce.textContent || ce.getAttribute('aria-label') || 'compliance_pill').trim().slice(0, 32),
+        rect: ce.getBoundingClientRect(),
       });
     }
 
@@ -454,10 +489,37 @@ async function inspectRenderedFormat(page, opts) {
         if (t.el === c.el || t.el.contains(c.el) || c.el.contains(t.el)) continue;
         if (rectsOverlap(t.rect, c.rect)) {
           overlaps.push({
+            kind: 'text_cta',
             text: t.text.slice(0, 48),
             cta: c.text.slice(0, 32),
             textRect: { l: Math.round(t.rect.left), t: Math.round(t.rect.top), r: Math.round(t.rect.right), b: Math.round(t.rect.bottom) },
             ctaRect: { l: Math.round(c.rect.left), t: Math.round(c.rect.top), r: Math.round(c.rect.right), b: Math.round(c.rect.bottom) },
+          });
+        }
+      }
+    }
+    for (const p of complianceEls) {
+      for (const c of ctaEls) {
+        if (p.el === c.el || p.el.contains(c.el) || c.el.contains(p.el)) continue;
+        if (rectsOverlap(p.rect, c.rect)) {
+          overlaps.push({
+            kind: 'compliance_cta',
+            pill: p.text,
+            cta: c.text.slice(0, 32),
+            pillRect: { l: Math.round(p.rect.left), t: Math.round(p.rect.top), r: Math.round(p.rect.right), b: Math.round(p.rect.bottom) },
+            ctaRect: { l: Math.round(c.rect.left), t: Math.round(c.rect.top), r: Math.round(c.rect.right), b: Math.round(c.rect.bottom) },
+          });
+        }
+      }
+      for (const t of textEls) {
+        if (p.el === t.el || p.el.contains(t.el) || t.el.contains(p.el)) continue;
+        if (rectsOverlap(p.rect, t.rect)) {
+          overlaps.push({
+            kind: 'compliance_text',
+            pill: p.text,
+            text: t.text.slice(0, 48),
+            pillRect: { l: Math.round(p.rect.left), t: Math.round(p.rect.top), r: Math.round(p.rect.right), b: Math.round(p.rect.bottom) },
+            textRect: { l: Math.round(t.rect.left), t: Math.round(t.rect.top), r: Math.round(t.rect.right), b: Math.round(t.rect.bottom) },
           });
         }
       }
@@ -468,6 +530,8 @@ async function inspectRenderedFormat(page, opts) {
       videos,
       visibleText: textParts.join(' '),
       ctaTexts: ctaEls.map((c) => c.text),
+      ctaBoxes: ctaEls.map((c) => ({ text: c.text.slice(0, 32), rect: toBox(c.rect) })),
+      complianceBoxes: complianceEls.map((p) => ({ text: p.text, rect: toBox(p.rect) })),
       overlaps,
       overflowPx: Math.max(0, (rootEl.ownerDocument?.documentElement?.scrollWidth || 0) - (rootEl.ownerDocument?.documentElement?.clientWidth || 0)),
     };
@@ -485,11 +549,14 @@ async function inspectRenderedFormat(page, opts) {
     const iframeHandles = await containerLoc.locator('iframe').elementHandles();
     frameScopes = [];
     for (const h of iframeHandles) {
+      const fBox = await h.boundingBox().catch(() => null);
       const f = await h.contentFrame();
       if (!f) continue;
-      const fsRes = await f.evaluate(() => {
+      const fsRes = await f.evaluate((offset) => {
+        const ox = offset ? offset.x : 0;
+        const oy = offset ? offset.y : 0;
         const rootEl = document.body || document.documentElement;
-        if (!rootEl) return { imgs: [], videos: [], visibleText: '', ctaTexts: [], overlaps: [], overflowPx: 0 };
+        if (!rootEl) return { imgs: [], videos: [], visibleText: '', ctaTexts: [], ctaBoxes: [], complianceBoxes: [], overlaps: [], overflowPx: 0 };
         const rectsOverlap = (a, b) =>
           a.left + 1 < b.right && b.left + 1 < a.right && a.top + 1 < b.bottom && b.top + 1 < a.bottom;
         const isVisible = (el) => {
@@ -499,8 +566,17 @@ async function inspectRenderedFormat(page, opts) {
           const r = el.getBoundingClientRect();
           return r.width > 0.5 && r.height > 0.5;
         };
+        const toPageBox = (r) => ({
+          left: ox + r.left,
+          top: oy + r.top,
+          right: ox + r.right,
+          bottom: oy + r.bottom,
+          width: r.width,
+          height: r.height,
+        });
         const imgs = Array.from(rootEl.querySelectorAll('img')).map((img) => {
           const r = img.getBoundingClientRect();
+          const cs = getComputedStyle(img);
           return {
             src: (img.currentSrc || img.getAttribute('src') || '').slice(0, 160),
             complete: Boolean(img.complete),
@@ -508,27 +584,45 @@ async function inspectRenderedFormat(page, opts) {
             naturalHeight: Number(img.naturalHeight || 0),
             width: Math.round(r.width),
             height: Math.round(r.height),
+            objectFit: cs.objectFit || 'fill',
             visible: isVisible(img),
           };
         });
         const videos = Array.from(rootEl.querySelectorAll('video')).map((v) => {
+          if (v.muted && v.paused && v.readyState >= 2 && Number(v.currentTime || 0) === 0 && !v.ended) {
+            try { v.play().catch(() => {}); } catch (_) {}
+          }
           const r = v.getBoundingClientRect();
+          const qual = typeof v.getVideoPlaybackQuality === 'function' ? v.getVideoPlaybackQuality() : null;
+          const decodedFrames = Number((qual && qual.totalVideoFrames) || v.webkitDecodedFrameCount || v.mozPaintedFrames || 0);
           return {
             src: (v.currentSrc || v.getAttribute('src') || '').slice(0, 160),
             poster: (v.getAttribute('poster') || '').slice(0, 160),
             readyState: Number(v.readyState || 0),
             videoWidth: Number(v.videoWidth || 0),
             videoHeight: Number(v.videoHeight || 0),
+            currentTime: Number(v.currentTime || 0),
+            ended: Boolean(v.ended),
+            decodedFrames,
             width: Math.round(r.width),
             height: Math.round(r.height),
             visible: isVisible(v),
           };
         });
+        const isComp = (el) =>
+          Boolean(el && el.closest && el.closest('[data-adsos-compliance="1"], [data-adsos-badge], [data-adsos-close="1"]'));
+        const complianceEls = Array.from(rootEl.querySelectorAll('[data-adsos-compliance="1"], [data-adsos-badge], [data-adsos-close="1"]'))
+          .filter((ce) => isVisible(ce))
+          .map((ce) => ({
+            el: ce,
+            text: (ce.textContent || ce.getAttribute('aria-label') || 'compliance_pill').trim().slice(0, 32),
+            rect: ce.getBoundingClientRect(),
+          }));
         const textParts = [];
         const textEls = [];
         const ctaEls = [];
         for (const el of [rootEl, ...Array.from(rootEl.querySelectorAll('*'))]) {
-          if (!isVisible(el)) continue;
+          if (!isVisible(el) || isComp(el)) continue;
           const tag = (el.tagName || '').toLowerCase();
           if (tag === 'script' || tag === 'style' || tag === 'noscript') continue;
           let directText = '';
@@ -553,9 +647,24 @@ async function inspectRenderedFormat(page, opts) {
             if (t.el === c.el || t.el.contains(c.el) || c.el.contains(t.el)) continue;
             if (rectsOverlap(t.rect, c.rect)) {
               overlaps.push({
+                kind: 'text_cta',
                 text: t.text.slice(0, 48),
                 cta: c.text.slice(0, 32),
                 textRect: { l: Math.round(t.rect.left), t: Math.round(t.rect.top), r: Math.round(t.rect.right), b: Math.round(t.rect.bottom) },
+                ctaRect: { l: Math.round(c.rect.left), t: Math.round(c.rect.top), r: Math.round(c.rect.right), b: Math.round(c.rect.bottom) },
+              });
+            }
+          }
+        }
+        for (const p of complianceEls) {
+          for (const c of ctaEls) {
+            if (p.el === c.el || p.el.contains(c.el) || c.el.contains(p.el)) continue;
+            if (rectsOverlap(p.rect, c.rect)) {
+              overlaps.push({
+                kind: 'compliance_cta',
+                pill: p.text,
+                cta: c.text.slice(0, 32),
+                pillRect: { l: Math.round(p.rect.left), t: Math.round(p.rect.top), r: Math.round(p.rect.right), b: Math.round(p.rect.bottom) },
                 ctaRect: { l: Math.round(c.rect.left), t: Math.round(c.rect.top), r: Math.round(c.rect.right), b: Math.round(c.rect.bottom) },
               });
             }
@@ -566,18 +675,21 @@ async function inspectRenderedFormat(page, opts) {
           videos,
           visibleText: textParts.join(' '),
           ctaTexts: ctaEls.map((c) => c.text),
+          ctaBoxes: ctaEls.map((c) => ({ text: c.text.slice(0, 32), rect: toPageBox(c.rect) })),
+          complianceBoxes: complianceEls.map((p) => ({ text: p.text, rect: toPageBox(p.rect) })),
           overlaps,
           overflowPx: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
         };
-      }).catch(() => ({ imgs: [], videos: [], visibleText: '', ctaTexts: [], overlaps: [], overflowPx: 0 }));
+      }, fBox ? { x: fBox.x, y: fBox.y } : { x: 0, y: 0 }).catch(() => ({ imgs: [], videos: [], visibleText: '', ctaTexts: [], ctaBoxes: [], complianceBoxes: [], overlaps: [], overflowPx: 0 }));
       frameScopes.push(fsRes);
     }
 
     const allImgsNow = [...outerScope.imgs, ...frameScopes.flatMap((s) => s.imgs)];
     const allVidsNow = [...outerScope.videos, ...frameScopes.flatMap((s) => s.videos)];
     const imgsDone = !expectImage || (allImgsNow.length > 0 && allImgsNow.every((im) => im.complete && im.naturalWidth > 0));
-    const vidsDone = !expectVideo || (allVidsNow.length > 0 && allVidsNow.some((v) => (v.videoWidth > 0 && v.readyState >= 2) || Boolean(v.poster)));
-    if (imgsDone && vidsDone && (!expectVideo || !requireVideoDecoded || allVidsNow.some((v) => v.videoWidth > 0 && v.readyState >= 2))) {
+    const videoDecodedNow = (v) => v.videoWidth > 0 && v.readyState >= 2 && (v.currentTime > 0 || v.ended || v.decodedFrames > 0);
+    const vidsDone = !expectVideo || (allVidsNow.length > 0 && allVidsNow.some(videoDecodedNow));
+    if (imgsDone && vidsDone) {
       break;
     }
     await page.waitForTimeout(120);
@@ -659,6 +771,24 @@ async function inspectRenderedFormat(page, opts) {
   const combinedText = [outerScope.visibleText, ...frameScopes.map((s) => s.visibleText)].join(' ').replace(/\s+/g, ' ').trim();
   const combinedCtas = [...outerScope.ctaTexts, ...frameScopes.flatMap((s) => s.ctaTexts)];
   const allOverlaps = [...outerScope.overlaps, ...frameScopes.flatMap((s) => s.overlaps)];
+  // Cross-boundary check: outer compliance pill vs inner iframe CTAs
+  const outerComplianceBoxes = outerScope.complianceBoxes || [];
+  const innerCtaBoxes = frameScopes.flatMap((s) => s.ctaBoxes || []);
+  for (const p of outerComplianceBoxes) {
+    for (const c of innerCtaBoxes) {
+      const a = p.rect;
+      const b = c.rect;
+      if (a.left + 1 < b.right && b.left + 1 < a.right && a.top + 1 < b.bottom && b.top + 1 < a.bottom) {
+        allOverlaps.push({
+          kind: 'outer_compliance_inner_cta',
+          pill: p.text,
+          cta: c.text,
+          pillRect: { l: Math.round(a.left), t: Math.round(a.top), r: Math.round(a.right), b: Math.round(a.bottom) },
+          ctaRect: { l: Math.round(b.left), t: Math.round(b.top), r: Math.round(b.right), b: Math.round(b.bottom) },
+        });
+      }
+    }
+  }
   const maxInnerOverflow = Math.max(0, ...frameScopes.map((s) => s.overflowPx || 0));
 
   const failures = [];
@@ -674,25 +804,32 @@ async function inspectRenderedFormat(page, opts) {
     const brokenVisibleImgs = allImgs.filter((im) => im.visible && (!im.complete || im.naturalWidth <= 0));
     if (brokenVisibleImgs.length > 0) failures.push(`broken_visible_imgs:${JSON.stringify(brokenVisibleImgs.slice(0, 2))}`);
   }
+  // Natural vs rendered aspect-ratio distortion check (reject severe stretch/squash)
+  for (const im of allImgs) {
+    if (!im.visible || !im.complete || im.naturalWidth <= 0 || im.naturalHeight <= 0) continue;
+    if (im.width < 20 || im.height < 20) continue;
+    const natRatio = im.naturalWidth / im.naturalHeight;
+    const renRatio = im.width / im.height;
+    const ratioDrift = Math.max(natRatio / renRatio, renRatio / natRatio);
+    const fit = String(im.objectFit || 'fill').toLowerCase().trim();
+    if (fit === 'contain' || fit === 'scale-down') continue;
+    const maxDrift = fit === 'cover' ? 3.5 : 1.8;
+    if (ratioDrift > maxDrift) {
+      failures.push(
+        `img_aspect_ratio_distortion(drift=${ratioDrift.toFixed(2)}x,fit=${fit},nat=${im.naturalWidth}x${im.naturalHeight},ren=${im.width}x${im.height})`,
+      );
+    }
+  }
   if (expectVideo) {
     if (allVideos.length < 1) {
       failures.push('missing_video_element');
     } else {
       const v = allVideos[0];
-      const decodedOk = v.videoWidth > 0 && v.readyState >= 2;
-      let posterLoaded = false;
-      if (v.poster) {
-        posterLoaded = await page.evaluate((url) => new Promise((resolve) => {
-          const im = new Image();
-          im.onload = () => resolve(im.naturalWidth > 0 && im.naturalHeight > 0);
-          im.onerror = () => resolve(false);
-          im.src = url;
-        }), v.poster).catch(() => false);
-      }
-      if (requireVideoDecoded && !decodedOk) {
-        failures.push(`video_not_decoded(videoWidth=${v.videoWidth},readyState=${v.readyState})`);
-      } else if (!decodedOk && !posterLoaded) {
-        failures.push(`video_neither_decoded_nor_poster(videoWidth=${v.videoWidth},readyState=${v.readyState},poster=${v.poster})`);
+      const decodedOk = v.videoWidth > 0 && v.readyState >= 2 && (v.currentTime > 0 || v.ended || v.decodedFrames > 0);
+      if (!decodedOk) {
+        failures.push(
+          `video_frame_not_decoded(videoWidth=${v.videoWidth},readyState=${v.readyState},currentTime=${Number(v.currentTime || 0).toFixed(3)},ended=${Boolean(v.ended)},decodedFrames=${v.decodedFrames || 0})`,
+        );
       }
     }
   }
@@ -1224,6 +1361,7 @@ function createOfflineFixtureServers(commercialMaterialsDir = '') {
             </TrackingEvents>
             <VideoClicks>
               <ClickThrough><![CDATA[${adOrigin}/v1/click?rid=vast_e2e_1&exp=1999999999&sig=sigvast&redirect=1]]></ClickThrough>
+              <ClickTracking><![CDATA[${adOrigin}/v1/vast/event?ev=click&rid=vast_e2e_1]]></ClickTracking>
             </VideoClicks>
             <MediaFiles>
               <MediaFile delivery="progressive" type="video/mp4" width="160" height="90"><![CDATA[${adOrigin}/assets/ad.mp4]]></MediaFile>
@@ -2604,9 +2742,12 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
       { style: 'rewarded', mode: 'slot', zoneId: 'zone_fmt_rewarded_card', hostStyle: 'width:320px;height:480px' },
     ];
 
+    const web24ShotDir = args.screenshotsDir ? path.resolve(args.screenshotsDir) : '';
+    if (web24ShotDir) fs.mkdirSync(web24ShotDir, { recursive: true });
     const web24Report = {
       schema_version: 'adsos41.traffic_style_evidence.v1',
       traffic_type: 'web_h5',
+      render_engine_class: 'real_browser_engine',
       browser: args.browser,
       channel: args.channel || args.browser,
       platform: `${process.platform}/${process.arch}`,
@@ -2621,6 +2762,7 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
     for (const item of web24Spec) {
       const evStart = recorded.events.length;
       const vastEvStart = recorded.vastEvents.length;
+      const shotFileName = `web24_${args.channel || args.browser}_${item.style}.png`;
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
       const p = await ctx.newPage();
       const errs = [];
@@ -2631,6 +2773,7 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
           const landedText = await p.locator('#smartlink-landed').textContent();
           assert.ok(landedText && landedText.includes('SmartLink Destination Reached'), 'smartlink did not redirect to destination');
           const shot = await p.locator('#smartlink-landed').screenshot({ type: 'png' });
+          if (web24ShotDir) fs.writeFileSync(path.join(web24ShotDir, shotFileName), shot);
           const px = analyzePngPixels(shot);
           const slice = recorded.events.slice(evStart);
           const clicked = slice.some((e) => e.event_type === 'click');
@@ -2641,6 +2784,7 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
             clicked,
             events_count: slice.length,
             pixel_stddev: Number(px.stddev.toFixed(2)),
+            ...(web24ShotDir ? { screenshot: shotFileName } : {}),
             errors: errs,
           };
           if (!ok) web24Failures.push(`${item.style}: stddev=${px.stddev.toFixed(2)} clicked=${clicked} errs=${errs.join(';')}`);
@@ -2690,38 +2834,63 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
               }),
               new Promise((r) => setTimeout(r, 2000)),
             ]);
-            await Promise.race([video.play().catch(() => {}), new Promise((r) => setTimeout(r, 500))]);
-            await new Promise((r) => setTimeout(r, 150));
-            return { vmapBreaksCount, clickThrough: resolved.clickThrough || '' };
+            await Promise.race([video.play().catch(() => {}), new Promise((r) => setTimeout(r, 600))]);
+            await new Promise((r) => setTimeout(r, 200));
+            const qual = typeof video.getVideoPlaybackQuality === 'function' ? video.getVideoPlaybackQuality() : null;
+            const decodedFrames = Number((qual && qual.totalVideoFrames) || video.webkitDecodedFrameCount || video.mozPaintedFrames || 0);
+            const videoDecoded =
+              Number(video.readyState || 0) >= 2 &&
+              Number(video.videoWidth || 0) > 0 &&
+              (Number(video.currentTime || 0) > 0 || Boolean(video.ended) || decodedFrames > 0);
+            return {
+              vmapBreaksCount,
+              clickThrough: resolved.clickThrough || '',
+              videoDecoded,
+              readyState: Number(video.readyState || 0),
+              videoWidth: Number(video.videoWidth || 0),
+              currentTime: Number(video.currentTime || 0),
+              decodedFrames,
+            };
           }, { ep: adOrigin, mode: item.mode, zoneId: item.zoneId });
-          // Click the IMA Learn More CTA (or clickThrough tracker) to exercise click path
+          // Click the IMA Learn More CTA and await real click navigation/beacon (no clickThrough tautology!)
           const clickBtn = p.locator('#fmt-vast-host [data-adsos-vast-click="1"]');
-          const popupP = p.waitForEvent('popup', { timeout: 1000 }).catch(() => null);
+          const popupP = p.waitForEvent('popup', { timeout: 2500 }).catch(() => null);
           if (await clickBtn.count()) {
             await clickBtn.first().click({ force: true });
-          } else if (vidInfo.clickThrough) {
-            await p.evaluate((u) => fetch(u).catch(() => {}), vidInfo.clickThrough);
           }
           const pop = await popupP;
-          if (pop) await pop.close().catch(() => {});
-          await p.waitForTimeout(200);
+          if (pop) {
+            await pop.waitForLoadState('domcontentloaded', { timeout: 2500 }).catch(() => {});
+            await pop.close().catch(() => {});
+          }
+          const clickWaitDead = Date.now() + 1500;
+          while (
+            Date.now() < clickWaitDead &&
+            !recorded.events.slice(evStart).some((e) => e.event_type === 'click') &&
+            !recorded.vastEvents.slice(vastEvStart).includes('click')
+          ) {
+            await p.waitForTimeout(60);
+          }
           const shot = await p.locator('#fmt-vast-host').screenshot({ type: 'png' });
+          if (web24ShotDir) fs.writeFileSync(path.join(web24ShotDir, shotFileName), shot);
           const px = analyzePngPixels(shot);
           const sliceEv = recorded.events.slice(evStart);
           const sliceVast = recorded.vastEvents.slice(vastEvStart);
-          const clicked = sliceEv.some((e) => e.event_type === 'click') || Boolean(vidInfo.clickThrough);
+          const clicked = sliceEv.some((e) => e.event_type === 'click') || sliceVast.includes('click');
           const vmapOk = item.mode !== 'vmap' || vidInfo.vmapBreaksCount >= 1;
-          const ok = px.stddev > 5 && clicked && vmapOk && (sliceVast.length + sliceEv.length >= 1) && errs.length === 0;
+          const ok = vidInfo.videoDecoded && px.stddev > 5 && clicked && vmapOk && (sliceVast.length + sliceEv.length >= 1) && errs.length === 0;
           web24Report.styles[item.style] = {
             status: ok ? 'PASS' : 'FAIL',
             rendered: true,
+            video_decoded: vidInfo.videoDecoded,
             clicked,
             events_count: sliceVast.length + sliceEv.length,
             vmap_breaks: vidInfo.vmapBreaksCount,
             pixel_stddev: Number(px.stddev.toFixed(2)),
+            ...(web24ShotDir ? { screenshot: shotFileName } : {}),
             errors: errs,
           };
-          if (!ok) web24Failures.push(`${item.style}: stddev=${px.stddev.toFixed(2)} clicked=${clicked} vmapBreaks=${vidInfo.vmapBreaksCount} vastEv=${sliceVast.length} errs=${errs.join(';')}`);
+          if (!ok) web24Failures.push(`${item.style}: decoded=${vidInfo.videoDecoded} stddev=${px.stddev.toFixed(2)} clicked=${clicked} vmapBreaks=${vidInfo.vmapBreaksCount} vastEv=${sliceVast.length} errs=${errs.join(';')}`);
           else web24Report.styles_passed++;
         } else {
           await p.goto(`${pubOrigin}/formats.html`, { waitUntil: 'domcontentloaded' });
@@ -2745,10 +2914,11 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
           const hostBox = await p.locator('#fmt-host').boundingBox();
           const targetLoc = hostBox && hostBox.width >= 40 && hostBox.height >= 40 ? p.locator('#fmt-host') : overlayLoc;
           const shot = await targetLoc.screenshot({ type: 'png' });
+          if (web24ShotDir) fs.writeFileSync(path.join(web24ShotDir, shotFileName), shot);
           const px = analyzePngPixels(shot);
 
           // Trigger real click on rendered creative (inside iframe or wrapper)
-          const popupP = p.waitForEvent('popup', { timeout: 1000 }).catch(() => null);
+          const popupP = p.waitForEvent('popup', { timeout: 1500 }).catch(() => null);
           const iframeCount = await p.locator('iframe').count();
           if (iframeCount > 0) {
             const fl = p.frameLocator('iframe').first();
@@ -2765,7 +2935,10 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
             await targetLoc.click({ force: true }).catch(() => {});
           }
           const pop = await popupP;
-          if (pop) await pop.close().catch(() => {});
+          if (pop) {
+            await pop.waitForLoadState('domcontentloaded', { timeout: 2000 }).catch(() => {});
+            await pop.close().catch(() => {});
+          }
 
           // Wait briefly for tracked click + impression events
           const clkDead = Date.now() + 1200;
@@ -2793,6 +2966,7 @@ async function runOfflineVisualMatrixChecks(browser, args, pubOrigin, adOrigin, 
             impression_recorded: hasImp,
             events_count: slice.length,
             pixel_stddev: Number(px.stddev.toFixed(2)),
+            ...(web24ShotDir ? { screenshot: shotFileName } : {}),
             errors: errs,
           };
           if (!ok) {
@@ -3553,8 +3727,9 @@ async function runLiveClusterMode(args, pw) {
             }
           }
           // Exercise async Mute dismissal on one visible open inline slot and await live /v1/public/ad-feedback ACK
+          // Fail closed: dismissPersisted starts false and becomes true ONLY when mute actually triggers & persists!
           let dismissChecked = false;
-          let dismissPersisted = true;
+          let dismissPersisted = false;
           const fbTriggers = Array.from(document.querySelectorAll('[data-adsos-feedback="1"]'));
           const fbTrigger = fbTriggers.find((el) => {
             const slot = el.closest('[data-adsos-zone], [id^="slot-"]');
@@ -3815,24 +3990,41 @@ async function runLiveClusterMode(args, pw) {
         await pubPage.screenshot({ path: path.join(shotDir, `runner_${args.browser}_news_site.png`), fullPage: true }).catch(() => {});
       }
 
-      // Deep rendered content + layout + pixel-variance inspection of every filled slot on the live publisher page
+      // Deep rendered content + layout + pixel-variance inspection of every filled slot on the live publisher page.
+      // Fail closed on collapsed/hidden required filled slots (never silently skip width===0 || height===0!).
       const liveSlotVisualAudits = [];
       const candidateSlots = await pubPage.evaluate(() => {
         const out = [];
+        const fixedFormats = new Set(['floating', 'layer', 'sticky_bar', 'slider', 'in_page_push', 'interstitial']);
         for (const el of document.querySelectorAll('[id^="slot-"], [data-adsos-zone]')) {
           if (!el.id) continue;
-          if (!el.querySelector('iframe, img, video, [data-adsos-format], [data-testid="adsos-inline-creative"]')) continue;
-          const r = el.getBoundingClientRect();
-          if (r.width < 40 && !el.querySelector('[data-adsos-format]')) continue;
+          const isFilled =
+            el.getAttribute('data-filled') === '1' ||
+            Boolean(el.querySelector('iframe, img, video, [data-adsos-format], [data-testid="adsos-inline-creative"]'));
+          if (!isFilled) continue;
+          const overlayChild = el.querySelector('[data-adsos-format]');
+          const overlayFmt = overlayChild ? String(overlayChild.getAttribute('data-adsos-format') || '') : '';
+          const isFixedOverlay = Boolean(overlayChild && fixedFormats.has(overlayFmt));
+          if (
+            el.getAttribute('data-adsos-closed') === '1' ||
+            el.getAttribute('data-adsos-muted') === '1' ||
+            (overlayChild &&
+              (overlayChild.getAttribute('data-adsos-closed') === '1' ||
+                overlayChild.getAttribute('data-adsos-muted') === '1'))
+          ) {
+            continue;
+          }
           out.push({
             id: el.id,
+            isFixedOverlay,
             hasVideo: Boolean(el.querySelector('video') || el.id.includes('outstream')),
           });
         }
         return out;
       });
       for (const s of candidateSlots) {
-        const slotLoc = pubPage.locator(`#${s.id}`).first();
+        const targetSel = s.isFixedOverlay ? `#${s.id} [data-adsos-format]` : `#${s.id}`;
+        const slotLoc = pubPage.locator(targetSel).first();
         await slotLoc.evaluate((el) => {
           try { el.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) {}
         }).catch(() => {});
@@ -3841,6 +4033,13 @@ async function runLiveClusterMode(args, pw) {
         const sBox = await slotLoc.boundingBox().catch(() => null);
         const sVis = await slotLoc.isVisible().catch(() => false);
         if (!sVis || !sBox || sBox.width < 40 || sBox.height < 40) {
+          liveSlotVisualAudits.push({
+            formatName: `live_${s.id}`,
+            ok: false,
+            failures: [
+              `collapsed_or_hidden_filled_slot(selector=${targetSel},visible=${sVis},box=${JSON.stringify(sBox)})`,
+            ],
+          });
           continue;
         }
         const audit = await inspectRenderedFormat(pubPage, {

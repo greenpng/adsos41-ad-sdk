@@ -110,6 +110,59 @@ const PRICE_TEXT_RE = /(?:[$¥€£￥]\s*\d|\d+(?:\.\d{2})?\s*(?:USD|CNY|EUR|GB
 // CLI ARGUMENT PARSING
 // ============================================================================
 
+export function normalizeOriginUrl(raw) {
+  const s = String(raw || '').trim().replace(/\/+$/, '');
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    const defaultPort = (u.protocol === 'https:' && u.port === '443') || (u.protocol === 'http:' && u.port === '80');
+    const host = defaultPort ? u.hostname : u.host;
+    return `${u.protocol}//${host}`;
+  } catch (_) {
+    return s;
+  }
+}
+
+export function isTransientNetworkError(err) {
+  if (!err) return false;
+  const code = String(err.code || (err.cause && err.cause.code) || '').toUpperCase();
+  if (
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ENOTFOUND' ||
+    code === 'EPIPE' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ERR_SOCKET_CLOSED' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'UND_ERR_SOCKET'
+  ) {
+    return true;
+  }
+  const msg = String(err.message || err || '');
+  return (
+    /socket hang up|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EPIPE|TLS handshake|Client network socket disconnected/i.test(msg) ||
+    /net::ERR_(?:CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT|NAME_NOT_RESOLVED|HTTP2_PROTOCOL_ERROR|NETWORK_CHANGED|FAILED)/i.test(msg) ||
+    /NS_ERROR_(?:NET_RESET|NET_TIMEOUT|CONNECTION_REFUSED)/i.test(msg)
+  );
+}
+
+export async function retryOnTransientNetworkError(fn, { maxRetries = 2, backoffMs = 1000 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn(attempt);
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientNetworkError(err) || attempt === maxRetries) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, backoffMs));
+    }
+  }
+  throw lastErr;
+}
+
 export function parseArgs(argv) {
   const out = {
     suite: 'all',
@@ -143,7 +196,7 @@ export function parseArgs(argv) {
     else if (a === '--suite' && argv[i + 1]) out.suite = argv[++i].trim().toLowerCase();
     else if (a === '--browser' && argv[i + 1]) out.browser = argv[++i].trim().toLowerCase();
     else if (a === '--channel' && argv[i + 1]) out.channel = argv[++i].trim();
-    else if (a === '--live-display-origin' && argv[i + 1]) out.liveDisplayOrigin = argv[++i].trim().replace(/\/+$/, '');
+    else if (a === '--live-display-origin' && argv[i + 1]) out.liveDisplayOrigin = normalizeOriginUrl(argv[++i]);
     else if (a === '--live-probe-url' && argv[i + 1]) out.liveProbeUrl = argv[++i].trim();
     else if (a === '--brand-id' && argv[i + 1]) out.brandId = argv[++i].trim();
     else if (a === '--site-id' && argv[i + 1]) out.siteId = argv[++i].trim();
@@ -1186,7 +1239,7 @@ function getBrowserType(pw, name) {
   throw new Error(`Unsupported browser: ${name}`);
 }
 
-function nodeHttpRequest(method, targetUrl, reqHeaders = {}, bodyObj = undefined) {
+function nodeHttpRequestOnce(method, targetUrl, reqHeaders = {}, bodyObj = undefined, timeoutMs = 20000) {
   return new Promise((resolve, reject) => {
     const u = new URL(targetUrl);
     const isHttps = u.protocol === 'https:';
@@ -1208,6 +1261,7 @@ function nodeHttpRequest(method, targetUrl, reqHeaders = {}, bodyObj = undefined
         path: u.pathname + u.search,
         method,
         headers: hdrs,
+        timeout: timeoutMs,
         ...(isHttps ? { minVersion: 'TLSv1.3' } : {}),
       },
       (res) => {
@@ -1228,9 +1282,21 @@ function nodeHttpRequest(method, targetUrl, reqHeaders = {}, bodyObj = undefined
         });
       },
     );
+    req.on('timeout', () => {
+      const err = new Error(`HTTP request timed out after ${timeoutMs}ms`);
+      err.code = 'ETIMEDOUT';
+      req.destroy(err);
+    });
     req.on('error', reject);
     if (rawBody) req.write(rawBody);
     req.end();
+  });
+}
+
+function nodeHttpRequest(method, targetUrl, reqHeaders = {}, bodyObj = undefined) {
+  return retryOnTransientNetworkError(() => nodeHttpRequestOnce(method, targetUrl, reqHeaders, bodyObj), {
+    maxRetries: 2,
+    backoffMs: 1000,
   });
 }
 
@@ -1300,39 +1366,53 @@ export function startLocalShowcaseServer(liveDisplayOrigin) {
 
         const isHttps = upstreamUrl.protocol === 'https:';
         const transport = isHttps ? https : http;
-        const upReq = transport.request(
-          {
-            protocol: upstreamUrl.protocol,
-            hostname: upstreamUrl.hostname,
-            port: upstreamUrl.port || (isHttps ? 443 : 80),
-            path: upstreamPath,
-            method: req.method,
-            headers: fwdHeaders,
-            ...(isHttps ? { minVersion: 'TLSv1.3' } : {}),
-          },
-          (upRes) => {
-            const respChunks = [];
-            upRes.on('data', (c) => respChunks.push(c));
-            upRes.on('end', () => {
-              const respBuf = Buffer.concat(respChunks);
-              const outHeaders = {};
-              for (const [k, v] of Object.entries(upRes.headers || {})) {
-                const low = k.toLowerCase();
-                if (low === 'transfer-encoding' || low === 'connection' || low === 'content-length') continue;
-                outHeaders[k] = v;
-              }
-              outHeaders['content-length'] = String(respBuf.length);
-              res.writeHead(upRes.statusCode || 502, outHeaders);
-              res.end(respBuf);
+        const forwardOnce = () =>
+          new Promise((resolve, reject) => {
+            const upReq = transport.request(
+              {
+                protocol: upstreamUrl.protocol,
+                hostname: upstreamUrl.hostname,
+                port: upstreamUrl.port || (isHttps ? 443 : 80),
+                path: upstreamPath,
+                method: req.method,
+                headers: fwdHeaders,
+                timeout: 20000,
+                ...(isHttps ? { minVersion: 'TLSv1.3' } : {}),
+              },
+              (upRes) => {
+                const respChunks = [];
+                upRes.on('data', (c) => respChunks.push(c));
+                upRes.on('end', () => {
+                  resolve({ statusCode: upRes.statusCode || 502, headers: upRes.headers || {}, body: Buffer.concat(respChunks) });
+                });
+              },
+            );
+            upReq.on('timeout', () => {
+              const err = new Error('proxy upstream timeout');
+              err.code = 'ETIMEDOUT';
+              upReq.destroy(err);
             });
-          },
-        );
-        upReq.on('error', (err) => {
-          res.writeHead(502, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: `proxy_upstream_error:${err.message}` }));
-        });
-        if (reqBuf.length > 0) upReq.write(reqBuf);
-        upReq.end();
+            upReq.on('error', reject);
+            if (reqBuf.length > 0) upReq.write(reqBuf);
+            upReq.end();
+          });
+
+        retryOnTransientNetworkError(forwardOnce, { maxRetries: 2, backoffMs: 1000 })
+          .then((up) => {
+            const outHeaders = {};
+            for (const [k, v] of Object.entries(up.headers)) {
+              const low = k.toLowerCase();
+              if (low === 'transfer-encoding' || low === 'connection' || low === 'content-length') continue;
+              outHeaders[k] = v;
+            }
+            outHeaders['content-length'] = String(up.body.length);
+            res.writeHead(up.statusCode, outHeaders);
+            res.end(up.body);
+          })
+          .catch((err) => {
+            res.writeHead(502, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: `proxy_upstream_error:${err.message}` }));
+          });
       });
       return;
     }
@@ -3233,7 +3313,10 @@ async function runLivePublisherCompatCheck(browser, args, tag, record, videosOut
               if (m.type() === 'error') consoleErrors.push(`console.error: ${m.text()}`);
             });
           }
-          await activePage.goto(ps.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+          await retryOnTransientNetworkError(
+            () => activePage.goto(ps.url, { waitUntil: 'domcontentloaded', timeout: 30000 }),
+            { maxRetries: 2, backoffMs: 1000 },
+          );
           await activePage.waitForFunction(
             () =>
               Boolean(
@@ -3599,20 +3682,50 @@ export function buildGalleryHtml(summary, { galleryOut, screenshotsDir, videosDi
 // ============================================================================
 
 async function runSelfTest() {
-  // 1. CLI arg parser + default 30 zones + exact 6-group CN10 site_id mapping check
+  // 1. CLI arg parser + standard-port-443 normalization + default 30 zones + exact 6-group CN10 site_id mapping check
+  assert.equal(normalizeOriginUrl('https://display.g41.greenpng.cc:443/'), 'https://display.g41.greenpng.cc');
+  assert.equal(normalizeOriginUrl('https://news-ov.g41.greenpng.cc/'), 'https://news-ov.g41.greenpng.cc');
+  let retryCalls = 0;
+  const retryVal = await retryOnTransientNetworkError(
+    async () => {
+      retryCalls++;
+      if (retryCalls < 3) {
+        const e = new Error('transient reset');
+        e.code = 'ECONNRESET';
+        throw e;
+      }
+      return 'recovered';
+    },
+    { maxRetries: 2, backoffMs: 5 },
+  );
+  assert.equal(retryVal, 'recovered');
+  assert.equal(retryCalls, 3, 'transient network error must retry up to 2 times');
+  let assertCalls = 0;
+  await assert.rejects(
+    retryOnTransientNetworkError(
+      async () => {
+        assertCalls++;
+        throw new Error('visual_assertion_failed');
+      },
+      { maxRetries: 2, backoffMs: 5 },
+    ),
+    /visual_assertion_failed/,
+  );
+  assert.equal(assertCalls, 1, 'non-network/assertion failures must NEVER be retried');
+
   const parsed = parseArgs([
     'node',
     'live_ad_effects_and_t18_runner.mjs',
     '--suite', 'miniapp_kol',
     '--browser', 'chromium',
     '--channel', 'msedge',
-    '--live-display-origin', 'https://display.example.test/',
+    '--live-display-origin', 'https://display.g41.greenpng.cc:443/',
     '--zones-json', '{"kol_promo_code":"z_custom_kol_promo","dooh_screen":{"zoneId":"z_custom_dooh","siteId":"site_custom_dooh"}}',
   ]);
   assert.equal(parsed.suite, 'miniapp_kol');
   assert.equal(parsed.browser, 'chromium');
   assert.equal(parsed.channel, 'msedge');
-  assert.equal(parsed.liveDisplayOrigin, 'https://display.example.test');
+  assert.equal(parsed.liveDisplayOrigin, 'https://display.g41.greenpng.cc');
   assert.equal(parsed.zones.kol_promo_code, 'z_custom_kol_promo');
   assert.equal(parsed.zones.dooh_screen, 'z_custom_dooh');
   assert.equal(parsed.zones.mp_320x50, 'z_run_mp_320x50');

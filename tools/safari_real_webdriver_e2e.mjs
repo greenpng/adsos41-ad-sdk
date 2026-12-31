@@ -99,7 +99,13 @@ function makePatternPng(w, h) {
   ]);
 }
 
-function pngPixelStddev(buf) {
+// Deterministic 160x90 0.4s H.264 SMPTE color-bar MP4 clip (decodes natively in Real Apple Safari).
+const TINY_SMPTE_MP4 = Buffer.from(
+  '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',
+  'base64',
+);
+
+function pngPixelStddev(buf, cropRect = null) {
   assert.ok(buf.length > 33, 'PNG too small');
   let off = 8;
   let w = 0;
@@ -143,17 +149,63 @@ function pngPixelStddev(buf) {
       recon[y * stride + x] = v;
     }
   }
-  let sum = 0;
-  let sum2 = 0;
-  const n = w * h;
-  for (let i = 0; i < n; i++) {
-    const idx = i * bpp;
-    const lum = 0.299 * recon[idx] + 0.587 * recon[idx + 1] + 0.114 * recon[idx + 2];
-    sum += lum;
-    sum2 += lum * lum;
+  let x0 = 0;
+  let y0 = 0;
+  let x1 = w;
+  let y1 = h;
+  if (cropRect) {
+    if (!cropRect.width || !cropRect.height || cropRect.width < 20 || cropRect.height < 20) {
+      return 0;
+    }
+    const sx = cropRect.viewportW > 0 ? w / cropRect.viewportW : (cropRect.dpr || 1);
+    const sy = cropRect.viewportH > 0 ? h / cropRect.viewportH : (cropRect.dpr || 1);
+    x0 = Math.max(0, Math.min(w - 1, Math.floor(cropRect.x * sx)));
+    y0 = Math.max(0, Math.min(h - 1, Math.floor(cropRect.y * sy)));
+    x1 = Math.max(x0 + 1, Math.min(w, Math.ceil((cropRect.x + cropRect.width) * sx)));
+    y1 = Math.max(y0 + 1, Math.min(h, Math.ceil((cropRect.y + cropRect.height) * sy)));
+    if (x1 - x0 < 10 || y1 - y0 < 10) return 0;
   }
-  const mean = sum / Math.max(1, n);
-  return Math.sqrt(Math.max(0, sum2 / Math.max(1, n) - mean * mean));
+  let sumLum = 0;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  const n = (x1 - x0) * (y1 - y0);
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = y * stride + x * bpp;
+      const r = recon[idx];
+      const g = recon[idx + 1];
+      const b = recon[idx + 2];
+      sumR += r;
+      sumG += g;
+      sumB += b;
+      sumLum += 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+  }
+  const meanLum = sumLum / Math.max(1, n);
+  const meanR = sumR / Math.max(1, n);
+  const meanG = sumG / Math.max(1, n);
+  const meanB = sumB / Math.max(1, n);
+  let varLum = 0;
+  let varR = 0;
+  let varG = 0;
+  let varB = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = y * stride + x * bpp;
+      const r = recon[idx];
+      const g = recon[idx + 1];
+      const b = recon[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      varLum += (lum - meanLum) * (lum - meanLum);
+      varR += (r - meanR) * (r - meanR);
+      varG += (g - meanG) * (g - meanG);
+      varB += (b - meanB) * (b - meanB);
+    }
+  }
+  const lumStd = Math.sqrt(varLum / Math.max(1, n));
+  const rgbStd = Math.max(Math.sqrt(varR / Math.max(1, n)), Math.sqrt(varG / Math.max(1, n)), Math.sqrt(varB / Math.max(1, n)));
+  return Math.max(lumStd, rgbStd);
 }
 
 function startFixtureServers() {
@@ -187,6 +239,31 @@ function startFixtureServers() {
       res.end(makePatternPng(Number(mPng[1]), Number(mPng[2])));
       return;
     }
+    if (u.pathname === '/assets/ad.mp4') {
+      const rangeHdr = req.headers.range;
+      if (rangeHdr) {
+        const m = String(rangeHdr).match(/bytes=(\d+)-(\d*)/);
+        const start = m ? Math.min(TINY_SMPTE_MP4.length - 1, parseInt(m[1], 10)) : 0;
+        const end = m && m[2] ? Math.min(TINY_SMPTE_MP4.length - 1, parseInt(m[2], 10)) : TINY_SMPTE_MP4.length - 1;
+        res.writeHead(206, {
+          'Content-Type': 'video/mp4',
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${TINY_SMPTE_MP4.length}`,
+          'Content-Length': String(end - start + 1),
+          'Cache-Control': 'no-store',
+        });
+        res.end(TINY_SMPTE_MP4.subarray(start, end + 1));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'video/mp4',
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(TINY_SMPTE_MP4.length),
+        'Cache-Control': 'no-store',
+      });
+      res.end(TINY_SMPTE_MP4);
+      return;
+    }
     if (u.pathname === '/v1/sdk/config') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, policy_version: 1 }));
@@ -199,7 +276,7 @@ function startFixtureServers() {
     }
     if (u.pathname === '/v1/vast') {
       res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8' });
-      res.end(`<?xml version="1.0" encoding="UTF-8"?><VAST version="4.2"><Ad id="safari_vast"><InLine><AdSystem>AdsOS 4.1</AdSystem><AdTitle>Safari VAST</AdTitle><Impression><![CDATA[${adOrigin}/v1/vast/event?ev=impression]]></Impression><Creatives><Creative><Linear><Duration>00:00:15</Duration><TrackingEvents><Tracking event="start"><![CDATA[${adOrigin}/v1/vast/event?ev=start]]></Tracking></TrackingEvents><VideoClicks><ClickThrough><![CDATA[${adOrigin}/v1/click?rid=safari_vast]]></ClickThrough></VideoClicks><MediaFiles><MediaFile delivery="progressive" type="image/png" width="480" height="270"><![CDATA[${adOrigin}/assets/creative-480x270.png]]></MediaFile></MediaFiles></Linear></Creative></Creatives></InLine></VAST>`);
+      res.end(`<?xml version="1.0" encoding="UTF-8"?><VAST version="4.2"><Ad id="safari_vast"><InLine><AdSystem>AdsOS 4.1</AdSystem><AdTitle>Safari VAST</AdTitle><Impression><![CDATA[${adOrigin}/v1/vast/event?ev=impression]]></Impression><Creatives><Creative><Linear><Duration>00:00:15</Duration><TrackingEvents><Tracking event="start"><![CDATA[${adOrigin}/v1/vast/event?ev=start]]></Tracking></TrackingEvents><VideoClicks><ClickThrough><![CDATA[${adOrigin}/v1/click?rid=safari_vast]]></ClickThrough><ClickTracking><![CDATA[${adOrigin}/v1/vast/event?ev=click]]></ClickTracking></VideoClicks><MediaFiles><MediaFile delivery="progressive" type="video/mp4" width="160" height="90"><![CDATA[${adOrigin}/assets/ad.mp4]]></MediaFile></MediaFiles></Linear></Creative></Creatives></InLine></VAST>`);
       return;
     }
     if (u.pathname === '/v1/vast/event') {
@@ -313,9 +390,12 @@ async function wd(base, method, endpoint, body) {
 
 async function main() {
   let reportOut = '';
+  let screenshotsDir = '';
   for (let i = 2; i < process.argv.length; i++) {
     if (process.argv[i] === '--web24-report-out' && process.argv[i + 1]) reportOut = process.argv[++i];
+    else if (process.argv[i] === '--screenshots-dir' && process.argv[i + 1]) screenshotsDir = process.argv[++i].trim();
   }
+  if (screenshotsDir) fs.mkdirSync(path.resolve(screenshotsDir), { recursive: true });
 
   const { adServer, pubServer, recorded } = startFixtureServers();
   await new Promise((r) => adServer.listen(0, '127.0.0.1', r));
@@ -352,6 +432,7 @@ async function main() {
     const report = {
       schema_version: 'adsos41.traffic_style_evidence.v1',
       traffic_type: 'web_h5',
+      render_engine_class: 'real_browser_engine',
       browser: 'safari',
       channel: 'safari-real-safaridriver',
       browser_version: browserVersion,
@@ -364,18 +445,66 @@ async function main() {
     };
     const failures = [];
 
+    const saveShot = (styleName, buf) => {
+      if (!screenshotsDir) return '';
+      const fn = `web24_safari_real_${styleName}.png`;
+      fs.writeFileSync(path.join(path.resolve(screenshotsDir), fn), buf);
+      return fn;
+    };
+
+    const getElementCropRect = async (selectors) => {
+      return await wd(wdBase, 'POST', `/session/${sessionId}/execute/sync`, {
+        script: `
+          const sels = arguments[0];
+          const isVis = (el) => {
+            if (!el || !el.getBoundingClientRect) return false;
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.01) return false;
+            const r = el.getBoundingClientRect();
+            return r.width >= 20 && r.height >= 20;
+          };
+          for (const sel of sels) {
+            for (const el of document.querySelectorAll(sel)) {
+              if (!isVis(el)) continue;
+              const r = el.getBoundingClientRect();
+              return {
+                x: r.left,
+                y: r.top,
+                width: r.width,
+                height: r.height,
+                dpr: window.devicePixelRatio || 1,
+                viewportW: window.innerWidth,
+                viewportH: window.innerHeight,
+              };
+            }
+          }
+          return null;
+        `,
+        args: [selectors],
+      });
+    };
+
     for (const spec of WEB_24_STYLES) {
       const evStart = recorded.events.length;
       const vastStart = recorded.vastEvents.length;
       if (spec.mode === 'smartlink') {
         await wd(wdBase, 'POST', `/session/${sessionId}/url`, { url: `${adOrigin}/v1/go/smartlink` });
         await new Promise((r) => setTimeout(r, 300));
-        const shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
-        const stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+        const cropRect = await getElementCropRect(['#landed']);
+        const shotBuf = Buffer.from(await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`), 'base64');
+        const shotFile = saveShot(spec.style, shotBuf);
+        const stddev = pngPixelStddev(shotBuf, cropRect);
         const slice = recorded.events.slice(evStart);
-        const ok = stddev > 5 && slice.some((e) => e.event_type === 'click');
-        report.styles[spec.style] = { status: ok ? 'PASS' : 'FAIL', rendered: true, clicked: true, events_count: slice.length, pixel_stddev: Number(stddev.toFixed(2)) };
-        if (ok) report.styles_passed++; else failures.push(`${spec.style}: stddev=${stddev.toFixed(2)}`);
+        const ok = Boolean(cropRect) && stddev > 5 && slice.some((e) => e.event_type === 'click');
+        report.styles[spec.style] = {
+          status: ok ? 'PASS' : 'FAIL',
+          rendered: Boolean(cropRect) && stddev > 5,
+          clicked: slice.some((e) => e.event_type === 'click'),
+          events_count: slice.length,
+          pixel_stddev: Number(stddev.toFixed(2)),
+          ...(shotFile ? { screenshot: shotFile } : {}),
+        };
+        if (ok) report.styles_passed++; else failures.push(`${spec.style}: stddev=${stddev.toFixed(2)} crop=${JSON.stringify(cropRect)}`);
       } else if (spec.mode === 'vast' || spec.mode === 'vmap') {
         await wd(wdBase, 'POST', `/session/${sessionId}/url`, { url: `${pubOrigin}/` });
         const info = await wd(wdBase, 'POST', `/session/${sessionId}/execute/async`, {
@@ -393,34 +522,122 @@ async function main() {
                 vastXml = await (await fetch(window.AdsOSVast.buildVastUrl(ep, 'site_s', 'vast', 'in_stream'))).text();
               }
               const resolved = await window.AdsOSVast.resolveVastXml(vastXml);
-              for (const imp of (resolved.impressions || [])) await fetch(imp).catch(() => {});
-              if (resolved.clickThrough) await fetch(resolved.clickThrough).catch(() => {});
+              const mediaFiles = resolved.mediaFiles || [];
+              const mp4 = mediaFiles.find((m) => String(m.type || '').includes('mp4')) || mediaFiles[0];
+              if (!mp4 || !mp4.url) throw new Error('VAST missing real video/mp4 MediaFile');
               const card = document.getElementById('vast-card');
               card.style.display = 'block';
-              card.innerHTML = '<img id="vast-img" src="' + ep + '/assets/creative-480x270.png" width="480" height="270"/>';
-              const img = document.getElementById('vast-img');
-              const imgDeadline = Date.now() + 2500;
-              while (Date.now() < imgDeadline && !(img && img.complete && img.naturalWidth > 0)) {
-                await new Promise((r) => setTimeout(r, 50));
-              }
+              card.style.position = 'relative';
+              card.style.padding = '0';
+              card.innerHTML = '<video id="vast-video" muted playsinline width="480" height="270" style="display:block;width:480px;height:270px;background:#000"></video>';
+              const video = document.getElementById('vast-video');
+              video.muted = true;
+              video.playsInline = true;
+              video.src = mp4.url;
+              video.load();
+              window.AdsOSVast.bindVideoPlayer(video, resolved, (u) => fetch(u), {
+                endpoint: ep,
+                controlsContainer: card,
+              });
+              await Promise.race([
+                new Promise((resolve) => {
+                  if (video.readyState >= 2) return resolve();
+                  video.addEventListener('loadeddata', resolve, { once: true });
+                  video.addEventListener('error', resolve, { once: true });
+                }),
+                new Promise((r) => setTimeout(r, 3000)),
+              ]);
+              await Promise.race([video.play().catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
+              await new Promise((r) => setTimeout(r, 250));
               await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-              setTimeout(() => done({ breaks, hasClick: Boolean(resolved.clickThrough) }), 250);
+              const qual = typeof video.getVideoPlaybackQuality === 'function' ? video.getVideoPlaybackQuality() : null;
+              const decodedFrames = Number((qual && qual.totalVideoFrames) || video.webkitDecodedFrameCount || 0);
+              const videoDecoded =
+                Number(video.readyState || 0) >= 2 &&
+                Number(video.videoWidth || 0) > 0 &&
+                (Number(video.currentTime || 0) > 0 || Boolean(video.ended) || decodedFrames > 0);
+              done({
+                breaks,
+                videoDecoded,
+                readyState: Number(video.readyState || 0),
+                videoWidth: Number(video.videoWidth || 0),
+                currentTime: Number(video.currentTime || 0),
+                decodedFrames,
+                mediaType: mp4.type || '',
+              });
             })().catch((e) => done({ error: String(e) }));
           `,
           args: [adOrigin, spec.mode],
         });
-        let shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
-        let stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+        const cropRect = await getElementCropRect(['#vast-video', '#vast-card']);
+        let shotBuf = Buffer.from(await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`), 'base64');
+        let stddev = pngPixelStddev(shotBuf, cropRect);
         if (stddev <= 5) {
           await new Promise((r) => setTimeout(r, 400));
-          shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
-          stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+          shotBuf = Buffer.from(await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`), 'base64');
+          stddev = pngPixelStddev(shotBuf, cropRect);
+        }
+        const shotFile = saveShot(spec.style, shotBuf);
+        // Perform real WebDriver click on the VAST IMA Learn More CTA (fail closed on click error!)
+        const mainHandle = await wd(wdBase, 'GET', `/session/${sessionId}/window`);
+        let clickError = '';
+        try {
+          const ctaEls = await wd(wdBase, 'POST', `/session/${sessionId}/elements`, {
+            using: 'css selector',
+            value: '#vast-card [data-adsos-vast-click="1"]',
+          });
+          if (!Array.isArray(ctaEls) || ctaEls.length === 0) {
+            clickError = 'missing_vast_cta_button';
+          } else {
+            const elId = ctaEls[0]['element-6066-11e4-a52e-4f735466cecf'] || ctaEls[0].ELEMENT;
+            if (!elId) throw new Error('missing_element_id_for_vast_cta');
+            await wd(wdBase, 'POST', `/session/${sessionId}/element/${elId}/click`, {});
+          }
+        } catch (err) {
+          clickError = String(err.message || err);
+        }
+        const vastClkDeadline = Date.now() + 2000;
+        while (
+          Date.now() < vastClkDeadline &&
+          !recorded.events.slice(evStart).some((e) => e.event_type === 'click') &&
+          !recorded.vastEvents.slice(vastStart).includes('click')
+        ) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        const handles = await wd(wdBase, 'GET', `/session/${sessionId}/window/handles`).catch(() => []);
+        if (Array.isArray(handles) && handles.length > 1) {
+          for (const h of handles) {
+            if (h !== mainHandle) {
+              await wd(wdBase, 'POST', `/session/${sessionId}/window`, { handle: h }).catch(() => {});
+              await wd(wdBase, 'DELETE', `/session/${sessionId}/window`).catch(() => {});
+            }
+          }
+          await wd(wdBase, 'POST', `/session/${sessionId}/window`, { handle: mainHandle }).catch(() => {});
         }
         const slice = recorded.events.slice(evStart);
         const vastSlice = recorded.vastEvents.slice(vastStart);
-        const ok = !info.error && stddev > 5 && slice.some((e) => e.event_type === 'click') && vastSlice.length >= 1 && (spec.mode !== 'vmap' || info.breaks >= 1);
-        report.styles[spec.style] = { status: ok ? 'PASS' : 'FAIL', rendered: true, clicked: slice.some((e) => e.event_type === 'click'), events_count: slice.length + vastSlice.length, pixel_stddev: Number(stddev.toFixed(2)) };
-        if (ok) report.styles_passed++; else failures.push(`${spec.style}: ${JSON.stringify(info)} stddev=${stddev.toFixed(2)}`);
+        const hasClk = slice.some((e) => e.event_type === 'click') || vastSlice.includes('click');
+        const ok =
+          !info.error &&
+          !clickError &&
+          Boolean(info.videoDecoded) &&
+          Boolean(cropRect) &&
+          stddev > 5 &&
+          hasClk &&
+          vastSlice.length >= 1 &&
+          (spec.mode !== 'vmap' || info.breaks >= 1);
+        report.styles[spec.style] = {
+          status: ok ? 'PASS' : 'FAIL',
+          rendered: Boolean(cropRect) && stddev > 5,
+          video_decoded: Boolean(info.videoDecoded),
+          clicked: hasClk,
+          events_count: slice.length + vastSlice.length,
+          pixel_stddev: Number(stddev.toFixed(2)),
+          ...(shotFile ? { screenshot: shotFile } : {}),
+          ...(clickError ? { click_error: clickError } : {}),
+        };
+        if (ok) report.styles_passed++;
+        else failures.push(`${spec.style}: ${JSON.stringify(info)} clickErr=${clickError} stddev=${stddev.toFixed(2)} hasClk=${hasClk}`);
       } else {
         await wd(wdBase, 'POST', `/session/${sessionId}/url`, { url: `${pubOrigin}/` });
         await wd(wdBase, 'POST', `/session/${sessionId}/execute/async`, {
@@ -483,42 +700,71 @@ async function main() {
           `,
           args: [adOrigin, spec.style, spec.w, spec.h],
         });
-        let shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
-        let stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+        const cropRect = await getElementCropRect([
+          '#host iframe',
+          '[data-adsos-format] iframe',
+          '[data-adsos-format]',
+          '#host',
+        ]);
+        let shotBuf = Buffer.from(await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`), 'base64');
+        let stddev = pngPixelStddev(shotBuf, cropRect);
         if (stddev <= 5) {
           await new Promise((r) => setTimeout(r, 400));
-          shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
-          stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+          shotBuf = Buffer.from(await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`), 'base64');
+          stddev = pngPixelStddev(shotBuf, cropRect);
         }
-        // Perform a real W3C WebDriver click inside the rendered ad iframe or host container
+        const shotFile = saveShot(spec.style, shotBuf);
+        // Perform a real W3C WebDriver click on an interactive ad element (NO body fallback, NO silent catch!).
         const mainHandle = await wd(wdBase, 'GET', `/session/${sessionId}/window`);
-        const iframes = await wd(wdBase, 'POST', `/session/${sessionId}/elements`, { using: 'css selector', value: 'iframe' }).catch(() => []);
-        if (Array.isArray(iframes) && iframes.length > 0) {
-          await wd(wdBase, 'POST', `/session/${sessionId}/frame`, { id: iframes[0] }).catch(() => {});
-          let clickedEl = null;
-          for (const sel of ['#creative-cta, [data-adsos-cta], [data-adsos-native-cta], [data-adsos-push-cta], a[href]', 'img', 'body']) {
-            const found = await wd(wdBase, 'POST', `/session/${sessionId}/elements`, { using: 'css selector', value: sel }).catch(() => []);
-            if (Array.isArray(found) && found.length > 0) {
-              clickedEl = found[0];
-              break;
+        let clickError = '';
+        let switchedFrame = false;
+        try {
+          const iframes = await wd(wdBase, 'POST', `/session/${sessionId}/elements`, { using: 'css selector', value: 'iframe' });
+          if (Array.isArray(iframes) && iframes.length > 0) {
+            await wd(wdBase, 'POST', `/session/${sessionId}/frame`, { id: iframes[0] });
+            switchedFrame = true;
+            let clickedEl = null;
+            for (const sel of ['#creative-cta, [data-adsos-cta], [data-adsos-native-cta], [data-adsos-push-cta], a[href]', 'img']) {
+              const found = await wd(wdBase, 'POST', `/session/${sessionId}/elements`, { using: 'css selector', value: sel });
+              if (Array.isArray(found) && found.length > 0) {
+                clickedEl = found[0];
+                break;
+              }
             }
-          }
-          if (clickedEl) {
+            if (!clickedEl) {
+              throw new Error('no_clickable_creative_target_in_iframe');
+            }
             const elId = clickedEl['element-6066-11e4-a52e-4f735466cecf'] || clickedEl.ELEMENT;
-            if (elId) {
-              await wd(wdBase, 'POST', `/session/${sessionId}/element/${elId}/click`, {}).catch(() => {});
+            if (!elId) throw new Error('missing_element_id_in_iframe');
+            await wd(wdBase, 'POST', `/session/${sessionId}/element/${elId}/click`, {});
+          } else {
+            let clickedEl = null;
+            for (const sel of [
+              '[data-adsos-cta], [data-adsos-native-cta], [data-adsos-push-cta], [data-adsos-format] a[href], #host a[href]',
+              '[data-adsos-format] img, #host img',
+            ]) {
+              const found = await wd(wdBase, 'POST', `/session/${sessionId}/elements`, { using: 'css selector', value: sel });
+              if (Array.isArray(found) && found.length > 0) {
+                clickedEl = found[0];
+                break;
+              }
             }
+            if (!clickedEl) {
+              throw new Error('no_clickable_creative_target_inline');
+            }
+            const elId = clickedEl['element-6066-11e4-a52e-4f735466cecf'] || clickedEl.ELEMENT;
+            if (!elId) throw new Error('missing_element_id_inline');
+            await wd(wdBase, 'POST', `/session/${sessionId}/element/${elId}/click`, {});
           }
-          await wd(wdBase, 'POST', `/session/${sessionId}/frame`, { id: null }).catch(() => {});
-        } else {
-          const hostEls = await wd(wdBase, 'POST', `/session/${sessionId}/elements`, { using: 'css selector', value: '[data-adsos-format], #host' }).catch(() => []);
-          if (Array.isArray(hostEls) && hostEls.length > 0) {
-            const elId = hostEls[0]['element-6066-11e4-a52e-4f735466cecf'] || hostEls[0].ELEMENT;
-            if (elId) await wd(wdBase, 'POST', `/session/${sessionId}/element/${elId}/click`, {}).catch(() => {});
+        } catch (err) {
+          clickError = String(err.message || err);
+        } finally {
+          if (switchedFrame) {
+            await wd(wdBase, 'POST', `/session/${sessionId}/frame`, { id: null }).catch(() => {});
           }
         }
         // Wait briefly for tracked click + impression events; close any popup tab opened by click
-        const clkDeadline = Date.now() + 1500;
+        const clkDeadline = Date.now() + 1800;
         while (Date.now() < clkDeadline && !recorded.events.slice(evStart).some((e) => e.event_type === 'click')) {
           await new Promise((r) => setTimeout(r, 100));
         }
@@ -535,9 +781,19 @@ async function main() {
         const slice = recorded.events.slice(evStart);
         const hasImp = slice.some((e) => e.event_type === 'impression' || e.event_type === 'impression_get' || e.event_type === 'viewability');
         const hasClk = slice.some((e) => e.event_type === 'click');
-        const ok = stddev > 5 && hasImp && hasClk;
-        report.styles[spec.style] = { status: ok ? 'PASS' : 'FAIL', rendered: stddev > 5, clicked: hasClk, impression_recorded: hasImp, events_count: slice.length, pixel_stddev: Number(stddev.toFixed(2)) };
-        if (ok) report.styles_passed++; else failures.push(`${spec.style}: stddev=${stddev.toFixed(2)} imp=${hasImp} clk=${hasClk}`);
+        const ok = !clickError && Boolean(cropRect) && stddev > 5 && hasImp && hasClk;
+        report.styles[spec.style] = {
+          status: ok ? 'PASS' : 'FAIL',
+          rendered: Boolean(cropRect) && stddev > 5,
+          clicked: hasClk,
+          impression_recorded: hasImp,
+          events_count: slice.length,
+          pixel_stddev: Number(stddev.toFixed(2)),
+          ...(shotFile ? { screenshot: shotFile } : {}),
+          ...(clickError ? { click_error: clickError } : {}),
+        };
+        if (ok) report.styles_passed++;
+        else failures.push(`${spec.style}: crop=${JSON.stringify(cropRect)} stddev=${stddev.toFixed(2)} imp=${hasImp} clk=${hasClk} clickErr=${clickError}`);
       }
     }
 

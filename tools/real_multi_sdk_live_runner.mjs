@@ -700,7 +700,14 @@ async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record, ca
         consent: { region: 'PIPL', denied: true, piplConsent: false, piplCrossBorderConsent: false },
       });
       assert.ok([200, 204].includes(piplDenied.status), `${sp.name} PIPL denied unexpected HTTP ${piplDenied.status}`);
-      if (piplDenied.status === 200 && piplDenied.body?.decision) {
+      let piplPrivacyMode = '';
+      if (piplDenied.status === 200 && piplDenied.body?.decision && !piplDenied.body.decision.passback) {
+        piplPrivacyMode = String(piplDenied.body.decision?.compliance?.privacy_mode || '');
+        assert.equal(
+          piplPrivacyMode,
+          'contextual_only',
+          `${sp.name} PIPL denied HTTP 200 must enforce compliance.privacy_mode=contextual_only, got ${JSON.stringify(piplPrivacyMode)}`,
+        );
         await cli.releaseOnNoRender(piplDenied.body.decision, 'pipl_test_cleanup');
       }
 
@@ -711,6 +718,7 @@ async function runMiniProgramRealSdks(proxyOrigin, nativeFetch, args, record, ca
         feedback_status: fb.status,
         cmp_status: cmp.status,
         pipl_denied_status: piplDenied.status,
+        pipl_privacy_mode: piplPrivacyMode || (piplDenied.status === 204 ? 'no_fill' : 'passback'),
       });
     } catch (err) {
       record(sp.name, false, { error: String(err.message || err) });
@@ -830,7 +838,13 @@ async function runUniAppRealSdk(proxyOrigin, nativeFetch, args, record, captured
       zoneId: args.zoneId,
       consent: { region: 'PIPL', denied: true, piplConsent: false },
     });
-    if (resRel.filled && resRel.decision) {
+    if (resRel.filled && resRel.decision && !resRel.decision.passback) {
+      const uniPiplMode = String(resRel.decision?.compliance?.privacy_mode || '');
+      assert.equal(
+        uniPiplMode,
+        'contextual_only',
+        `uni-app PIPL denied HTTP 200 must enforce compliance.privacy_mode=contextual_only, got ${JSON.stringify(uniPiplMode)}`,
+      );
       const rel = await uni.releaseOnNoRender(cfg, resRel.decision, 'uni_cleanup');
       assert.equal(rel.status, 200);
     }
@@ -1500,6 +1514,8 @@ function auditNativeHostPng(pngPath, spec) {
   return {
     ok: failures.length === 0,
     platform: spec.platform || 'native',
+    render_engine_class: spec.render_engine_class || 'unspecified',
+    ...(spec.render_engine_detail ? { render_engine_detail: spec.render_engine_detail } : {}),
     png_path: path.basename(pngPath),
     png_bytes: buf.length,
     width: img.width,
@@ -1958,6 +1974,8 @@ async function main() {
     console.log(`[${audit.ok ? 'PASS' : 'FAIL'}] [native-pixel-gate] ${spec.platform || 'native'}: ${JSON.stringify(audit)}`);
     if (args.mergeWireReport && fs.existsSync(args.mergeWireReport)) {
       const wr = JSON.parse(fs.readFileSync(args.mergeWireReport, 'utf8'));
+      wr.render_engine_class = audit.render_engine_class;
+      if (audit.render_engine_detail) wr.render_engine_detail = audit.render_engine_detail;
       wr.visual_audit = audit;
       if (!audit.ok) wr.ok = false;
       fs.writeFileSync(args.mergeWireReport, JSON.stringify(wr, null, 2) + '\n', 'utf8');

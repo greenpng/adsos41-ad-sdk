@@ -204,14 +204,18 @@ jobs:
           for B in ${{ matrix.browsers }}; do
             SUBTAG="${{ matrix.channel }}"
             [ -n "$SUBTAG" ] || SUBTAG="$B"
-            node tools/websdk_browser_e2e.mjs --browser "$B" "${CHAN_ARGS[@]}" --web24-report-out "$RUNNER_TEMP/web24-${{ matrix.tag }}-${SUBTAG}.json"
+            SHOT_DIR="$RUNNER_TEMP/web24-shots-${{ matrix.tag }}-${SUBTAG}"
+            mkdir -p "$SHOT_DIR"
+            node tools/websdk_browser_e2e.mjs --browser "$B" "${CHAN_ARGS[@]}" --web24-report-out "$RUNNER_TEMP/web24-${{ matrix.tag }}-${SUBTAG}.json" --screenshots-dir "$SHOT_DIR"
           done
-      - name: Upload T04 24-Web-style evidence JSON
+      - name: Upload T04 24-Web-style evidence JSON and PNG screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web24-evidence-${{ matrix.tag }}
-          path: ${{ runner.temp }}/web24-*.json
+          path: |
+            ${{ runner.temp }}/web24-*.json
+            ${{ runner.temp }}/web24-shots-*
           if-no-files-found: ignore
       - name: Run real multi-SDK offline fixture through wire-contract proxy (Chromium)
         if: ${{ matrix.os == 'ubuntu-24.04' && matrix.browsers == 'chromium' }}
@@ -234,13 +238,16 @@ jobs:
           node-version: "22"
       - name: Run T04 24-Web-style suite on real Safari WebDriver (safaridriver)
         run: |
-          node tools/safari_real_webdriver_e2e.mjs --web24-report-out "$RUNNER_TEMP/web24-macos-15-safari-real.json"
-      - name: Upload T04 Real Safari 24-Web-style evidence JSON
+          mkdir -p "$RUNNER_TEMP/web24-shots-macos-15-safari-real"
+          node tools/safari_real_webdriver_e2e.mjs --web24-report-out "$RUNNER_TEMP/web24-macos-15-safari-real.json" --screenshots-dir "$RUNNER_TEMP/web24-shots-macos-15-safari-real"
+      - name: Upload T04 Real Safari 24-Web-style evidence JSON and PNG screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web24-evidence-macos-15-safari-real
-          path: ${{ runner.temp }}/web24-macos-15-safari-real.json
+          path: |
+            ${{ runner.temp }}/web24-macos-15-safari-real.json
+            ${{ runner.temp }}/web24-shots-macos-15-safari-real
           if-no-files-found: ignore
 
   android:
@@ -758,8 +765,16 @@ jobs:
                           consent = AdsosClient.Consent(region = "PIPL", denied = true, piplConsent = false),
                       ),
                   )
-                  if (piplDenied is AdsosClient.AdResult.Filled) {
-                      assertEquals(200, client.releaseOnNoRender(piplDenied.decision, "android_live_cleanup"))
+                  when (piplDenied) {
+                      is AdsosClient.AdResult.NoFill, is AdsosClient.AdResult.Passback -> Unit
+                      is AdsosClient.AdResult.Filled -> {
+                          assertEquals(
+                              "Android PIPL-denied 200 must enforce compliance.privacy_mode=contextual_only",
+                              "contextual_only",
+                              piplDenied.decision.compliance?.privacyMode,
+                          )
+                          assertEquals(200, client.releaseOnNoRender(piplDenied.decision, "android_live_cleanup"))
+                      }
                   }
 
                   var nativeDec = d
@@ -930,6 +945,8 @@ jobs:
                   val specJson = """
                   {
                     "platform": "android",
+                    "render_engine_class": "wire_contract_harness_mockup",
+                    "render_engine_detail": "robolectric_jvm_skia_canvas",
                     "expect_width": 780,
                     "expect_height": 1688,
                     "text_regions": [
@@ -1070,7 +1087,14 @@ jobs:
                       zoneId: zoneId,
                       consent: AdsosClient.Consent(region: "PIPL", piplConsent: false, withdrawn: false, denied: true)
                   ))
-                  if case .filled(let d2) = pipl {
+                  switch pipl {
+                  case .noFill, .passback:
+                      break
+                  case .filled(let d2):
+                      precondition(
+                          d2.compliance?.privacy_mode == "contextual_only",
+                          "iOS PIPL-denied 200 must enforce compliance.privacy_mode=contextual_only, got \(String(describing: d2.compliance?.privacy_mode))"
+                      )
                       let rel = try await client.releaseOnNoRender(d2, reason: "ios_live_cleanup")
                       precondition(rel == 200, "release status=\(rel)")
                   }
@@ -1078,7 +1102,13 @@ jobs:
               }
           }
           SWIFT
-          swiftc -parse-as-library v4/sdks/ios/Sources/AdsosSDK/AdsosClient.swift "$RUNNER_TEMP/IosLiveWireDriver.swift" -o "$RUNNER_TEMP/ios-wire-driver"
+          swiftc -parse-as-library \
+            v4/sdks/ios/Sources/AdsosSDK/AdsosClient.swift \
+            v4/sdks/ios/Sources/AdsosSDK/AdsosAppAttest.swift \
+            v4/sdks/ios/Sources/AdsosSDK/AdsosCryptoEnvelope.swift \
+            v4/sdks/ios/Sources/AdsosSDK/AdsosDeviceIntegrity.swift \
+            "$RUNNER_TEMP/IosLiveWireDriver.swift" \
+            -o "$RUNNER_TEMP/ios-wire-driver"
           "$RUNNER_TEMP/ios-wire-driver"
 
           # Boot real iOS Simulator and render live GCP decision inside realistic UIKit Host App Screen (@2x PNG export)
@@ -1247,30 +1277,39 @@ jobs:
                   try await Task.sleep(nanoseconds: 250_000_000)
                   window.layoutIfNeeded()
 
-                  // Composite out-of-process WKWebView content (CALayer.render alone skips remote WebContent GPU surfaces)
+                  // Composite out-of-process WKWebView content (CALayer.render alone skips remote WebContent GPU surfaces).
+                  // Fail closed: NEVER fabricate banner pixels from raw CDN URLSession bytes when WKWebView snapshot is blank.
                   var bannerCompositeImg: UIImage? = nil
                   if let web = wk {
-                      let snap: UIImage? = await withCheckedContinuation { cont in
-                          let cfg = WKSnapshotConfiguration()
-                          cfg.rect = web.bounds
-                          web.takeSnapshot(with: cfg) { img, _ in cont.resume(returning: img) }
-                      }
-                      if imageHasVariance(snap) {
-                          bannerCompositeImg = snap
+                      for attempt in 1...3 {
+                          _ = try? await web.evaluateJavaScript("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                          try await Task.sleep(nanoseconds: 250_000_000)
+                          window.layoutIfNeeded()
+                          let snap: UIImage? = await withCheckedContinuation { cont in
+                              let cfg = WKSnapshotConfiguration()
+                              cfg.rect = web.bounds
+                              cfg.afterScreenUpdates = true
+                              web.takeSnapshot(with: cfg) { img, _ in cont.resume(returning: img) }
+                          }
+                          if imageHasVariance(snap) {
+                              bannerCompositeImg = snap
+                              break
+                          }
+                          print("WKWebView.takeSnapshot attempt \(attempt)/3 returned blank/flat image")
                       }
                   }
-                  if bannerCompositeImg == nil, let rawUrl = liveDec.imageUrl, let u = URL(string: rawUrl) {
-                      let (imgBytes, _) = try await URLSession.shared.data(from: u)
-                      bannerCompositeImg = UIImage(data: imgBytes)
+                  guard let verifiedBannerImg = bannerCompositeImg, imageHasVariance(verifiedBannerImg) else {
+                      XCTFail("iOS AdsosBannerView WKWebView.takeSnapshot returned blank/flat bitmap after 3 attempts (refusing CDN byte fallback)")
+                      return
                   }
-                  XCTAssertTrue(imageHasVariance(bannerCompositeImg), "iOS banner creative bitmap must have non-flat pixel variance")
 
                   let fmt = UIGraphicsImageRendererFormat()
                   fmt.scale = 2.0
                   let renderer = UIGraphicsImageRenderer(size: window.bounds.size, format: fmt)
                   let pngData = renderer.pngData { ctx in
                       window.layer.render(in: ctx.cgContext)
-                      if let bImg = bannerCompositeImg {
+                      do {
+                          let bImg = verifiedBannerImg
                           let bRect = banner.convert(banner.bounds, to: window)
                           UIColor(red: 0.06, green: 0.09, blue: 0.16, alpha: 1.0).setFill()
                           ctx.fill(bRect)
@@ -1302,6 +1341,8 @@ jobs:
                   let specJson = """
                   {
                     "platform": "ios",
+                    "render_engine_class": "real_ios_simulator_uikit",
+                    "render_engine_detail": "ios_simulator_uikit_wkwebview",
                     "expect_width": 780,
                     "expect_height": 1688,
                     "text_regions": [
@@ -1447,7 +1488,7 @@ jobs:
           node "${PROXY_ARGS[@]}" &
           PROXY_PID=$!
           cleanup() {
-            rm -f v4/sdks/flutter/test/live_wire_host_ui_test.dart
+            rm -f v4/sdks/flutter/test/live_wire_roundtrip_test.dart v4/sdks/flutter/test/live_wire_host_ui_test.dart
             kill "$PROXY_PID" 2>/dev/null || true
             wait "$PROXY_PID" 2>/dev/null || true
           }
@@ -1456,98 +1497,117 @@ jobs:
             if curl -sf http://127.0.0.1:18787/__proxy/healthz >/dev/null; then break; fi
             sleep 0.2
           done
-          cat <<'DART' > "$RUNNER_TEMP/flutter_live_wire.dart"
+          cat <<'DART' > v4/sdks/flutter/test/live_wire_roundtrip_test.dart
           import 'dart:convert';
           import 'dart:io';
           import 'package:adsos_sdk/adsos.dart';
+          import 'package:flutter_test/flutter_test.dart';
 
-          Future<void> main() async {
-            final env = Platform.environment;
-            final siteId = (env['LIVE_SITE_ID'] ?? '').isNotEmpty ? env['LIVE_SITE_ID']! : 'site_e2e';
-            final zoneId = (env['LIVE_ZONE_ID'] ?? '').isNotEmpty ? env['LIVE_ZONE_ID']! : 'zone_e2e';
-            final nativeSiteId = env['LIVE_NATIVE_SITE_ID'] ?? '';
-            final nativeZoneId = env['LIVE_NATIVE_ZONE_ID'] ?? '';
-            final brandId = env['LIVE_BRAND_ID'] ?? '';
-            final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:18787'), brandId: brandId);
+          class _DirectHttpOverrides extends HttpOverrides {}
 
-            Map<String, dynamic>? decision;
-            for (var i = 0; i < 4; i++) {
-              decision = await client.requestAd(
-                siteId: siteId,
-                zoneId: zoneId,
-                deviceType: 'mobile',
-                width: 320,
-                height: 50,
-                consent: client.consent('NONE', withdrawn: false, denied: false),
-              );
-              if (decision != null && decision['passback'] != true) break;
-              await Future<void>.delayed(const Duration(milliseconds: 1200));
-            }
-            if (decision == null || decision['passback'] == true) {
-              stderr.writeln('Flutter SDK expected 200 fill');
-              exit(1);
-            }
-            Map<String, dynamic>? nativeDecision;
-            if (nativeZoneId.isNotEmpty) {
-              for (var i = 0; i < 4; i++) {
-                nativeDecision = await client.requestAd(
-                  siteId: nativeSiteId.isNotEmpty ? nativeSiteId : siteId,
-                  zoneId: nativeZoneId,
-                  deviceType: 'mobile',
-                  width: 300,
-                  height: 250,
-                  consent: client.consent('NONE', withdrawn: false, denied: false),
-                );
-                if (nativeDecision != null && nativeDecision['passback'] != true) break;
-                await Future<void>.delayed(const Duration(milliseconds: 1200));
+          void main() {
+            test('Flutter SDK live wire round-trip through wire-contract proxy', () async {
+              final prevOverrides = HttpOverrides.global;
+              HttpOverrides.global = null;
+              try {
+                await HttpOverrides.runWithHttpOverrides(() async {
+                  final env = Platform.environment;
+                  final siteId = (env['LIVE_SITE_ID'] ?? '').isNotEmpty ? env['LIVE_SITE_ID']! : 'site_e2e';
+                  final zoneId = (env['LIVE_ZONE_ID'] ?? '').isNotEmpty ? env['LIVE_ZONE_ID']! : 'zone_e2e';
+                  final nativeSiteId = env['LIVE_NATIVE_SITE_ID'] ?? '';
+                  final nativeZoneId = env['LIVE_NATIVE_ZONE_ID'] ?? '';
+                  final brandId = env['LIVE_BRAND_ID'] ?? '';
+                  final client = AdsosClient(endpoint: Uri.parse('http://127.0.0.1:18787'), brandId: brandId);
+
+                  Map<String, dynamic>? decision;
+                  for (var i = 0; i < 4; i++) {
+                    decision = await client.requestAd(
+                      siteId: siteId,
+                      zoneId: zoneId,
+                      deviceType: 'mobile',
+                      width: 320,
+                      height: 50,
+                      consent: client.consent('NONE', withdrawn: false, denied: false),
+                    );
+                    if (decision != null && decision['passback'] != true) break;
+                    await Future<void>.delayed(const Duration(milliseconds: 1200));
+                  }
+                  expect(decision, isNotNull, reason: 'Flutter SDK expected 200 fill');
+                  expect(decision!['passback'], isNot(true), reason: 'Flutter SDK expected non-passback 200 fill');
+
+                  Map<String, dynamic>? nativeDecision;
+                  if (nativeZoneId.isNotEmpty) {
+                    for (var i = 0; i < 4; i++) {
+                      nativeDecision = await client.requestAd(
+                        siteId: nativeSiteId.isNotEmpty ? nativeSiteId : siteId,
+                        zoneId: nativeZoneId,
+                        deviceType: 'mobile',
+                        width: 300,
+                        height: 250,
+                        consent: client.consent('NONE', withdrawn: false, denied: false),
+                      );
+                      if (nativeDecision != null && nativeDecision['passback'] != true) break;
+                      await Future<void>.delayed(const Duration(milliseconds: 1200));
+                    }
+                  }
+                  final tmpDir = env['RUNNER_TEMP'] ?? '/tmp';
+                  File('$tmpDir/flutter_live_decision.json').writeAsStringSync(jsonEncode(<String, dynamic>{
+                    'banner': decision,
+                    'native': nativeDecision ?? decision,
+                  }));
+                  if (nativeDecision != null && nativeDecision['passback'] != true) {
+                    await client.releaseOnNoRender(nativeDecision, reason: 'flutter_native_ui_cleanup');
+                  }
+                  final imp = await client.trackImpressionWithAnchor(decision, rendered: true);
+                  expect(imp['status'], 200, reason: 'imp=${imp['status']}');
+                  final v1 = await client.trackViewabilityWithAnchor(
+                    decision,
+                    visibleRatioBps: 10000,
+                    continuousVisibleMs: 0,
+                    viewAnchorSig: imp['viewAnchorSig'] as String?,
+                    firstViewableAt: imp['firstViewableAt'] as String?,
+                  );
+                  expect(v1['status'], 200, reason: 'v1=${v1['status']}');
+                  final v2 = await client.trackViewabilityWithAnchor(
+                    decision,
+                    visibleRatioBps: 10000,
+                    continuousVisibleMs: 1100,
+                    viewAnchorSig: v1['viewAnchorSig'] as String?,
+                    firstViewableAt: v1['firstViewableAt'] as String?,
+                  );
+                  expect(v2['status'], 200, reason: 'v2=${v2['status']}');
+                  final clk = await client.trackClick(decision, timeToClickMs: 350, visibleRatioBps: 10000);
+                  expect(clk, 200, reason: 'click=$clk');
+                  final fb = await client.reportAdFeedback(decision: decision, siteId: siteId, zoneId: zoneId);
+                  expect(fb, 200, reason: 'feedback=$fb');
+                  final cmp = await client.submitCmpReceipt(siteId: siteId, zoneId: zoneId, consentMode: 'contextual_only', region: 'GDPR');
+                  expect(cmp, 200, reason: 'cmp=$cmp');
+                  final pipl = await client.requestAd(
+                    siteId: siteId,
+                    zoneId: zoneId,
+                    deviceType: 'mobile',
+                    consent: client.consent('PIPL', denied: true, piplConsent: false),
+                  );
+                  if (pipl != null && pipl['passback'] != true) {
+                    final comp = pipl['compliance'] as Map<String, dynamic>?;
+                    final privacyMode = comp?['privacy_mode'] as String?;
+                    expect(
+                      privacyMode,
+                      'contextual_only',
+                      reason: 'Flutter PIPL-denied 200 must enforce compliance.privacy_mode=contextual_only, got $privacyMode',
+                    );
+                    final rel = await client.releaseOnNoRender(pipl, reason: 'flutter_live_cleanup');
+                    expect(rel, 200, reason: 'release=$rel');
+                  }
+                  stdout.writeln('Flutter Dart live wire round-trip PASS');
+                }, _DirectHttpOverrides());
+              } finally {
+                HttpOverrides.global = prevOverrides;
               }
-            }
-            final tmpDir = env['RUNNER_TEMP'] ?? '/tmp';
-            File('$tmpDir/flutter_live_decision.json').writeAsStringSync(jsonEncode(<String, dynamic>{
-              'banner': decision,
-              'native': nativeDecision ?? decision,
-            }));
-            if (nativeDecision != null && nativeDecision['passback'] != true) {
-              await client.releaseOnNoRender(nativeDecision, reason: 'flutter_native_ui_cleanup');
-            }
-            final imp = await client.trackImpressionWithAnchor(decision, rendered: true);
-            if (imp['status'] != 200) throw StateError('imp=${imp['status']}');
-            final v1 = await client.trackViewabilityWithAnchor(
-              decision,
-              visibleRatioBps: 10000,
-              continuousVisibleMs: 0,
-              viewAnchorSig: imp['viewAnchorSig'] as String?,
-              firstViewableAt: imp['firstViewableAt'] as String?,
-            );
-            if (v1['status'] != 200) throw StateError('v1=${v1['status']}');
-            final v2 = await client.trackViewabilityWithAnchor(
-              decision,
-              visibleRatioBps: 10000,
-              continuousVisibleMs: 1100,
-              viewAnchorSig: v1['viewAnchorSig'] as String?,
-              firstViewableAt: v1['firstViewableAt'] as String?,
-            );
-            if (v2['status'] != 200) throw StateError('v2=${v2['status']}');
-            final clk = await client.trackClick(decision, timeToClickMs: 350, visibleRatioBps: 10000);
-            if (clk != 200) throw StateError('click=$clk');
-            final fb = await client.reportAdFeedback(decision: decision, siteId: siteId, zoneId: zoneId);
-            if (fb != 200) throw StateError('feedback=$fb');
-            final cmp = await client.submitCmpReceipt(siteId: siteId, zoneId: zoneId, consentMode: 'contextual_only', region: 'GDPR');
-            if (cmp != 200) throw StateError('cmp=$cmp');
-            final pipl = await client.requestAd(
-              siteId: siteId,
-              zoneId: zoneId,
-              deviceType: 'mobile',
-              consent: client.consent('PIPL', denied: true, piplConsent: false),
-            );
-            if (pipl != null && pipl['passback'] != true) {
-              final rel = await client.releaseOnNoRender(pipl, reason: 'flutter_live_cleanup');
-              if (rel != 200) throw StateError('release=$rel');
-            }
-            stdout.writeln('Flutter Dart live wire round-trip PASS');
+            });
           }
           DART
-          dart run --packages=v4/sdks/flutter/.dart_tool/package_config.json "$RUNNER_TEMP/flutter_live_wire.dart"
+          (cd v4/sdks/flutter && flutter test test/live_wire_roundtrip_test.dart)
 
           # Mount live decisions in realistic Flutter Host App Screen with real fonts + real network images + @2x PNG export
           mkdir -p "$RUNNER_TEMP/flutter-live-shots"
@@ -1755,6 +1815,8 @@ jobs:
 
               final spec = <String, dynamic>{
                 'platform': 'flutter',
+                'render_engine_class': 'flutter_widget_tester_skia',
+                'render_engine_detail': 'flutter_test_repaint_boundary',
                 'expect_width': 780,
                 'expect_height': 1688,
                 'text_regions': <Map<String, dynamic>>[
@@ -1990,10 +2052,18 @@ jobs:
                       new ConsentData { region = "PIPL", denied = true, piplConsent = false },
                       null, "unity_pipl_" + Guid.NewGuid().ToString("N").Substring(0, 8), brandId);
                   var (pSt, pTxt) = await PostJson(AdsosCore.PathAdRequest, piplBody);
+                  if (pSt != 200 && pSt != 204)
+                      throw new Exception("Unity PIPL-denied unexpected status=" + pSt);
                   if (pSt == 200)
                   {
                       using var pDoc = JsonDocument.Parse(pTxt);
-                      var pProof = AdsosCore.ParseProof(pDoc.RootElement.GetProperty("decision").GetProperty("trackers").GetProperty("impression").GetString());
+                      var pDec = pDoc.RootElement.GetProperty("decision");
+                      var privacyMode = pDec.TryGetProperty("compliance", out var pComp) && pComp.TryGetProperty("privacy_mode", out var pPm)
+                          ? pPm.GetString()
+                          : null;
+                      if (!string.Equals(privacyMode, "contextual_only", StringComparison.Ordinal))
+                          throw new Exception("Unity PIPL-denied 200 must enforce compliance.privacy_mode=contextual_only, got " + (privacyMode ?? "<null>"));
+                      var pProof = AdsosCore.ParseProof(pDec.GetProperty("trackers").GetProperty("impression").GetString());
                       var (relSt, _) = await PostJson(AdsosCore.PathReservationRelease, AdsosCore.BuildReleaseBody(pProof, "unity_live_cleanup"));
                       if (relSt != 200) throw new Exception("release status=" + relSt);
                   }
@@ -2121,7 +2191,7 @@ jobs:
                   using var pngData = imgOut.Encode(SKEncodedImageFormat.Png, 100);
                   File.WriteAllBytes(Path.Combine(shotDir, "unity_host_app_2x.png"), pngData.ToArray());
                   File.WriteAllText(Path.Combine(shotDir, "unity_game_hud_geometry.json"),
-                      JsonSerializer.Serialize(new { ok = true, stage = "1280x720", png_2x = "unity_host_app_2x.png", hud_overlap = false, banner_rect = new[] { bannerLeft, bannerTop, 320, 50 }, reward_capsule = rewState.CapsuleText, cta_bg = tokens.CtaBgColor }));
+                      JsonSerializer.Serialize(new { ok = true, render_engine_class = "wire_contract_harness_mockup", render_engine_detail = "dotnet8_skiasharp_hud_mockup", stage = "1280x720", png_2x = "unity_host_app_2x.png", hud_overlap = false, banner_rect = new[] { bannerLeft, bannerTop, 320, 50 }, reward_capsule = rewState.CapsuleText, cta_bg = tokens.CtaBgColor }));
                   Console.WriteLine("Unity C# live wire + 1280x720 @2x Game HUD PNG PASS");
                   return 0;
               }
@@ -2133,7 +2203,7 @@ jobs:
           wait "$PROXY_PID" 2>/dev/null || true
           node tools/real_multi_sdk_live_runner.mjs \
             --audit-native-png "$RUNNER_TEMP/unity-live-shots/unity_host_app_2x.png" \
-            --spec-json '{"platform":"unity","expect_width":2560,"expect_height":1440,"text_regions":[{"name":"top_hud","rect":[40,32,620,112]},{"name":"skill_bar","rect":[40,1304,676,1404]}],"creative_slots":[{"name":"banner","interior_rect":[1888,1314,2460,1402],"pill_rect":[2470,1312,2516,1350]}]}' \
+            --spec-json '{"platform":"unity","render_engine_class":"wire_contract_harness_mockup","render_engine_detail":"dotnet8_skiasharp_hud_mockup","expect_width":2560,"expect_height":1440,"text_regions":[{"name":"top_hud","rect":[40,32,620,112]},{"name":"skill_bar","rect":[40,1304,676,1404]}],"creative_slots":[{"name":"banner","interior_rect":[1888,1314,2460,1402],"pill_rect":[2470,1312,2516,1350]}]}' \
             --merge-wire-report "$RUNNER_TEMP/unity-wire-report.json"
           node -e '
             const r = JSON.parse(require("node:fs").readFileSync(process.env.RUNNER_TEMP + "/unity-wire-report.json", "utf8"));
@@ -2269,6 +2339,8 @@ jobs:
           npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright@1.52.0
           if [ -z "${{ matrix.channel }}" ]; then
             "$PW_DIR/node_modules/.bin/playwright" install "${{ matrix.browser }}"
+          else
+            "$PW_DIR/node_modules/.bin/playwright" install ffmpeg
           fi
       - name: Install Noto Sans + Symbols (U+24D8 ⓘ) + CJK fonts in user-space (no elevated privileges)
         if: runner.os == 'Linux'

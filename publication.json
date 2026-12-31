@@ -9,7 +9,7 @@
     {
       "path": ".github/workflows/v4-checks.yml",
       "type": "distribution",
-      "sha256": "0e2548e8a3f594c5006761e58b5f365adac0f4d27252c58405583fb68130a106"
+      "sha256": "16d2f40e4ce5f25cf00560dfb926a9ae624ddeae22b4554bc727c863913e43ca"
     },
     {
       "path": ".gitignore",
@@ -49,22 +49,22 @@
     {
       "path": "tools/live_ad_effects_and_t18_runner.mjs",
       "type": "distribution",
-      "sha256": "e0ad34695ade6cd32c1fb13f12a2f6e982d81438718b90a9dc4e02172f1a913d"
+      "sha256": "c05e6705ce74b88cc9fc1a22356c2a1ed12c53270d5e1aae1e7f25cda8fd436c"
     },
     {
       "path": "tools/real_multi_sdk_live_runner.mjs",
       "type": "distribution",
-      "sha256": "3efdebdd8ca2ea3710cb13f9d191915b1d59d88109f47c4d90a704653eb09ce2"
+      "sha256": "e2e654dad907dd4e1eb7282f993d04f52f2730f20167e561237f3373e6d095f4"
     },
     {
       "path": "tools/safari_real_webdriver_e2e.mjs",
       "type": "distribution",
-      "sha256": "a933a71c92f70b8dd73787f9966841c3d33f49c81074fee3c39568f96c8316f9"
+      "sha256": "07f680e4657bd4ba8599a3515ee35d83a52f45507f56ca6729e521d72a509f54"
     },
     {
       "path": "tools/sdk_wire_contract_proxy.mjs",
       "type": "distribution",
-      "sha256": "2354c391a33f4631a93dd8f07e1fafe251480e8eae3e9653ab17d479752b042b"
+      "sha256": "fdac764effe8eb99ab98106e90595f660f7cc84e876189953fbc58837bd8e407"
     },
     {
       "path": "tools/test_cms_plugins.mjs",
@@ -79,7 +79,7 @@
     {
       "path": "tools/websdk_browser_e2e.mjs",
       "type": "distribution",
-      "sha256": "f2392e732b5539a91f44a7d384c9d7ec9f84be26081a3c398c2036b8292b2b90"
+      "sha256": "4de5d929c4e813382ebf4d398e21eba03f224dd1148896b652d0295076e7ce21"
     },
     {
       "path": "v4/plugins/discourse/discourse-adsos4.zip",

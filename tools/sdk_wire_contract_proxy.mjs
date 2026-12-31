@@ -796,6 +796,55 @@ export function checkPiplConsentHonesty(pathname, body) {
   return violations;
 }
 
+/**
+ * Response-side PIPL enforcement:
+ * When a PIPL-denied / withdrawn ad request receives HTTP 200 with a filled decision,
+ * the decision MUST declare `compliance.privacy_mode === "contextual_only"` (never personalized or omitted).
+ */
+export function checkPiplResponseCompliance({ pathname, reqJson, status, parsedJson }) {
+  if (status !== 200 || !isPlainObject(reqJson) || !isPlainObject(parsedJson)) return [];
+  if (pathname !== '/v1/ad/request' && pathname !== '/v1/spc') return [];
+  const c = isPlainObject(reqJson.consent) ? reqJson.consent : null;
+  if (!c) return [];
+  const region = String(c.region || '').toUpperCase().trim();
+  const piplDenied =
+    region === 'PIPL' &&
+    (c.denied === true ||
+      c.withdrawn === true ||
+      c.piplConsent === false ||
+      (isPlainObject(c.consentModeV2) && c.consentModeV2.ad_personalization === 'denied'));
+  if (!piplDenied) return [];
+
+  const violations = [];
+  const inspectDecision = (dec, label) => {
+    if (!isPlainObject(dec) || dec.passback === true) return;
+    const pm = isPlainObject(dec.compliance) ? String(dec.compliance.privacy_mode || '').trim() : '';
+    if (pm !== 'contextual_only') {
+      violations.push({
+        route: pathname,
+        field: `${label}.compliance.privacy_mode`,
+        reason: `IR-05 violation: PIPL-denied HTTP 200 fill returned privacy_mode=${JSON.stringify(pm || null)} (must be "contextual_only")`,
+      });
+    }
+  };
+
+  if (pathname === '/v1/ad/request' && isPlainObject(parsedJson.decision)) {
+    inspectDecision(parsedJson.decision, 'decision');
+  } else if (pathname === '/v1/spc') {
+    const items = Array.isArray(parsedJson.results)
+      ? parsedJson.results
+      : Array.isArray(parsedJson.slots)
+        ? parsedJson.slots
+        : [];
+    items.forEach((slot, idx) => {
+      if (isPlainObject(slot) && isPlainObject(slot.decision)) {
+        inspectDecision(slot.decision, `results[${idx}].decision`);
+      }
+    });
+  }
+  return violations;
+}
+
 // Standard OpenRTB 2.5/2.6 Section 4.4 exchange-side auction macros legitimately
 // emitted by a bidder inside nurl/burl/lurl on /v1/prebid/bid or /v1/openrtb2/bid
 // (expanded by the SSP/Prebid header-bidder upon auction settlement).
@@ -1362,9 +1411,16 @@ export async function startWireContractProxy(opts) {
             expectCdnOrigin: state.expectCdnOrigin,
             expectClickOrigin: state.expectClickOrigin,
           });
+          const respPipl = checkPiplResponseCompliance({
+            pathname,
+            reqJson,
+            status,
+            parsedJson,
+          });
           state.unexpandedMacros.push(...respMacros);
           state.leakedInternalReasons.push(...respNoFill);
           state.domainOriginViolations.push(...respDomainOrigins);
+          state.piplConsentViolations.push(...respPipl);
 
           state.routesExercised[pathname] = (state.routesExercised[pathname] || 0) + 1;
           state.transactions.push({
@@ -1375,7 +1431,7 @@ export async function startWireContractProxy(opts) {
             duration_ms: Date.now() - t0,
             no_fill_reason: upRes.headers['x-adsos-no-fill-reason'] || '',
             unknown_fields: reqUnknown.length,
-            pipl_violations: reqPipl.length,
+            pipl_violations: reqPipl.length + respPipl.length,
             unexpanded_macros: respMacros.length,
             leaked_reasons: respNoFill.length,
             domain_origin_violations: respDomainOrigins.length,
@@ -1497,6 +1553,22 @@ export async function runSelfTest() {
   });
   assert.equal(goodPipl.length, 0, 'denied consent with piplConsent=false must pass IR-05');
 
+  const badPiplResp = checkPiplResponseCompliance({
+    pathname: '/v1/ad/request',
+    reqJson: { consent: { region: 'PIPL', denied: true, piplConsent: false } },
+    status: 200,
+    parsedJson: { decision: { requestId: 'r1', compliance: { privacy_mode: 'personalized' } } },
+  });
+  assert.equal(badPiplResp.length, 1, 'IR-05 response check must catch personalized fill on PIPL-denied request');
+
+  const goodPiplResp = checkPiplResponseCompliance({
+    pathname: '/v1/ad/request',
+    reqJson: { consent: { region: 'PIPL', denied: true, piplConsent: false } },
+    status: 200,
+    parsedJson: { decision: { requestId: 'r1', compliance: { privacy_mode: 'contextual_only' } } },
+  });
+  assert.equal(goodPiplResp.length, 0, 'IR-05 response check must allow contextual_only fill on PIPL-denied request');
+
   const macroJson = scanResponseForUnexpandedMacros({
     pathname: '/v1/ad/request',
     status: 200,
@@ -1609,6 +1681,14 @@ export async function runSelfTest() {
           res.end();
           return;
         }
+        if (b.zoneId === 'z_500') {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end('{"ok":false,"error":"simulated_500"}');
+          return;
+        }
+        const piplContextual = Boolean(
+          b.consent && String(b.consent.region || '').toUpperCase() === 'PIPL' && (b.consent.denied || b.consent.piplConsent === false),
+        );
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -1624,6 +1704,14 @@ export async function runSelfTest() {
               skipOffsetSec: 5,
               promoCode: 'SAVE20',
               hideAfterClickSec: 300,
+              compliance: {
+                privacy_mode:
+                  b.zoneId === 'z_pipl_bad_resp'
+                    ? 'personalized'
+                    : piplContextual
+                      ? 'contextual_only'
+                      : 'personalized',
+              },
               rewardPolicy: { rewardItem: 'Gems', rewardAmount: 500, verifyMode: 'client_timer' },
               zoneControls: {
                 themeMode: 'auto_host',
@@ -1768,6 +1856,21 @@ export async function runSelfTest() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ requestId: 'req_fault_2', siteId: 's1', zoneId: 'z_leak' }),
     });
+    await fetch(`${proxy.proxyOrigin}/v1/ad/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requestId: 'req_fault_pipl_resp',
+        siteId: 's1',
+        zoneId: 'z_pipl_bad_resp',
+        consent: { region: 'PIPL', denied: true, piplConsent: false },
+      }),
+    });
+    await fetch(`${proxy.proxyOrigin}/v1/ad/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId: 'req_fault_500', siteId: 's1', zoneId: 'z_500' }),
+    });
     await fetch(`${proxy.proxyOrigin}/v1/vast?site=s1&zone=z_vast_bad`);
 
     const faultRep = proxy.getReport();
@@ -1775,7 +1878,8 @@ export async function runSelfTest() {
     assert.equal(faultRep.unknown_client_fields, 1, 'must catch 1 misplaced device.app_bundle');
     assert.equal(faultRep.unexpanded_macros, 3, 'must catch JSON %7BREQUEST_ID%7D + products {CLICK_ID} + VAST {CACHEBUSTER}');
     assert.equal(faultRep.leaked_internal_reasons, 1, 'must catch leaked MISSING_SEALED_EVIDENCE');
-    assert.equal(faultRep.pipl_consent_violations, 1, 'must catch denied+piplConsent=true');
+    assert.equal(faultRep.pipl_consent_violations, 2, 'must catch denied+piplConsent=true AND PIPL-denied personalized 200 response');
+    assert.equal(faultRep.server_5xx_errors, 1, 'must count 5xx error and fail ok');
     console.log(
       JSON.stringify({
         self_test: 'PASS',
