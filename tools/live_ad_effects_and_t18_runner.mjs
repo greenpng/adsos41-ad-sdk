@@ -1360,7 +1360,8 @@ export function startLocalShowcaseServer(liveDisplayOrigin) {
             low === 'content-length' ||
             low === 'referer' ||
             low === 'origin' ||
-            low.startsWith('sec-fetch-')
+            low.startsWith('sec-fetch-') ||
+            low.startsWith('sec-ch-ua')
           ) {
             continue;
           }
@@ -2228,8 +2229,9 @@ function attachConsoleCollectors(page) {
   const errors = [];
   page.on('pageerror', (e) => {
     const msg = String(e);
-    // WebKit on non-HTTPS http://localhost emits a benign cross-scheme worker blob abort when navigating between showcase slots.
+    // WebKit on non-HTTPS http://localhost emits benign cross-scheme worker blob aborts or CORS aborts on in-flight probe polls when navigating between showcase slots.
     if (/Cannot load blob:.*localhost.*due to access control checks/i.test(msg)) return;
+    if (/Fetch API cannot load https?:\/\/probe\.[^ ]+\/v1\/(?:session|ingest|gateway|ops)\/.*due to access control checks/i.test(msg)) return;
     errors.push(`pageerror: ${msg}`);
   });
   page.on('console', (msg) => {
@@ -2701,7 +2703,7 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
                 siteId,
                 zoneId: zid,
                 slot,
-                ...(probeScriptUrl ? { probeScriptUrl, probeTimeoutMs: 8000 } : {}),
+                ...(probeScriptUrl ? { probeScriptUrl, probeTimeoutMs: 12000 } : {}),
                 ...(checkPromo ? { promoCode: 'KOLRUN20' } : {}),
                 ignoreDismissCooldown: true,
               });
@@ -3102,7 +3104,7 @@ async function runWebSlotCase(page, consoleErrors, { localOrigin, proxyEndpoint,
           siteId,
           zoneId: zid,
           slot,
-          ...(probeScriptUrl ? { probeScriptUrl, probeTimeoutMs: 8000 } : {}),
+          ...(probeScriptUrl ? { probeScriptUrl, probeTimeoutMs: 12000 } : {}),
           ignoreDismissCooldown: true,
         });
         const isPb = Boolean(

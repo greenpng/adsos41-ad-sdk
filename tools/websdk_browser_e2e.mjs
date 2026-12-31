@@ -3596,9 +3596,13 @@ async function runLiveClusterMode(args, pw) {
     const videoDir = args.videosDir;
     if (shotDir) fs.mkdirSync(shotDir, { recursive: true });
     if (videoDir) fs.mkdirSync(videoDir, { recursive: true });
+    // Windows Chrome (--channel chrome headless-new) scales srcdoc/OOPIF inner iframe viewports by 1/deviceScaleFactor when DPR > 1.
+    const winChromeDprBug = process.platform === 'win32' && args.browser === 'chromium';
+    const desktopDpr = winChromeDprBug ? 1 : 2;
+    const mobileDpr = winChromeDprBug ? 1 : 3;
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
-      deviceScaleFactor: 2,
+      deviceScaleFactor: desktopDpr,
       ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 1280, height: 720 } } } : {}),
     });
 
@@ -3628,7 +3632,7 @@ async function runLiveClusterMode(args, pw) {
       // never contends across 3 concurrent video-recording browser contexts.
       const desktopCtx = await browser.newContext({
         viewport: { width: 1440, height: 900 },
-        deviceScaleFactor: 2,
+        deviceScaleFactor: desktopDpr,
         ...(expectDark ? { colorScheme: 'dark' } : {}),
         ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 1280, height: 720 } } } : {}),
       });
@@ -3799,7 +3803,7 @@ async function runLiveClusterMode(args, pw) {
 
       const mobileCtx = await browser.newContext({
         viewport: { width: 390, height: 844 },
-        deviceScaleFactor: 3,
+        deviceScaleFactor: mobileDpr,
         ...(args.browser !== 'firefox' ? { isMobile: true } : {}),
         ...(expectDark ? { colorScheme: 'dark' } : {}),
         ...(videoDir ? { recordVideo: { dir: videoDir, size: { width: 390, height: 844 } } } : {}),
@@ -4039,6 +4043,11 @@ async function runLiveClusterMode(args, pw) {
           const fObj = fEl ? await fEl.contentFrame().catch(() => null) : null;
           if (fObj) {
             await fObj.waitForLoadState('load', { timeout: 6000 }).catch(() => {});
+            const innerEl = await fObj.locator('iframe').first().elementHandle().catch(() => null);
+            const innerObj = innerEl ? await innerEl.contentFrame().catch(() => null) : null;
+            if (innerObj) {
+              await innerObj.waitForLoadState('load', { timeout: 6000 }).catch(() => {});
+            }
             await pubPage.waitForTimeout(300);
           }
         }

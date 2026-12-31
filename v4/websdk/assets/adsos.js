@@ -3841,8 +3841,8 @@
           }
         } catch (_) {}
         var bootExpected = Boolean(cfg.probeScriptUrl || globalThis.__GR_BOOT__ || globalThis.GRSeal || globalThis.GR || hasDomProbeScript);
-        var defaultBudgetMs = bootExpected ? 7000 : 1500;
-        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : defaultBudgetMs, 10000);
+        var defaultBudgetMs = bootExpected ? 12000 : 1500;
+        var waitBudgetMs = Math.min(typeof cfg.probeTimeoutMs === 'number' && cfg.probeTimeoutMs > 0 ? cfg.probeTimeoutMs : defaultBudgetMs, 15000);
         var deadline = Date.now() + waitBudgetMs;
         var grSeal = globalThis.GRSeal || null;
         var gr = globalThis.GR || null;
@@ -3922,32 +3922,41 @@
                 batchId = 'B_adsos_req';
               }
             }
-            try {
-              var snap = collectCompactProbeSnapshot();
-              var sealFields = Object.assign({
-                zone_id: linkZone,
-                site_id: linkSite,
-                brand_id: linkBrand,
-                ts_ms: Date.now(),
-              }, snap);
-              var env = await grSeal.sealIngestBody({
-                session_id: sid,
-                batch_id: batchId,
-                payload: {
-                  fields: sealFields,
-                },
-              });
-              if (env) {
-                var envSession = (env && typeof env === 'object' && (env.session_id || env.sessionId)) || sid || '';
-                var sealedStr = typeof env === 'string' ? env : JSON.stringify(env);
-                if (sealedStr) {
-                  return {
-                    probe_session_id: String(envSession || probeSessionId || ''),
-                    sealed_evidence: sealedStr,
-                  };
+            for (var sealAttempt = 0; sealAttempt < 2; sealAttempt++) {
+              try {
+                if (sealAttempt > 0) {
+                  await new Promise(function (resolve) { setTimeout(resolve, 350); });
+                  if (typeof grSeal.adoptFromGlobals === 'function') {
+                    try { grSeal.adoptFromGlobals(); } catch (_) {}
+                  }
+                  sid = resolveCurrentSid(sid);
                 }
-              }
-            } catch (_) {}
+                var snap = collectCompactProbeSnapshot();
+                var sealFields = Object.assign({
+                  zone_id: linkZone,
+                  site_id: linkSite,
+                  brand_id: linkBrand,
+                  ts_ms: Date.now(),
+                }, snap);
+                var env = await grSeal.sealIngestBody({
+                  session_id: sid,
+                  batch_id: batchId,
+                  payload: {
+                    fields: sealFields,
+                  },
+                });
+                if (env) {
+                  var envSession = (env && typeof env === 'object' && (env.session_id || env.sessionId)) || sid || '';
+                  var sealedStr = typeof env === 'string' ? env : JSON.stringify(env);
+                  if (sealedStr) {
+                    return {
+                      probe_session_id: String(envSession || probeSessionId || ''),
+                      sealed_evidence: sealedStr,
+                    };
+                  }
+                }
+              } catch (_) {}
+            }
           }
           if (sid) {
             probeSessionId = probeSessionId || String(sid);
