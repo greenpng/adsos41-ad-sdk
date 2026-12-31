@@ -2023,7 +2023,7 @@
     var dpaHeader = (dpaSponsor || dpaIcon || dpaPromoHtml)
       ? '<div data-adsos-dpa-header="1" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;padding-right:52px">' +
           '<div style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;color:' + escapeAttr(mutedCol) + '">' +
-            (dpaIcon ? '<img src="' + escapeAttr(dpaIcon) + '" alt="" width="18" height="18" style="width:18px;height:18px;border-radius:999px;object-fit:cover;display:block"/>' : '') +
+            (dpaIcon ? '<img data-adsos-icon="1" src="' + escapeAttr(dpaIcon) + '" alt="" width="18" height="18" style="width:18px;height:18px;border-radius:999px;object-fit:cover;display:block"/>' : '') +
             '<span>' + (dpaSponsor ? ('Sponsored · ' + dpaSponsor) : 'Featured Catalog') + '</span>' +
           '</div>' +
           dpaPromoHtml +
@@ -2091,7 +2091,7 @@
     var ctaText = escapeAttr(d.cta || tokens.cta_label || 'Learn more');
     var promoHtml = buildPromoBadgeHtml(d.promoCode || d.promo_code, to);
     var iconHtml = iconSrc
-      ? '<img data-adsos-native-icon="1" src="' + escapeAttr(iconSrc) + '" alt="" width="20" height="20" style="width:20px;height:20px;border-radius:999px;object-fit:cover;display:block;flex:0 0 20px"/>'
+      ? '<img data-adsos-native-icon="1" data-adsos-icon="1" src="' + escapeAttr(iconSrc) + '" alt="" width="20" height="20" style="width:20px;height:20px;border-radius:999px;object-fit:cover;display:block;flex:0 0 20px"/>'
       : '<span style="width:18px;height:18px;border-radius:999px;background:' + escapeAttr(ctaBg) + ';color:' + escapeAttr(ctaTxt) + ';display:inline-flex;align-items:center;justify-content:center;font-size:10px;font-weight:800;flex:0 0 18px">' + escapeAttr((d.sponsor || d.title || 'A').charAt(0).toUpperCase()) + '</span>';
     var slotWidth = (typeof to.containerWidth === 'number' && to.containerWidth > 0) ? to.containerWidth : (d.width || 0);
     var slotHeight = (typeof d.height === 'number' && d.height > 0) ? d.height : 0;
@@ -2585,7 +2585,7 @@
         parts.push(bNode);
       } else if (blk === 'sponsor' || blk === 'badge' || blk === 'ad_label') {
         var l2Icon = sanitizeSafeHref(decision.iconUrl || decision.icon_url || '');
-        var l2IconHtml = l2Icon ? '<img src="' + escapeAttr(l2Icon) + '" alt="" width="18" height="18" style="width:18px;height:18px;border-radius:999px;object-fit:cover;display:block"/>' : '';
+        var l2IconHtml = l2Icon ? '<img data-adsos-icon="1" src="' + escapeAttr(l2Icon) + '" alt="" width="18" height="18" style="width:18px;height:18px;border-radius:999px;object-fit:cover;display:block"/>' : '';
         var spText = 'Sponsored' + (decision.sponsor ? (' · ' + escapeAttr(decision.sponsor)) : '');
         var sNode = '<div data-adsos-style-block="' + escapeAttr(blk) + '" style="display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;opacity:.78">' + l2IconHtml + '<span>' + spText + '</span></div>';
         textParts.push(sNode);
@@ -3323,7 +3323,7 @@
       'enhanceVideos();' +
       'var allImgs=document.querySelectorAll?document.querySelectorAll("img"):(document.images||[]);' +
       'var imgs=[];' +
-      'for(var ai=0;ai<allImgs.length;ai++){if(!allImgs[ai].getAttribute||(allImgs[ai].getAttribute("data-adsos-video-poster")!=="1"&&allImgs[ai].getAttribute("data-adsos-avatar")!=="1"&&allImgs[ai].getAttribute("data-adsos-icon")!=="1"))imgs.push(allImgs[ai]);}' +
+      'for(var ai=0;ai<allImgs.length;ai++){var aIm=allImgs[ai];var isAux=aIm.getAttribute&&(aIm.getAttribute("data-adsos-video-poster")==="1"||aIm.getAttribute("data-adsos-avatar")==="1"||aIm.getAttribute("data-adsos-icon")==="1");if(isAux){if(aIm.complete&&aIm.naturalWidth===0){aIm.style.display="none";}else{aIm.addEventListener("error",function(){this.style.display="none";},{once:true});}}else{imgs.push(aIm);}}' +
       'var vids=document.querySelectorAll?document.querySelectorAll("video"):[];' +
       'var auds=document.querySelectorAll?document.querySelectorAll("audio"):[];' +
       'var bgUrls=[];' +

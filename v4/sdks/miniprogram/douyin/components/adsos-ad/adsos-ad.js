@@ -441,6 +441,7 @@ Component({
     },
     onAssetError() {
       if (!this.data.decision || this.data.renderFailed || this.data.passbackHtml) return;
+      if (this.data.presentationMode === 'dpa' && Array.isArray(this.data.dpaProducts) && this.data.dpaProducts.length > 0) return;
       if (this.data.rendered && this.data.presentationMode !== 'rewarded') return;
       const patch = { renderFailed: true };
       if (this.data.presentationMode === 'rewarded') {

@@ -3673,7 +3673,8 @@ async function runLiveClusterMode(args, pw) {
             const fh = Math.round(ifr.getBoundingClientRect().height);
             if (!iabSizes.has(`${fw}x${fh}`)) continue;
             const sr = slot.getBoundingClientRect();
-            if (Math.abs(sr.width - fw) > 2 || Math.abs(sr.height - fh) > 2) {
+            const isFluidWrapper = slot.getAttribute('data-adsos-size-mode') === 'fluid';
+            if ((!isFluidWrapper && Math.abs(sr.width - fw) > 2) || Math.abs(sr.height - fh) > 2) {
               iabInflations.push({ id: slot.id || '', slot: `${Math.round(sr.width)}x${Math.round(sr.height)}`, iframe: `${fw}x${fh}` });
             }
           }
