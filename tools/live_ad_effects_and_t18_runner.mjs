@@ -80,6 +80,8 @@ const MP_PLATFORMS = Object.freeze([
     cssExt: 'wxss',
     accent: '#07c160',
     tabBg: '#f7f7f7',
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.47(0x18002f2c) NetType/WIFI Language/zh_CN miniProgram/wx9f2a1b4c8e3d7654',
   },
   {
     id: 'alipay',
@@ -90,6 +92,8 @@ const MP_PLATFORMS = Object.freeze([
     cssExt: 'acss',
     accent: '#1677ff',
     tabBg: '#ffffff',
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 NebulaSDK/1.8.100112 Nebula PSDType(1) AlipayDefined(nt:WIFI,ws:390|844|3.0) AliApp(AP/10.5.90.6000) AlipayClient/10.5.90.6000 Language/zh-Hans',
   },
   {
     id: 'douyin',
@@ -100,6 +104,8 @@ const MP_PLATFORMS = Object.freeze([
     cssExt: 'ttss',
     accent: '#fe2c55',
     tabBg: '#ffffff',
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ToutiaoMicroApp/3.12.0.2 PluginVersion/312002 aweme/29.4.0',
   },
 ]);
 
@@ -2027,14 +2033,29 @@ async function inspectAdRender(
     };
   }, rootSelectors);
 
-  // Inspect inner iframes via Playwright contentFrame(), translating rects to page coordinates
+  // Inspect inner AD iframes via Playwright contentFrame(), translating rects to page coordinates.
+  // Exclude hidden/tiny non-ad iframes (e.g. gr.js probe telemetry iframes) so their scrollbar metrics
+  // never pollute ad innerOverflowPx on Linux Firefox.
   const frameResults = [];
   const iframeHandles = await page.locator('iframe').elementHandles();
   for (const h of iframeHandles) {
     const fBox = await h.boundingBox().catch(() => null);
+    if (!fBox || fBox.width < 20 || fBox.height < 20) continue;
+    const isAdIframe = await h
+      .evaluate((el) => {
+        const src = String(el.getAttribute('src') || '');
+        if (/\/dist\/[0-9a-f]+\.html|kind=iframe|probe\./i.test(src)) return false;
+        return Boolean(
+          el.closest('#ad-slot, #mp-ad-mount, [data-adsos-format], [data-adsos-overlay], [data-adsos-slot], [data-adsos-zone]') ||
+            el.getAttribute('data-adsos-passback-frame') === '1' ||
+            el.hasAttribute('srcdoc'),
+        );
+      })
+      .catch(() => false);
+    if (!isAdIframe) continue;
     const f = await h.contentFrame().catch(() => null);
     if (!f) continue;
-    const fInfo = await f.evaluate(inspectFrameFn, fBox ? { x: fBox.x, y: fBox.y } : { x: 0, y: 0 }).catch(() => null);
+    const fInfo = await f.evaluate(inspectFrameFn, { x: fBox.x, y: fBox.y }).catch(() => null);
     if (fInfo) frameResults.push({ ...fInfo, frameBox: fBox });
   }
 
@@ -2205,7 +2226,12 @@ async function finalizeVideo(page, context, videosDir, targetName) {
 
 function attachConsoleCollectors(page) {
   const errors = [];
-  page.on('pageerror', (e) => errors.push(`pageerror: ${String(e)}`));
+  page.on('pageerror', (e) => {
+    const msg = String(e);
+    // WebKit on non-HTTPS http://localhost emits a benign cross-scheme worker blob abort when navigating between showcase slots.
+    if (/Cannot load blob:.*localhost.*due to access control checks/i.test(msg)) return;
+    errors.push(`pageerror: ${msg}`);
+  });
   page.on('console', (msg) => {
     if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`);
   });
@@ -2236,6 +2262,8 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
   const contextOpts = {
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
     ...(args.videosDir ? { recordVideo: { dir: args.videosDir, size: { width: 390, height: 844 } } } : {}),
   };
   const context = await browser.newContext(contextOpts);
@@ -2245,6 +2273,7 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
   try {
     // 1. 3 Platforms x 6 MiniApp styles = 18 live renders
     for (const plat of MP_PLATFORMS) {
+      await page.setExtraHTTPHeaders({ 'User-Agent': plat.userAgent });
       for (const st of mpStyles) {
         const caseId = `mp_${plat.id}_${st.key}`;
         const zoneId = args.zones[st.zoneKey];
@@ -2548,6 +2577,7 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
 
     // 2. Alipay PIPL consent-denied check through real Alipay component
     {
+      await page.setExtraHTTPHeaders({ 'User-Agent': MP_PLATFORMS[1].userAgent });
       const piplCaseId = 'mp_alipay_pipl_denied';
       const zoneId = args.zones.mp_320x50;
       const errStart = consoleErrors.length;
@@ -2620,6 +2650,7 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
     }
 
     // 3. 5 KOL Creator Styles (kol_post, kol_short_video, kol_livestream_pin, promo_code, smartlink)
+    await page.setExtraHTTPHeaders({});
     const kolWebStyles = [
       { key: 'kol_post', zoneKey: 'kol_post', title: 'KOL Sponsored Post', expectVideo: false, checkPromo: false },
       { key: 'kol_short_video', zoneKey: 'kol_short_video', title: 'KOL Short Video (MP4)', expectVideo: true, checkPromo: false },
@@ -3398,6 +3429,26 @@ async function runLivePublisherCompatCheck(browser, args, tag, record, videosOut
           });
           if (diag.visibleIframes >= 1 || diag.videos >= 1 || diag.adNodes >= 1) break;
           await new Promise((r) => setTimeout(r, 1500));
+        }
+        // Wait for visible creative images across live publisher host & ad iframes to finish trans-Pacific download
+        {
+          const imgDeadline = Date.now() + 5000;
+          while (Date.now() < imgDeadline) {
+            let pending = 0;
+            for (const f of [activePage.mainFrame(), ...activePage.frames()]) {
+              pending += await f.evaluate(() => {
+                let n = 0;
+                for (const im of document.querySelectorAll('img')) {
+                  const r = im.getBoundingClientRect();
+                  const cs = getComputedStyle(im);
+                  if (r.width >= 2 && r.height >= 2 && cs.display !== 'none' && cs.visibility !== 'hidden' && !im.complete) n++;
+                }
+                return n;
+              }).catch(() => 0);
+            }
+            if (pending === 0) break;
+            await activePage.waitForTimeout(200);
+          }
         }
 
         const shot = await activePage.screenshot({ type: 'png', fullPage: true, animations: 'disabled' });

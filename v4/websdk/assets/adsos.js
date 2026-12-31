@@ -6824,7 +6824,7 @@
       promoPill.setAttribute('title', 'Click to copy promo code');
       promoPill.textContent = 'Code: ' + overlayPromoCode + ' 📋';
       var promoAccent = themeOpts.tokens.accent_color || themeOpts.tokens.cta_bg || '#38bdf8';
-      promoPill.style.cssText = 'position:absolute;bottom:6px;left:6px;z-index:19;display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px dashed ' + promoAccent + ';background:rgba(15,23,42,0.84);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);color:#f8fafc;font:700 10px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.28);max-width:calc(100% - 12px);';
+      promoPill.style.cssText = 'position:absolute;bottom:8px;right:8px;z-index:19;display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;border:1px dashed ' + promoAccent + ';background:rgba(15,23,42,0.88);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);color:#f8fafc;font:700 10px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.28);max-width:calc(100% - 16px);';
       promoPill.onclick = function (ev) {
         if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
         if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();

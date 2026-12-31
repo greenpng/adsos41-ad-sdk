@@ -4033,6 +4033,15 @@ async function runLiveClusterMode(args, pw) {
         }).catch(() => {});
         await slotLoc.scrollIntoViewIfNeeded().catch(() => {});
         await pubPage.waitForTimeout(s.hasVideo ? 800 : 250);
+        // Ensure nested HTML5 bundle iframe sub-resources (style.css / images) finish loading over cross-region TLS before overflow audit
+        if (s.id.includes('html5')) {
+          const fEl = await pubPage.locator(`#${s.id} iframe`).first().elementHandle().catch(() => null);
+          const fObj = fEl ? await fEl.contentFrame().catch(() => null) : null;
+          if (fObj) {
+            await fObj.waitForLoadState('load', { timeout: 6000 }).catch(() => {});
+            await pubPage.waitForTimeout(300);
+          }
+        }
         const sBox = await slotLoc.boundingBox().catch(() => null);
         const sVis = await slotLoc.isVisible().catch(() => false);
         if (!sVis || !sBox || sBox.width < 40 || sBox.height < 40) {
