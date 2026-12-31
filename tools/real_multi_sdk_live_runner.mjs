@@ -78,6 +78,7 @@ function parseArgs(argv) {
     specJson: '',
     mergeWireReport: '',
     selfTestPixelGate: false,
+    selfTestM03: false,
   };
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
@@ -85,6 +86,7 @@ function parseArgs(argv) {
     else if (a === '--spec-json' && argv[i + 1]) out.specJson = argv[++i];
     else if (a === '--merge-wire-report' && argv[i + 1]) out.mergeWireReport = argv[++i].trim();
     else if (a === '--self-test-pixel-gate') out.selfTestPixelGate = true;
+    else if (a === '--self-test-m03') out.selfTestM03 = true;
     else if (a === '--live-display-origin' && argv[i + 1]) out.liveDisplayOrigin = argv[++i].replace(/\/+$/, '');
     else if (a === '--live-probe-url' && argv[i + 1]) out.liveProbeUrl = argv[++i].trim();
     else if (a === '--upstream-ca' && argv[i + 1]) out.upstreamCa = argv[++i].trim();
@@ -1026,7 +1028,8 @@ async function runCoppaAndLog01NegativeCheck(proxyOrigin, nativeFetch, args, rec
 
 async function runWebSdkInPlaywrightThroughProxy(proxy, nativeFetch, args, record) {
   if (args.skipBrowser) {
-    record('websdk_playwright_through_proxy', true, { skipped: true });
+    // M03: Skipping browser checks MUST NEVER count as PASS (record explicit SKIP with passed=false)!
+    record('websdk_playwright_through_proxy', false, { status: 'SKIP', skipped: true });
     return;
   }
   const proxyOrigin = proxy.proxyOrigin;
@@ -1599,13 +1602,145 @@ function escapeHtmlBasic(s) {
 }
 
 /**
+ * M03 fail-closed decision selector for host UI rendering:
+ * - In live mode (`!offlineFixture`), NEVER silently fall back to `wechat_miniprogram`, another SDK's
+ *   decision, or hardcoded fake creative/compliance/tracker stubs! Throw an explicit Error if
+ *   `capturedDecisions[k]` is missing or lacks required server fields (`title`, `imageUrl`, `compliance`, `trackers`).
+ * - Offline fixture defaults are permitted ONLY when `offlineFixture === true`.
+ */
+function selectDecisionForHostUi(k, capturedDecisions, { offlineFixture = false, proxyOrigin = '' } = {}) {
+  const fallbackImg = `${proxyOrigin}/assets/ad.png`;
+  const fallbackIcon = `${proxyOrigin}/assets/icon.png`;
+
+  if (!offlineFixture) {
+    const d = capturedDecisions && capturedDecisions[k];
+    if (!d || typeof d !== 'object') {
+      throw new Error(`M03 fail-closed: missing live server decision for SDK host UI key '${k}' (silent fallback forbidden in live mode)`);
+    }
+    const missingFields = [];
+    if (typeof d.title !== 'string' || !d.title.trim()) missingFields.push('title');
+    if (typeof d.imageUrl !== 'string' || !d.imageUrl.trim()) missingFields.push('imageUrl');
+    if (!d.compliance || typeof d.compliance !== 'object') missingFields.push('compliance');
+    if (!d.trackers || typeof d.trackers !== 'object' || (!d.trackers.impression && !d.trackers.click)) {
+      missingFields.push('trackers');
+    }
+    if (missingFields.length > 0) {
+      throw new Error(
+        `M03 fail-closed: live server decision for '${k}' missing required fields [${missingFields.join(', ')}] (hardcoded creative/tracker fallback forbidden)`,
+      );
+    }
+    const hasDistinctIcon = Boolean(d.iconUrl && d.iconUrl !== d.imageUrl);
+    return {
+      requestId: d.requestId || '',
+      title: d.title,
+      body: d.body || '',
+      cta: d.cta || '',
+      sponsor: d.sponsor || '',
+      imageUrl: d.imageUrl,
+      iconUrl: hasDistinctIcon ? d.iconUrl : '',
+      hasDistinctIcon,
+      promoCode: d.promoCode || '',
+      rewardPolicy: d.rewardPolicy || {},
+      zoneControls: d.zoneControls || { themeMode: 'light', borderRadiusPx: 12 },
+      style: d.style || {},
+      width: d.width || 300,
+      height: d.height || 250,
+      landingUrl: d.resolvedLandingUrl || d.landingUrl || '',
+      compliance: d.compliance,
+      trackers: d.trackers,
+    };
+  }
+
+  const d = (capturedDecisions && (capturedDecisions[k] || capturedDecisions.wechat_miniprogram || Object.values(capturedDecisions)[0])) || {};
+  const hasDistinctIcon = Boolean(d.iconUrl && d.iconUrl !== d.imageUrl);
+  return {
+    requestId: d.requestId || `req_ui_${k}`,
+    title: d.title || 'Aurora ANC Pro Studio Headphones',
+    body: d.body || '45dB adaptive noise cancellation, 48-hour battery, spatial DAC.',
+    cta: d.cta || 'Shop Now',
+    sponsor: d.sponsor || 'Aurora Audio',
+    imageUrl: d.imageUrl || fallbackImg,
+    iconUrl: hasDistinctIcon ? d.iconUrl : fallbackIcon,
+    hasDistinctIcon: true,
+    promoCode: d.promoCode || 'AURORA20',
+    rewardPolicy: d.rewardPolicy || { rewardItem: 'Gems', rewardAmount: 500, verifyMode: 'client_timer' },
+    zoneControls: d.zoneControls || { themeMode: 'light', borderRadiusPx: 12 },
+    style: d.style || {},
+    width: d.width || 300,
+    height: d.height || 250,
+    landingUrl: d.resolvedLandingUrl || d.landingUrl || 'https://advertiser.example.test/offer',
+    compliance: d.compliance || { ad_label_required: true, ad_label_text: '广告', one_click_close_required: true },
+    trackers: d.trackers || {
+      impression: `${proxyOrigin}/v1/imp?rid=ui`,
+      viewability: `${proxyOrigin}/v1/view?rid=ui`,
+      click: `${proxyOrigin}/v1/click?rid=ui`,
+    },
+  };
+}
+
+function runM03FailClosedSelfTest() {
+  // 1. Live mode MUST throw when target SDK decision is missing (even if wechat_miniprogram exists!)
+  let missingThrew = false;
+  try {
+    selectDecisionForHostUi(
+      'douyin_miniprogram',
+      {
+        wechat_miniprogram: {
+          title: 'Real Ad',
+          imageUrl: 'https://cdn.example.test/ad.png',
+          compliance: { ad_label_required: true },
+          trackers: { impression: 'https://disp.example.test/imp' },
+        },
+      },
+      { offlineFixture: false, proxyOrigin: 'http://127.0.0.1:18080' },
+    );
+  } catch (err) {
+    missingThrew = String(err.message || err).includes('missing live server decision');
+  }
+  assert.equal(missingThrew, true, 'M03 expected live mode to reject missing decision without fallback to wechat_miniprogram');
+
+  // 2. Live mode MUST throw when required server fields (title/imageUrl/compliance/trackers) are missing
+  let incompleteThrew = false;
+  try {
+    selectDecisionForHostUi(
+      'offerwall',
+      { offerwall: { title: 'Only Title' } },
+      { offlineFixture: false, proxyOrigin: 'http://127.0.0.1:18080' },
+    );
+  } catch (err) {
+    incompleteThrew = String(err.message || err).includes('missing required fields');
+  }
+  assert.equal(incompleteThrew, true, 'M03 expected live mode to reject incomplete decision without hardcoded fallback');
+
+  // 3. Complete live decision MUST pass without substituting stub title/image
+  const okLive = selectDecisionForHostUi(
+    'offerwall',
+    {
+      offerwall: {
+        requestId: 'req_live_1',
+        title: 'Live Offer Title',
+        imageUrl: 'https://cdn.example.test/live.png',
+        compliance: { ad_label_required: true, ad_label_text: 'Ad' },
+        trackers: { impression: 'https://disp.example.test/v1/imp?rid=1' },
+      },
+    },
+    { offlineFixture: false, proxyOrigin: 'http://127.0.0.1:18080' },
+  );
+  assert.equal(okLive.title, 'Live Offer Title');
+  assert.equal(okLive.imageUrl, 'https://cdn.example.test/live.png');
+
+  console.log('SELF-TEST PASS: real_multi_sdk_live_runner.mjs M03 fail-closed decision & skip-browser guards');
+}
+
+/**
  * Render Realistic Publisher Host UIs in Playwright (@2x) using the REAL decisions fetched
  * through `sdk_wire_contract_proxy.mjs` across Mini-Programs (WeChat/Alipay/Douyin), uni-app,
  * React Native, Cocos Creator Game HUD <canvas>, and Offerwall Task Hall.
  */
 async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, record) {
   if (args.skipBrowser) {
-    record('realistic_multi_sdk_host_uis', true, { skipped: true });
+    // M03: Skipping browser host UI checks MUST NEVER count as PASS!
+    record('realistic_multi_sdk_host_uis', false, { status: 'SKIP', skipped: true });
     return;
   }
   const pw = await loadPlaywright();
@@ -1620,35 +1755,11 @@ async function runRealisticMultiSdkHostUiChecks(proxy, args, capturedDecisions, 
   const cocosCli = await import(pathToFileURL(path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosClient.ts')).href);
   const cocosBanner = await import(pathToFileURL(path.join(sdksRoot, 'cocos-creator', 'src', 'AdsosBannerView.ts')).href);
 
-  const fallbackImg = `${proxy.proxyOrigin}/assets/ad.png`;
-  const fallbackIcon = `${proxy.proxyOrigin}/assets/icon.png`;
-  const pickDecision = (k) => {
-    const d = capturedDecisions[k] || capturedDecisions.wechat_miniprogram || Object.values(capturedDecisions)[0] || {};
-    const hasDistinctIcon = Boolean(d.iconUrl && d.iconUrl !== d.imageUrl);
-    return {
-      requestId: d.requestId || `req_ui_${k}`,
-      title: d.title || 'Aurora ANC Pro Studio Headphones',
-      body: d.body || '45dB adaptive noise cancellation, 48-hour battery, spatial DAC.',
-      cta: d.cta || 'Shop Now',
-      sponsor: d.sponsor || 'Aurora Audio',
-      imageUrl: d.imageUrl || fallbackImg,
-      iconUrl: hasDistinctIcon ? d.iconUrl : (args.offlineFixture ? fallbackIcon : ''),
-      hasDistinctIcon: hasDistinctIcon || args.offlineFixture,
-      promoCode: d.promoCode || 'AURORA20',
-      rewardPolicy: d.rewardPolicy || { rewardItem: 'Gems', rewardAmount: 500, verifyMode: 'client_timer' },
-      zoneControls: d.zoneControls || { themeMode: 'light', borderRadiusPx: 12 },
-      style: d.style || {},
-      width: d.width || 300,
-      height: d.height || 250,
-      landingUrl: d.resolvedLandingUrl || d.landingUrl || 'https://advertiser.example.test/offer',
-      compliance: d.compliance || { ad_label_required: true, ad_label_text: '广告', one_click_close_required: true },
-      trackers: d.trackers || {
-        impression: `${proxy.proxyOrigin}/v1/imp?rid=ui`,
-        viewability: `${proxy.proxyOrigin}/v1/view?rid=ui`,
-        click: `${proxy.proxyOrigin}/v1/click?rid=ui`,
-      },
-    };
-  };
+  const pickDecision = (k) =>
+    selectDecisionForHostUi(k, capturedDecisions, {
+      offlineFixture: Boolean(args.offlineFixture),
+      proxyOrigin: proxy.proxyOrigin,
+    });
 
   const browser = await browserType.launch({ headless: true, ...(args.channel ? { channel: args.channel } : {}) });
   const results = {};
@@ -1970,6 +2081,10 @@ async function main() {
     runPixelGateSelfTest();
     return;
   }
+  if (args.selfTestM03) {
+    runM03FailClosedSelfTest();
+    return;
+  }
   if (args.auditNativePng) {
     const spec = args.specJson ? JSON.parse(args.specJson) : {};
     const audit = auditNativeHostPng(args.auditNativePng, spec);
@@ -2016,13 +2131,25 @@ async function main() {
     brand_id: args.brandId || 'default',
     timestamp: new Date().toISOString(),
     sdks: {},
+    skipped_sdks: [],
     ok: true,
+    strict_pass: true,
   };
 
   function record(name, ok, detail) {
-    report.sdks[name] = { ok: Boolean(ok), ...detail };
-    if (!ok) report.ok = false;
-    console.log(`[${ok ? 'PASS' : 'FAIL'}] [multi-sdk] ${name}: ${JSON.stringify(detail)}`);
+    const isSkipped = Boolean(detail && detail.skipped === true) || String((detail && detail.status) || '').toUpperCase() === 'SKIP';
+    const effOk = Boolean(ok) && !isSkipped;
+    const status = isSkipped ? 'SKIP' : (effOk ? 'PASS' : 'FAIL');
+    report.sdks[name] = { ok: effOk, passed: effOk, status, ...detail };
+    if (isSkipped) {
+      report.skipped_sdks.push(name);
+      report.strict_pass = false;
+      report.ok = false;
+    } else if (!effOk) {
+      report.strict_pass = false;
+      report.ok = false;
+    }
+    console.log(`[${status}] [multi-sdk] ${name}: ${JSON.stringify(detail)}`);
   }
 
   try {
@@ -2056,6 +2183,7 @@ async function main() {
     };
     if (!proxyReport.ok) {
       report.ok = false;
+      report.strict_pass = false;
       console.error('[FAIL] Wire-contract proxy violations:', JSON.stringify(proxyReport.violations, null, 2));
     } else {
       console.log(
