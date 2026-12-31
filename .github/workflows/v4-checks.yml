@@ -112,6 +112,21 @@ on:
         required: false
         default: ""
         type: string
+      showcase_zones_json:
+        description: "Optional JSON map overriding default live showcase zone IDs for live_ad_effects_and_t18_runner.mjs"
+        required: false
+        default: ""
+        type: string
+      miniapp_site_id:
+        description: "Site ID for MiniProgram showcase suite (default site_p2b_nova_app)"
+        required: false
+        default: "site_p2b_nova_app"
+        type: string
+      dark_site_id:
+        description: "Site ID for Dark Custom Style showcase suite (default site_p2b_darktech_ov)"
+        required: false
+        default: "site_p2b_darktech_ov"
+        type: string
 
 permissions:
   contents: read
@@ -132,6 +147,7 @@ jobs:
         run: |
           python3 tools/check_public.py
           node tools/real_multi_sdk_live_runner.mjs --self-test-pixel-gate
+          node tools/live_ad_effects_and_t18_runner.mjs --self-test
 
   websdk-multibrowser:
     runs-on: ${{ matrix.os }}
@@ -2132,5 +2148,193 @@ jobs:
           path: |
             ${{ runner.temp }}/unity-wire-report.json
             ${{ runner.temp }}/unity-live-shots
+          if-no-files-found: warn
+          retention-days: 14
+
+  live-miniapp-kol-showcase:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_display_origin != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install Playwright Chromium runtime outside repo (no elevated privileges)
+        shell: bash
+        run: |
+          PW_DIR="$RUNNER_TEMP/pw-runner"
+          mkdir -p "$PW_DIR"
+          npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright@1.52.0
+          "$PW_DIR/node_modules/.bin/playwright" install chromium
+      - name: Install Noto Sans + Symbols (U+24D8 ⓘ) + CJK fonts in user-space (no elevated privileges)
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.local/share/fonts" "$RUNNER_TEMP/font-debs"
+          (
+            cd "$RUNNER_TEMP/font-debs"
+            apt-get download fonts-noto-core fonts-wqy-zenhei >/dev/null 2>&1 || apt-get download fonts-noto-core >/dev/null 2>&1 || true
+            for deb in *.deb; do
+              [ -f "$deb" ] || continue
+              dpkg-deb -x "$deb" "$RUNNER_TEMP/font-debs/extracted"
+            done
+          )
+          find "$RUNNER_TEMP/font-debs/extracted" -type f \( -name "NotoSans-*.ttf" -o -name "NotoSansSymbols-*.ttf" -o -name "wqy-zenhei.ttc" \) -exec cp -f {} "$HOME/.local/share/fonts/" \; 2>/dev/null || true
+          fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
+      - name: Run T18 MiniProgram (3-platform x 6-style) + KOL (5-style) live visual showcase
+        shell: bash
+        env:
+          LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
+          LIVE_PROBE_URL: ${{ inputs.live_probe_url }}
+          LIVE_BRAND_ID: ${{ inputs.brand_id }}
+          LIVE_SITE_ID: ${{ inputs.site_id }}
+          LIVE_DARK_SITE_ID: ${{ inputs.dark_site_id }}
+          LIVE_MINIAPP_SITE_ID: ${{ inputs.miniapp_site_id }}
+          SHOWCASE_ZONES_JSON: ${{ inputs.showcase_zones_json }}
+        run: |
+          OUT_DIR="$RUNNER_TEMP/showcase-out"
+          mkdir -p "$OUT_DIR/screenshots" "$OUT_DIR/videos"
+          ARGS=(
+            tools/live_ad_effects_and_t18_runner.mjs
+            --suite miniapp_kol
+            --browser chromium
+            --live-display-origin "$LIVE_DISPLAY_ORIGIN"
+            --site-id "$LIVE_SITE_ID"
+            --dark-site-id "$LIVE_DARK_SITE_ID"
+            --miniapp-site-id "$LIVE_MINIAPP_SITE_ID"
+            --screenshots-dir "$OUT_DIR/screenshots"
+            --videos-dir "$OUT_DIR/videos"
+            --report-out "$OUT_DIR/summary.json"
+            --gallery-out "$OUT_DIR/gallery.html"
+          )
+          if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
+          if [ -n "$LIVE_PROBE_URL" ]; then ARGS+=(--live-probe-url "$LIVE_PROBE_URL"); fi
+          if [ -n "$SHOWCASE_ZONES_JSON" ]; then ARGS+=(--zones-json "$SHOWCASE_ZONES_JSON"); fi
+          node "${ARGS[@]}"
+      - name: Upload MiniProgram & KOL showcase summary, gallery, screenshots, and videos
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-miniapp-kol-showcase
+          path: |
+            ${{ runner.temp }}/showcase-out/summary.json
+            ${{ runner.temp }}/showcase-out/gallery.html
+            ${{ runner.temp }}/showcase-out/screenshots
+            ${{ runner.temp }}/showcase-out/videos
+          if-no-files-found: warn
+          retention-days: 14
+
+  live-custom-styles-sources-matrix:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.live_display_origin != '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            browser: chromium
+            channel: ""
+            tag: ubuntu-chromium
+          - os: ubuntu-24.04
+            browser: firefox
+            channel: ""
+            tag: ubuntu-firefox
+          - os: windows-latest
+            browser: chromium
+            channel: ""
+            tag: windows-chromium
+          - os: windows-latest
+            browser: chromium
+            channel: msedge
+            tag: windows-msedge
+          - os: macos-15-intel
+            browser: webkit
+            channel: ""
+            tag: macos-webkit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Install Playwright runtime outside repo (no elevated privileges)
+        shell: bash
+        run: |
+          PW_DIR="$RUNNER_TEMP/pw-runner"
+          mkdir -p "$PW_DIR"
+          npm --prefix "$PW_DIR" install --no-save --no-audit --no-fund playwright@1.52.0
+          if [ -z "${{ matrix.channel }}" ]; then
+            "$PW_DIR/node_modules/.bin/playwright" install "${{ matrix.browser }}"
+          fi
+      - name: Install Noto Sans + Symbols (U+24D8 ⓘ) + CJK fonts in user-space (no elevated privileges)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.local/share/fonts" "$RUNNER_TEMP/font-debs"
+          (
+            cd "$RUNNER_TEMP/font-debs"
+            apt-get download fonts-noto-core fonts-wqy-zenhei >/dev/null 2>&1 || apt-get download fonts-noto-core >/dev/null 2>&1 || true
+            for deb in *.deb; do
+              [ -f "$deb" ] || continue
+              dpkg-deb -x "$deb" "$RUNNER_TEMP/font-debs/extracted"
+            done
+          )
+          find "$RUNNER_TEMP/font-debs/extracted" -type f \( -name "NotoSans-*.ttf" -o -name "NotoSansSymbols-*.ttf" -o -name "wqy-zenhei.ttc" \) -exec cp -f {} "$HOME/.local/share/fonts/" \; 2>/dev/null || true
+          fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
+      - name: Run Custom Styles + Multi-Source + Live Publisher Compatibility Matrix (${{ matrix.tag }})
+        shell: bash
+        env:
+          LIVE_DISPLAY_ORIGIN: ${{ inputs.live_display_origin }}
+          LIVE_PROBE_URL: ${{ inputs.live_probe_url }}
+          LIVE_BRAND_ID: ${{ inputs.brand_id }}
+          LIVE_SITE_ID: ${{ inputs.site_id }}
+          LIVE_DARK_SITE_ID: ${{ inputs.dark_site_id }}
+          LIVE_MINIAPP_SITE_ID: ${{ inputs.miniapp_site_id }}
+          LIVE_VIDEO_SITE_ID: ${{ inputs.video_site_id }}
+          LIVE_PUBLISHER_URL: ${{ inputs.live_publisher_url }}
+          LIVE_DARK_PUBLISHER_URL: ${{ inputs.live_dark_publisher_url }}
+          LIVE_STORE_PUBLISHER_URL: ${{ inputs.live_store_publisher_url }}
+          LIVE_VIDEO_PUBLISHER_URL: ${{ inputs.live_video_publisher_url }}
+          SHOWCASE_ZONES_JSON: ${{ inputs.showcase_zones_json }}
+        run: |
+          OUT_DIR="$RUNNER_TEMP/showcase-out"
+          mkdir -p "$OUT_DIR/screenshots" "$OUT_DIR/videos"
+          ARGS=(
+            tools/live_ad_effects_and_t18_runner.mjs
+            --suite custom_styles_sources
+            --browser "${{ matrix.browser }}"
+            --live-display-origin "$LIVE_DISPLAY_ORIGIN"
+            --site-id "$LIVE_SITE_ID"
+            --dark-site-id "$LIVE_DARK_SITE_ID"
+            --miniapp-site-id "$LIVE_MINIAPP_SITE_ID"
+            --screenshots-dir "$OUT_DIR/screenshots"
+            --videos-dir "$OUT_DIR/videos"
+            --report-out "$OUT_DIR/summary.json"
+            --gallery-out "$OUT_DIR/gallery.html"
+          )
+          if [ -n "${{ matrix.channel }}" ]; then ARGS+=(--channel "${{ matrix.channel }}"); fi
+          if [ -n "$LIVE_BRAND_ID" ]; then ARGS+=(--brand-id "$LIVE_BRAND_ID"); fi
+          if [ -n "$LIVE_PROBE_URL" ]; then ARGS+=(--live-probe-url "$LIVE_PROBE_URL"); fi
+          if [ -n "$LIVE_VIDEO_SITE_ID" ]; then ARGS+=(--video-site-id "$LIVE_VIDEO_SITE_ID"); fi
+          if [ -n "$LIVE_PUBLISHER_URL" ]; then ARGS+=(--live-publisher-url "$LIVE_PUBLISHER_URL"); fi
+          if [ -n "$LIVE_DARK_PUBLISHER_URL" ]; then ARGS+=(--live-dark-publisher-url "$LIVE_DARK_PUBLISHER_URL"); fi
+          if [ -n "$LIVE_STORE_PUBLISHER_URL" ]; then ARGS+=(--live-store-publisher-url "$LIVE_STORE_PUBLISHER_URL"); fi
+          if [ -n "$LIVE_VIDEO_PUBLISHER_URL" ]; then ARGS+=(--live-video-publisher-url "$LIVE_VIDEO_PUBLISHER_URL"); fi
+          if [ -n "$SHOWCASE_ZONES_JSON" ]; then ARGS+=(--zones-json "$SHOWCASE_ZONES_JSON"); fi
+          node "${ARGS[@]}"
+      - name: Upload Custom Styles & Multi-Source showcase artifact (${{ matrix.tag }})
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-styles-sources-${{ matrix.tag }}
+          path: |
+            ${{ runner.temp }}/showcase-out/summary.json
+            ${{ runner.temp }}/showcase-out/gallery.html
+            ${{ runner.temp }}/showcase-out/screenshots
+            ${{ runner.temp }}/showcase-out/videos
           if-no-files-found: warn
           retention-days: 14

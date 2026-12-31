@@ -1182,7 +1182,13 @@ export async function startWireContractProxy(opts) {
     const domainOriginCount = state.domainOriginViolations.length;
     return {
       schema_version: 'sdk-wire-contract-proxy/v1',
-      ok: unknownCount === 0 && macroCount === 0 && leakedCount === 0 && piplCount === 0 && domainOriginCount === 0,
+      ok:
+        unknownCount === 0 &&
+        macroCount === 0 &&
+        leakedCount === 0 &&
+        piplCount === 0 &&
+        domainOriginCount === 0 &&
+        state.server5xxErrors === 0,
       started_at: state.startedAt,
       generated_at: new Date().toISOString(),
       upstream_origin: state.upstreamOrigin,

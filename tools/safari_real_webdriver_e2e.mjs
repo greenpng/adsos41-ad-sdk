@@ -397,14 +397,25 @@ async function main() {
               if (resolved.clickThrough) await fetch(resolved.clickThrough).catch(() => {});
               const card = document.getElementById('vast-card');
               card.style.display = 'block';
-              card.innerHTML = '<img src="' + ep + '/assets/creative-480x270.png" width="480" height="270"/>';
+              card.innerHTML = '<img id="vast-img" src="' + ep + '/assets/creative-480x270.png" width="480" height="270"/>';
+              const img = document.getElementById('vast-img');
+              const imgDeadline = Date.now() + 2500;
+              while (Date.now() < imgDeadline && !(img && img.complete && img.naturalWidth > 0)) {
+                await new Promise((r) => setTimeout(r, 50));
+              }
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
               setTimeout(() => done({ breaks, hasClick: Boolean(resolved.clickThrough) }), 250);
             })().catch((e) => done({ error: String(e) }));
           `,
           args: [adOrigin, spec.mode],
         });
-        const shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
-        const stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+        let shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
+        let stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+        if (stddev <= 5) {
+          await new Promise((r) => setTimeout(r, 400));
+          shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
+          stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+        }
         const slice = recorded.events.slice(evStart);
         const vastSlice = recorded.vastEvents.slice(vastStart);
         const ok = !info.error && stddev > 5 && slice.some((e) => e.event_type === 'click') && vastSlice.length >= 1 && (spec.mode !== 'vmap' || info.breaks >= 1);
@@ -419,13 +430,66 @@ async function main() {
               const host = document.getElementById('host');
               host.setAttribute('style', 'width:' + w + 'px;height:' + h + 'px;position:relative');
               await window.AdsOS.init({ endpoint: ep, siteId: 'site_safari', zoneId: styleName, slot: host });
-              setTimeout(() => done({ ok: true }), 450);
+              const deadline = Date.now() + 2500;
+              const isPaintReady = () => {
+                const roots = [host, ...Array.from(document.querySelectorAll('[data-adsos-format]'))];
+                let sawImg = false;
+                let allImgsLoaded = true;
+                let sawOpaqueIframe = false;
+                let sawVisibleContent = false;
+                for (const root of roots) {
+                  if (!root) continue;
+                  for (const img of root.querySelectorAll('img')) {
+                    sawImg = true;
+                    if (!(img.complete && img.naturalWidth > 0)) allImgsLoaded = false;
+                  }
+                  for (const ifr of root.querySelectorAll('iframe')) {
+                    const ir = ifr.getBoundingClientRect();
+                    let doc = null;
+                    try { doc = ifr.contentDocument; } catch (_) { doc = null; }
+                    if (doc && doc.body) {
+                      const fImgs = Array.from(doc.querySelectorAll('img'));
+                      if (fImgs.length > 0) {
+                        sawImg = true;
+                        for (const fi of fImgs) {
+                          if (!(fi.complete && fi.naturalWidth > 0)) allImgsLoaded = false;
+                        }
+                      } else if (ir.width > 10 && ir.height > 10 && (doc.body.innerText || doc.body.textContent || '').trim().length > 0) {
+                        sawVisibleContent = true;
+                      }
+                    } else if (ir.width > 10 && ir.height > 10) {
+                      sawOpaqueIframe = true;
+                    }
+                  }
+                  const rr = root.getBoundingClientRect();
+                  if (rr.width > 10 && rr.height > 10 && (root.innerText || root.textContent || '').trim().length > 0) {
+                    sawVisibleContent = true;
+                  }
+                }
+                const mediaAttrReady =
+                  host.getAttribute('data-adsos-media-ready') === '1' ||
+                  host.getAttribute('data-rendered') === '1';
+                if (sawImg && allImgsLoaded && (!sawOpaqueIframe || mediaAttrReady)) return true;
+                if (sawOpaqueIframe && mediaAttrReady) return true;
+                if (!sawImg && !sawOpaqueIframe && sawVisibleContent) return true;
+                return false;
+              };
+              while (Date.now() < deadline && !isPaintReady()) {
+                await new Promise((r) => setTimeout(r, 50));
+              }
+              await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+              setTimeout(() => done({ ok: true }), 250);
             })().catch((e) => done({ error: String(e) }));
           `,
           args: [adOrigin, spec.style, spec.w, spec.h],
         });
-        const shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
-        const stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+        let shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
+        let stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+        if (stddev <= 5) {
+          await new Promise((r) => setTimeout(r, 400));
+          shotB64 = await wd(wdBase, 'GET', `/session/${sessionId}/screenshot`);
+          stddev = pngPixelStddev(Buffer.from(shotB64, 'base64'));
+        }
         // Perform a real W3C WebDriver click inside the rendered ad iframe or host container
         const mainHandle = await wd(wdBase, 'GET', `/session/${sessionId}/window`);
         const iframes = await wd(wdBase, 'POST', `/session/${sessionId}/elements`, { using: 'css selector', value: 'iframe' }).catch(() => []);
