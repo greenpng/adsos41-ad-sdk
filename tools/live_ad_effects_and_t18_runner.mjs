@@ -2662,6 +2662,8 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
 
     for (const ks of kolWebStyles) {
       const zoneId = args.zones[ks.zoneKey];
+      await page.goto('about:blank', { waitUntil: 'load' }).catch(() => {});
+      await page.waitForTimeout(80);
       const errStart = consoleErrors.length;
       try {
         await page.goto(`${localOrigin}/host/kol?style=${encodeURIComponent(ks.key)}&title=${encodeURIComponent(ks.title)}`, {
@@ -2985,6 +2987,9 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
 // ============================================================================
 
 async function runWebSlotCase(page, consoleErrors, { localOrigin, proxyEndpoint, args, spec }) {
+  // Tear down any outgoing document's in-flight probe fetches/blob workers before starting error capture for this case (WebKit navigation isolation).
+  await page.goto('about:blank', { waitUntil: 'load' }).catch(() => {});
+  await page.waitForTimeout(80);
   const errStart = consoleErrors.length;
   const zoneId = args.zones[spec.zoneKey];
   const resolvedSiteId = resolveZoneSiteId(args, spec.zoneKey, spec.siteId);
@@ -3381,6 +3386,9 @@ async function runLivePublisherCompatCheck(browser, args, tag, record, videosOut
   try {
     for (const ps of pubSpecs) {
       const caseId = `live_pub_${ps.slug}`;
+      // Tear down the previous live publisher site's probe blob workers / in-flight fetches before capturing errors for the next site.
+      await page.goto('about:blank', { waitUntil: 'load' }).catch(() => {});
+      await page.waitForTimeout(100);
       const errStart = consoleErrors.length;
       try {
         let diag = null;
