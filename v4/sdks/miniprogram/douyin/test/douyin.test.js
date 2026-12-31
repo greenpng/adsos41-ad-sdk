@@ -162,6 +162,8 @@ test('Douyin Mini-Program commercial UI: in-frame corner pill, 4 presentations, 
   assert.equal(tokens.ctaBg, '#1e40af');
   assert.equal(tokens.bgColor, '#0f172a');
   assert.equal(dySdk.resolvePresentation({ presentation: 'rewarded' }), 'rewarded');
+  assert.equal(dySdk.resolvePresentation({ presentation: 'app_open', format: 'app_open' }), 'interstitial');
+  assert.equal(dySdk.resolvePresentation({ presentation: 'miniapp_card', format: 'miniapp_card' }), 'native');
   assert.equal(dySdk.resolvePresentation({ format: 'native_feed' }), 'native');
 
   let capturedDef = null;

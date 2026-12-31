@@ -310,6 +310,8 @@ test('uni-app commercial UI: zero-clipping banner, 5 presentations (banner/nativ
   assert.equal(adsos.resolvePresentation({ format: 'native_feed' }), 'native');
   assert.equal(adsos.resolvePresentation({ products: [{ id: 'sku_1', title: 'Shoes' }] }), 'dpa');
   assert.equal(adsos.resolvePresentation({ presentation: 'interstitial' }), 'interstitial');
+  assert.equal(adsos.resolvePresentation({ presentation: 'app_open', format: 'app_open' }), 'interstitial');
+  assert.equal(adsos.resolvePresentation({ presentation: 'miniapp_card', format: 'miniapp_card' }), 'native');
   assert.equal(adsos.resolvePresentation({ presentation: 'rewarded_video' }), 'rewarded');
 
   const vueSrc = fs.readFileSync(path.resolve(__dirname, '../src/adsos-banner.vue'), 'utf8');

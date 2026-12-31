@@ -228,6 +228,8 @@ test('WeChat Mini-Program commercial UI: in-frame corner pill, 4 presentations, 
   assert.equal(wxSdk.resolvePresentation({ format: 'banner' }), 'banner');
   assert.equal(wxSdk.resolvePresentation({ format: 'native_feed' }), 'native');
   assert.equal(wxSdk.resolvePresentation({ presentation: 'interstitial' }), 'interstitial');
+  assert.equal(wxSdk.resolvePresentation({ presentation: 'app_open', format: 'app_open' }), 'interstitial');
+  assert.equal(wxSdk.resolvePresentation({ presentation: 'miniapp_card', format: 'miniapp_card' }), 'native');
   assert.equal(wxSdk.resolvePresentation({ presentation: 'rewarded_video' }), 'rewarded');
 
   // Exercise Component() rewarded countdown -> unlock -> end-card lifecycle

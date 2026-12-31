@@ -740,7 +740,7 @@ function buildStyleVarString(style, opts) {
 function resolvePresentation(decision, explicit) {
   var raw = String(explicit || (decision && (decision.presentation || decision.format)) || 'banner').toLowerCase().trim();
   if (raw.indexOf('reward') >= 0) return 'rewarded';
-  if (raw.indexOf('interstitial') >= 0 || raw.indexOf('modal') >= 0 || raw.indexOf('splash') >= 0) return 'interstitial';
+  if (raw.indexOf('interstitial') >= 0 || raw.indexOf('modal') >= 0 || raw.indexOf('splash') >= 0 || raw.indexOf('app_open') >= 0 || raw.indexOf('appopen') >= 0) return 'interstitial';
   if (raw.indexOf('dpa') >= 0 || raw.indexOf('carousel') >= 0 || raw.indexOf('catalog') >= 0 || raw.indexOf('product') >= 0) return 'dpa';
   if (decision && Array.isArray(decision.products) && decision.products.length > 0 && raw.indexOf('banner') < 0) return 'dpa';
   if (raw.indexOf('native') >= 0 || raw.indexOf('feed') >= 0 || raw.indexOf('card') >= 0) return 'native';
