@@ -2263,7 +2263,7 @@ async function runMiniAppAndKolSuite(pw, args, localOrigin, record, videosOut) {
 
   const contextOpts = {
     viewport: { width: 390, height: 844 },
-    deviceScaleFactor: 2,
+    deviceScaleFactor: process.platform === 'win32' && args.browser === 'chromium' ? 1 : 2,
     userAgent:
       'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
     ...(args.videosDir ? { recordVideo: { dir: args.videosDir, size: { width: 390, height: 844 } } } : {}),
@@ -3645,7 +3645,7 @@ async function runCustomStylesAndSourcesSuite(pw, args, localOrigin, record, vid
     // 2. Mobile 390x844 responsive pass
     const mobCtx = await browser.newContext({
       viewport: { width: 390, height: 844 },
-      deviceScaleFactor: 2,
+      deviceScaleFactor: process.platform === 'win32' && args.browser === 'chromium' ? 1 : 2,
       ...(args.videosDir ? { recordVideo: { dir: args.videosDir, size: { width: 390, height: 844 } } } : {}),
     });
     const mobPage = await mobCtx.newPage();

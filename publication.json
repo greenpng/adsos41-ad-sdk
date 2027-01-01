@@ -49,7 +49,7 @@
     {
       "path": "tools/live_ad_effects_and_t18_runner.mjs",
       "type": "distribution",
-      "sha256": "67fb3bef98c08c2f6f32ad0bdf70e755418a60b31a3633742e6eb3875a2e4da4"
+      "sha256": "13e757a9c2a0ce1d02e585cd0e15a768c2aa5794034dfcef61beb8ec67e03074"
     },
     {
       "path": "tools/real_multi_sdk_live_runner.mjs",
