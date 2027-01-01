@@ -70,6 +70,7 @@ function parseArgs(argv) {
     browser: 'chromium',
     channel: '',
     skipBrowser: false,
+    allowPartialSkipBrowser: false,
     offlineFixture: false,
     screenshotsDir: '',
     reportOut: 'real-multi-sdk-live-report.json',
@@ -109,6 +110,7 @@ function parseArgs(argv) {
     } else if (a === '--browser' && argv[i + 1]) out.browser = argv[++i].toLowerCase();
     else if (a === '--channel' && argv[i + 1]) out.channel = argv[++i].trim();
     else if (a === '--skip-browser') out.skipBrowser = true;
+    else if (a === '--allow-partial-skip-browser') out.allowPartialSkipBrowser = true;
     else if (a === '--offline-fixture') out.offlineFixture = true;
     else if (a === '--screenshots-dir' && argv[i + 1]) out.screenshotsDir = argv[++i].trim();
     else if (a === '--report-out' && argv[i + 1]) out.reportOut = argv[++i].trim();
@@ -2102,6 +2104,9 @@ async function main() {
     }
     return;
   }
+  if (args.allowPartialSkipBrowser && !args.offlineFixture) {
+    throw new Error('M03 fail-closed: --allow-partial-skip-browser is only permitted with --offline-fixture --skip-browser (never in live mode)');
+  }
   let fixture = null;
   let upstreamOrigin = args.liveDisplayOrigin;
   if (args.offlineFixture) {
@@ -2132,6 +2137,7 @@ async function main() {
     timestamp: new Date().toISOString(),
     sdks: {},
     skipped_sdks: [],
+    overall_status: 'PASS',
     ok: true,
     strict_pass: true,
   };
@@ -2191,12 +2197,46 @@ async function main() {
       );
     }
 
+    const failedNonSkipped = Object.entries(report.sdks)
+      .filter(([, v]) => !v.ok && v.status !== 'SKIP')
+      .map(([k]) => k);
+    const allowPartialOfflineSkip = Boolean(
+      args.offlineFixture &&
+        args.skipBrowser &&
+        args.allowPartialSkipBrowser &&
+        failedNonSkipped.length === 0 &&
+        proxyReport.ok &&
+        report.skipped_sdks.length > 0,
+    );
+
+    if (!proxyReport.ok || failedNonSkipped.length > 0) {
+      report.ok = false;
+      report.strict_pass = false;
+      report.overall_status = 'FAIL';
+    } else if (report.skipped_sdks.length > 0) {
+      report.ok = false;
+      report.strict_pass = false;
+      report.overall_status = allowPartialOfflineSkip ? 'PARTIAL_PASS' : 'INCOMPLETE';
+    } else {
+      report.ok = true;
+      report.strict_pass = true;
+      report.overall_status = 'PASS';
+    }
+
     if (args.proxyReportOut) {
       proxy.writeReport(args.proxyReportOut);
     }
     fs.mkdirSync(path.dirname(path.resolve(args.reportOut)), { recursive: true });
     fs.writeFileSync(args.reportOut, JSON.stringify(report, null, 2) + '\n', 'utf8');
     console.log(`Wrote real multi-SDK live report to ${args.reportOut}`);
+
+    if (allowPartialOfflineSkip) {
+      console.log(
+        `[PARTIAL_PASS] [multi-sdk] Offline non-browser wire-contract subset passed ` +
+          `(skipped=[${report.skipped_sdks.join(',')}], strict_pass=false, ok=false; explicit --allow-partial-skip-browser)`,
+      );
+      return;
+    }
 
     if (!report.ok) {
       const failedSdks = Object.entries(report.sdks)

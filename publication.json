@@ -9,7 +9,7 @@
     {
       "path": ".github/workflows/v4-checks.yml",
       "type": "distribution",
-      "sha256": "3ed5f21b7e349285c5ec7279276793651208dc287dff651abb3cfaa04ad90ea9"
+      "sha256": "89e81ec1d18fe8b190bf74c88a5d506571c91e8fe27e20cb1b43c0558957c445"
     },
     {
       "path": ".gitignore",
@@ -54,7 +54,7 @@
     {
       "path": "tools/real_multi_sdk_live_runner.mjs",
       "type": "distribution",
-      "sha256": "7d0641d79907b403dd998052304f7b71bfefec14d8290fb2debf6f21cca02fd0"
+      "sha256": "745c3647a1a30faa9b81e9e5cacaa3d2e9e5ec1a3b0ed6cd1ba86f232c9781cb"
     },
     {
       "path": "tools/safari_real_webdriver_e2e.mjs",

@@ -147,6 +147,7 @@ jobs:
         run: |
           python3 tools/check_public.py
           node tools/real_multi_sdk_live_runner.mjs --self-test-pixel-gate
+          node tools/real_multi_sdk_live_runner.mjs --self-test-m03
           node tools/live_ad_effects_and_t18_runner.mjs --self-test
 
   websdk-multibrowser:
@@ -456,6 +457,7 @@ jobs:
           node tools/real_multi_sdk_live_runner.mjs \
             --offline-fixture \
             --skip-browser \
+            --allow-partial-skip-browser \
             --report-out "$RUNNER_TEMP/offline-multi-sdk-js-report.json"
 
   cms-plugins-11:
